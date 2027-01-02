@@ -3016,7 +3016,7 @@ class _TableProxy:
         return _result(call_host_tool("table_get_cells", name=name, cell=cell, page=page, index=index))
 
     def insert(self, rows: int, columns: int, *, data: builtins.list[builtins.list[str]] | None = None, parent: str | None = None, cell: str | None = None, page: int | None = None, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None) -> _Item:
-        """Insert a table. Writer: text table at the view cursor (or document end); pass parent + cell to nest inside an existing table cell (inserts at the cell end). Refuses a protected host cell or a caret in a protected section. Draw/Impress: TableShape. parent/cell are Writer-only. Optional data is a 2D array of cell strings.
+        """Insert a table. Writer: text table at the view cursor (or document end); a caret inside or right after a word puts the table below that paragraph instead of splitting it; pass parent + cell to nest inside an existing table cell (inserts at the cell end). Refuses a protected host cell or a caret in a protected section. Draw/Impress: TableShape. parent/cell are Writer-only. Optional data is a 2D array of cell strings.
 
         Args:
             rows (required): Number of rows.

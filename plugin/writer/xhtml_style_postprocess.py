@@ -3191,21 +3191,52 @@ _EMPTY_DRAW_LINK_RE = re.compile(r"<draw:a\b[^<>]*>\s*</draw:a>")
 _MATH_OBJECT_RE = re.compile(r"\s*<math\b")
 
 
+_DRAW_NAME_ATTR_RE = re.compile(r'\bdraw:name="([^"]*)"')
+
+
+def _odf_draw_name(attrs: str) -> str:
+    """Return the ``draw:name`` attribute from an ODF tag's attribute text, or ``""``."""
+    match = _DRAW_NAME_ATTR_RE.search(attrs)
+    return match.group(1) if match else ""
+
+
+def _fodt_draw_id_counts(fodt: str) -> dict[str, int]:
+    """Count encoded XHTML ids of named ``draw:*`` objects in *fodt*.
+
+    ``encode_xhtml_id`` is the id the XHTML export writes, so two names that
+    encode to the same id share one wrapper id. Frames and every other named
+    drawing object count, because a custom shape whose id is not unique cannot
+    be swapped back onto one live object.
+    """
+    counts: dict[str, int] = {}
+    for match in _ODF_TAG_RE.finditer(fodt):
+        close, tag, attrs, _empty = match.groups()
+        if close or not tag.startswith("draw:"):
+            continue
+        encoded = encode_xhtml_id(_odf_draw_name(attrs))
+        if encoded:
+            counts[encoded] = counts.get(encoded, 0) + 1
+    return counts
+
+
 def _drawing_text_children(body: str) -> str:
-    """Return the ``text:*`` children of a shape body, dropping surrounding non-text siblings.
+    """Return the text and table children of a shape body, dropping surrounding non-text siblings.
 
     ``XMLShapeExport::ImpExportCustomShape`` (xmloff/source/draw/shapeexport.cxx) writes
     description, events and glue points, then text, then ``ImpExportEnhancedGeometry``.
     Those trailing geometry nodes would otherwise sit inside the rewritten ``draw:text-box``.
+    A table in the box is a ``table:table`` sibling of the paragraphs, so the slice starts
+    at the first ``text:`` or ``table:table`` and ends at ``draw:enhanced-geometry``.
     """
-    text_at = body.find("<text:")
-    if text_at < 0:
+    starts = [idx for idx in (body.find("<text:"), body.find("<table:table")) if idx >= 0]
+    if not starts:
         return ""
+    text_at = min(starts)
     depth = 0
     end = len(body)
     for m in _ODF_TAG_RE.finditer(body, text_at):
         close, tag, _attrs, empty = m.groups()
-        if depth == 0 and not tag.startswith("text:"):
+        if depth == 0 and tag == "draw:enhanced-geometry":
             end = m.start()
             break
         if not empty:
@@ -3228,6 +3259,10 @@ def simplify_drawings(fodt: str) -> str:
     preview) because the reloaded copy holds a real OLE object and LibreOffice writes its
     metadata again on export, so trimming only metadata cannot work. Nesting depth is
     counted because an embedded Writer document can hold its own ``draw:object``.
+    A ``draw:custom-shape`` stays out of the read when it has no ``draw:name``, when its
+    encoded XHTML id is shared with another drawing object, or when it sits inside a
+    ``draw:text-box``: the write path cannot keep one live shape for those wrappers, and
+    a nested shape's text is not part of the enclosing frame's plain text.
     """
     # crosshair: off
     out: list[str] = []
@@ -3237,6 +3272,9 @@ def simplify_drawings(fodt: str) -> str:
     start = 0
     end = 0
     depth = 0
+    drop_shape = False
+    text_box_depth = 0
+    id_counts = _fodt_draw_id_counts(fodt)
     for m in _ODF_TAG_RE.finditer(fodt):
         close, tag, tag_attrs, empty = m.groups()
         if depth:
@@ -3244,17 +3282,35 @@ def simplify_drawings(fodt: str) -> str:
                 depth += -1 if close else 1
             if depth:
                 continue
-            out.extend((fodt[pos:start], _exportable_drawing(name, attrs, fodt[end:m.start()])))
+            replacement = (
+                "" if drop_shape else _exportable_drawing(name, attrs, fodt[end:m.start()])
+            )
+            out.extend((fodt[pos:start], replacement))
             pos = m.end()
+            drop_shape = False
         elif close:
+            if tag == "draw:text-box" and text_box_depth:
+                text_box_depth -= 1
             continue
+        elif tag == "draw:text-box" and not empty:
+            text_box_depth += 1
         elif tag in _BARE_SHAPES or (
             tag == "draw:object" and not empty and not _MATH_OBJECT_RE.match(fodt, m.end())
         ):
             name, attrs, start, end = tag, tag_attrs, m.start(), m.end()
+            drop_shape = False
+            if tag == "draw:custom-shape":
+                shape_name = _odf_draw_name(tag_attrs)
+                encoded = encode_xhtml_id(shape_name)
+                drop_shape = (
+                    not shape_name
+                    or text_box_depth > 0
+                    or id_counts.get(encoded, 0) != 1
+                )
             if empty:
                 out.append(fodt[pos:start])
                 pos = end
+                drop_shape = False
             else:
                 depth = 1
     if not out:

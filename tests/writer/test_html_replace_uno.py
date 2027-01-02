@@ -2011,6 +2011,7 @@ def test_docx_textbox_read_and_host_replace_uno(ctx: Any, doc: Any) -> None:
             tctx = native_writer_tool_context(rdoc, ctx)
             undo_mgr = rdoc.getUndoManager()
             shape = _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+            anchor_value = shape.getPropertyValue("AnchorType").value
             read = get_tool.execute(tctx, scope="full")
             assert read.get("status") == "ok", (anchor, read)
             html = read["content"]
@@ -2024,7 +2025,7 @@ def test_docx_textbox_read_and_host_replace_uno(ctx: Any, doc: Any) -> None:
             assert full.get("status") == "ok", (anchor, full)
             assert rdoc.getText().getString() == "Replaced paragraph\nAfter paragraph"
             kept = _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
-            assert kept.getPropertyValue("AnchorType").value == shape.getPropertyValue("AnchorType").value
+            assert kept.getPropertyValue("AnchorType").value == anchor_value
             undo_mgr.undo()
             assert rdoc.getText().getString() == "Before paragraph\nAfter paragraph"
             _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
@@ -2061,3 +2062,227 @@ def test_docx_textbox_read_and_host_replace_uno(ctx: Any, doc: Any) -> None:
             _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
             assert rdoc.getDrawPage().getCount() == 1
             assert rdoc.getText().getString() == "Before paragraph\nAfter paragraph"
+
+
+def _insert_textbox_shape(doc: Any, xtext: Any, at: Any, name: str, text: str, anchor: Any) -> Any:
+    """Insert a named CustomShape text box at *at* in *xtext*."""
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(3000, 1200))
+    shape.setPropertyValue("AnchorType", anchor)
+    xtext.insertTextContent(at, shape, False)
+    shape.setName(name)
+    shape.setPropertyValue("TextBox", True)
+    shape.getPropertyValue("TextBoxContent").getText().setString(text)
+    return shape
+
+
+def _clear_frames_and_shapes(doc: Any) -> None:
+    """Dispose leftover frames and draw-page objects so the next case starts empty."""
+    frames = doc.getTextFrames()
+    for name in list(frames.getElementNames()):
+        frames.getByName(name).dispose()
+    _clear_draw_page(doc)
+
+
+def _shape_texts(doc: Any) -> list[tuple[str, str, str]]:
+    page = doc.getDrawPage()
+    out = []
+    for idx in range(page.getCount()):
+        shape = page.getByIndex(idx)
+        kind = shape.getShapeType()
+        if kind != "FrameShape" and shape.getPropertyValue("TextBox") is True:
+            text = shape.getPropertyValue("TextBoxContent").getText().getString()
+        else:
+            text = shape.getString()
+        out.append((shape.getName(), kind, text))
+    return out
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_docx_textbox_edited_box_refused_uno(ctx: Any, doc: Any) -> None:
+    """A host replace keeps a .docx text box; editing the box text is refused and leaves the CustomShape."""
+    reset_body(doc, ctx, "Before paragraph", "After paragraph")
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_CHARACTER)
+    frame.setSize(Size(4000, 1200))
+    host = body_paragraphs(doc.getText())[0]
+    doc.getText().insertTextContent(host.getStart(), frame, False)
+    frame.setName("MyBox")
+    frame.getText().setString("Inside box")
+
+    with reloaded_as_docx(ctx, doc) as rdoc:
+        tctx = native_writer_tool_context(rdoc, ctx)
+        _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+        html = GetDocumentContent().execute(tctx, scope="full")["content"]
+        assert 'id="MyBox"' in html and "Inside box" in html, html
+        kept = ApplyDocumentContent().execute(
+            tctx, target="full_document", content=html.replace("Before paragraph", "Replaced paragraph"),
+        )
+        assert kept.get("status") == "ok", kept
+        _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+        html = GetDocumentContent().execute(tctx, scope="full")["content"]
+        refused = ApplyDocumentContent().execute(
+            tctx, target="full_document", content=html.replace("Inside box", "Edited box"),
+        )
+        assert refused.get("code") == "OBJECT_IN_REPLACE_RANGE", refused
+        _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+        assert rdoc.getText().getString() == "Replaced paragraph\nAfter paragraph"
+
+
+@native_test(nightly=True)
+@with_native_doc("writer", reuse=False)
+def test_docx_textbox_repeated_names_and_heading_and_bold_uno(ctx: Any, doc: Any) -> None:
+    """Repeated-name .docx boxes stay out of the read; a heading or bold-only box edit is refused."""
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+
+    reset_body(doc, ctx, "Before paragraph", "After paragraph")
+    for idx, (para, text) in enumerate(zip(body_paragraphs(doc.getText()), ("Box one", "Box two"))):
+        frame = doc.createInstance("com.sun.star.text.TextFrame")
+        frame.setPropertyValue("AnchorType", AT_CHARACTER)
+        frame.setSize(Size(4000, 1200))
+        doc.getText().insertTextContent(para.getStart(), frame, False)
+        frame.setName("DupBox%d" % idx)
+        frame.getText().setString(text)
+    with reloaded_as_docx(ctx, doc) as rdoc:
+        tctx = native_writer_tool_context(rdoc, ctx)
+        page = rdoc.getDrawPage()
+        assert page.getCount() == 2, page.getCount()
+        # Writer TextFrames cannot share a name; CustomShapes can, which is the .docx case.
+        for idx in range(page.getCount()):
+            page.getByIndex(idx).setName("Text Box 1")
+        html = get_tool.execute(tctx, scope="full")["content"]
+        assert "Box one" not in html and "Box two" not in html, html
+        refused = apply_tool.execute(
+            tctx, target="full_document", content=html.replace("Before paragraph", "Changed paragraph"),
+        )
+        assert refused.get("code") == "OBJECT_IN_REPLACE_RANGE", refused
+        assert sorted(text for _name, _kind, text in _shape_texts(rdoc)) == ["Box one", "Box two"]
+        html = get_tool.execute(tctx, scope="full")["content"]
+        edited = apply_tool.execute(
+            tctx,
+            target="search",
+            old_content="Before paragraph",
+            content=_docx_host_slice(html, "Before paragraph", "Changed paragraph"),
+        )
+        assert edited.get("code") == "OBJECT_IN_REPLACE_RANGE", edited
+        assert sorted(text for _name, _kind, text in _shape_texts(rdoc)) == ["Box one", "Box two"]
+
+    reset_body(doc, ctx, "Before paragraph", "After paragraph")
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_CHARACTER)
+    frame.setSize(Size(4000, 1200))
+    host = body_paragraphs(doc.getText())[0]
+    doc.getText().insertTextContent(host.getStart(), frame, False)
+    frame.setName("MyBox")
+    frame.getText().setString("Inside box")
+    body_paragraphs(frame.getText())[0].setPropertyValue("ParaStyleName", "Heading 1")
+    with reloaded_as_docx(ctx, doc) as rdoc:
+        tctx = native_writer_tool_context(rdoc, ctx)
+        html = get_tool.execute(tctx, scope="full")["content"]
+        kept = apply_tool.execute(
+            tctx, target="full_document", content=html.replace("Before paragraph", "Changed paragraph"),
+        )
+        assert kept.get("status") == "ok", kept
+        _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+
+        html = get_tool.execute(tctx, scope="full")["content"]
+        bold = apply_tool.execute(
+            tctx, target="full_document", content=html.replace("Inside box", "<b>Inside box</b>"),
+        )
+        assert bold.get("code") == "OBJECT_IN_REPLACE_RANGE", bold
+        _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+
+        rdoc.setPropertyValue("RecordChanges", True)
+        recorded = apply_tool.execute(
+            tctx, target="full_document", content=html.replace("Inside box", "<b>Inside box</b>"),
+        )
+        assert recorded.get("code") == "OBJECT_IN_REPLACE_RANGE", recorded
+        rdoc.setPropertyValue("RecordChanges", False)
+        _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+
+
+@native_test
+@with_native_doc("writer")
+def test_custom_shape_read_omit_and_host_replace_uno(ctx: Any, doc: Any) -> None:
+    """Unnamed, repeated-name, and nested custom shapes stay out of the read; host edits keep the live objects."""
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    _clear_frames_and_shapes(doc)
+    reset_body(doc, ctx, "Before paragraph", "After paragraph")
+    host = body_paragraphs(doc.getText())[0]
+    unnamed = _insert_textbox_shape(doc, doc.getText(), host.getStart(), "", "In shape", AT_PARAGRAPH)
+    unnamed.setName("")
+    html = get_tool.execute(tctx, scope="full")["content"]
+    assert "In shape" not in html, html
+    search = apply_tool.execute(
+        tctx,
+        target="search",
+        old_content="Before paragraph",
+        content=_docx_host_slice(html, "Before paragraph", "Changed paragraph"),
+    )
+    assert search.get("status") == "ok", search
+    assert doc.getDrawPage().getCount() == 1, _shape_texts(doc)
+    assert _shape_texts(doc)[0][2] == "In shape"
+    assert list(doc.getTextFrames().getElementNames()) == []
+
+    _clear_frames_and_shapes(doc)
+    reset_body(doc, ctx, "Before paragraph", "After paragraph")
+    host = body_paragraphs(doc.getText())[0]
+    _insert_textbox_shape(doc, doc.getText(), host.getStart(), "Shape1", "One", AT_PARAGRAPH)
+    _insert_textbox_shape(doc, doc.getText(), host.getStart(), "Shape1", "Two", AT_PARAGRAPH)
+    html = get_tool.execute(tctx, scope="full")["content"]
+    assert "One" not in html and "Two" not in html, html
+    search = apply_tool.execute(
+        tctx,
+        target="search",
+        old_content="Before paragraph",
+        content=_docx_host_slice(html, "Before paragraph", "Changed paragraph"),
+    )
+    assert search.get("status") == "ok", search
+    texts = sorted(text for _name, kind, text in _shape_texts(doc) if kind == "com.sun.star.drawing.CustomShape")
+    assert texts == ["One", "Two"], _shape_texts(doc)
+    assert list(doc.getTextFrames().getElementNames()) == []
+
+    _clear_frames_and_shapes(doc)
+    reset_body(doc, ctx, "Before paragraph", "After paragraph")
+    host = body_paragraphs(doc.getText())[0]
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    frame.setSize(Size(4000, 2000))
+    doc.getText().insertTextContent(host.getStart(), frame, False)
+    frame.setName("Outer")
+    frame.getText().setString("Frame text")
+    frame.setPropertyValue("BackColor", 0xFFCC00)
+    inner_host = body_paragraphs(frame.getText())[0]
+    _insert_textbox_shape(doc, frame.getText(), inner_host.getEnd(), "InnerShape", "Shape text", AS_CHARACTER)
+    html = get_tool.execute(tctx, scope="full")["content"]
+    assert "Frame text" in html, html
+    kept = apply_tool.execute(
+        tctx, target="full_document", content=html.replace("Before paragraph", "Changed paragraph"),
+    )
+    assert kept.get("status") == "ok", kept
+    frames = doc.getTextFrames()
+    assert frames.hasByName("Outer")
+    assert int(frames.getByName("Outer").getPropertyValue("BackColor")) == 0xFFCC00
+    assert any(name == "InnerShape" for name, _kind, _text in _shape_texts(doc)), _shape_texts(doc)
+
+    _clear_frames_and_shapes(doc)
+    reset_body(doc, ctx, "Before paragraph", "After paragraph")
+    other = body_paragraphs(doc.getText())[1]
+    _insert_textbox_shape(doc, doc.getText(), other.getStart(), "Shape1", "Local", AT_CHARACTER)
+    box = (
+        '<div class="graphic-fr1" id="Shape1"><!--Next \'div\' was a \'draw:text-box\'.-->'
+        "<div><p>Pasted</p></div></div>"
+    )
+    allowed = apply_tool.execute(
+        tctx,
+        target="search",
+        old_content="Before paragraph",
+        content="<p>%sChanged paragraph</p>" % box,
+    )
+    assert allowed.get("status") == "ok", allowed
+    assert any(name == "Shape1" and text == "Local" for name, _kind, text in _shape_texts(doc)), _shape_texts(doc)

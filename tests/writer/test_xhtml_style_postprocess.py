@@ -916,6 +916,107 @@ def test_simplify_drawings_rewrites_custom_shape_text_and_drops_empty():
     assert "StruckEmpty" not in expanded
 
 
+def test_simplify_drawings_leaves_out_unnamed_repeated_and_nested_custom_shapes():
+    from plugin.writer.xhtml_style_postprocess import simplify_drawings
+
+    unnamed = (
+        '<office:body><office:text>'
+        '<text:p>Before<draw:custom-shape text:anchor-type="paragraph">'
+        '<text:p>In shape</text:p>'
+        '<draw:enhanced-geometry draw:type="ooxml-rect"/>'
+        '</draw:custom-shape></text:p>'
+        '</office:text></office:body>'
+    )
+    unnamed_out = simplify_drawings(unnamed)
+    assert "In shape" not in unnamed_out
+    assert "draw:custom-shape" not in unnamed_out
+    assert "<draw:frame" not in unnamed_out
+
+    repeated = (
+        '<office:body><office:text>'
+        '<text:p><draw:custom-shape draw:name="Text Box 1">'
+        '<text:p>Box one</text:p>'
+        '<draw:enhanced-geometry draw:type="ooxml-rect"/>'
+        '</draw:custom-shape></text:p>'
+        '<text:p><draw:custom-shape draw:name="Text Box 1">'
+        '<text:p>Box two</text:p>'
+        '<draw:enhanced-geometry draw:type="ooxml-rect"/>'
+        '</draw:custom-shape></text:p>'
+        '</office:text></office:body>'
+    )
+    repeated_out = simplify_drawings(repeated)
+    assert "Box one" not in repeated_out and "Box two" not in repeated_out
+    assert "<draw:frame" not in repeated_out
+
+    collide = (
+        '<office:body><office:text>'
+        '<text:p><draw:frame draw:name="MyBox"><draw:text-box>'
+        '<text:p>Frame text</text:p></draw:text-box></draw:frame>'
+        '<draw:custom-shape draw:name="MyBox">'
+        '<text:p>Shape text</text:p>'
+        '<draw:enhanced-geometry draw:type="ooxml-rect"/>'
+        '</draw:custom-shape></text:p>'
+        '</office:text></office:body>'
+    )
+    collide_out = simplify_drawings(collide)
+    assert "Frame text" in collide_out
+    assert "Shape text" not in collide_out
+    assert '<draw:frame draw:name="MyBox">' in collide_out
+
+    nested = (
+        '<office:body><office:text>'
+        '<text:p><draw:frame draw:name="Outer"><draw:text-box>'
+        '<text:p>Frame text</text:p>'
+        '<draw:custom-shape draw:name="InnerShape">'
+        '<text:p>Shape text</text:p>'
+        '<draw:enhanced-geometry draw:type="ooxml-rect"/>'
+        '</draw:custom-shape>'
+        '</draw:text-box></draw:frame></text:p>'
+        '</office:text></office:body>'
+    )
+    nested_out = simplify_drawings(nested)
+    assert "Frame text" in nested_out
+    assert "Shape text" not in nested_out
+    assert "InnerShape" not in nested_out
+    assert '<draw:frame draw:name="Outer">' in nested_out
+
+
+def test_simplify_drawings_keeps_table_text_in_custom_shape():
+    from plugin.writer.xhtml_style_postprocess import simplify_drawings
+
+    table = (
+        '<table:table><table:table-row>'
+        '<table:table-cell><text:p>CellA</text:p></table:table-cell>'
+        '</table:table-row></table:table>'
+    )
+    middle = (
+        '<office:body><office:text><text:p>'
+        '<draw:custom-shape draw:name="MyBox">'
+        '<text:p>Top line</text:p>'
+        f'{table}'
+        '<text:p>Bottom line</text:p>'
+        '<draw:enhanced-geometry draw:type="ooxml-rect"/>'
+        '</draw:custom-shape></text:p></office:text></office:body>'
+    )
+    middle_out = simplify_drawings(middle)
+    assert '<draw:frame draw:name="MyBox"><draw:text-box>' in middle_out
+    assert "Top line" in middle_out and "CellA" in middle_out and "Bottom line" in middle_out
+    assert "enhanced-geometry" not in middle_out
+
+    first = (
+        '<office:body><office:text><text:p>'
+        '<draw:custom-shape draw:name="MyBox">'
+        f'{table}'
+        '<text:p>Bottom line</text:p>'
+        '<draw:enhanced-geometry draw:type="ooxml-rect"/>'
+        '</draw:custom-shape></text:p></office:text></office:body>'
+    )
+    first_out = simplify_drawings(first)
+    assert '<draw:frame draw:name="MyBox"><draw:text-box>' in first_out
+    assert "CellA" in first_out and "Bottom line" in first_out
+    assert "enhanced-geometry" not in first_out
+
+
 def test_xhtml_to_semantic_html_drops_field_breaks_and_normalizes_following_nbsp():
     xhtml = (
         '<html><body>'

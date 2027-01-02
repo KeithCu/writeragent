@@ -39,7 +39,7 @@ from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import execute_dispatch, supports_service, uno_same
 from . import xhtml_style_postprocess as xhtml_post
-from .html_import_prep import strip_export_list_labels
+from .html_import_prep import strip_export_heading_numbers, strip_export_list_labels
 from .math.math_mml_export import OBJECT_REPLACEMENT, MathExportBatch, read_starmath
 from .range_copy import GRAPHIC_LAYOUT_PROPS, table_is_all_deleted
 from .record_changes import is_recording_changes, record_changes, redline_kinds_covering, redline_spans
@@ -401,39 +401,6 @@ def carries_frame_object(carried_ids: frozenset[str], name: str) -> bool:
     return bool(name) and any(key in carried_ids for key in _xhtml_id_keys(name))
 
 
-def edited_carried_custom_shape_names(model: Any, content: str) -> frozenset[str]:
-    """Return names of CustomShapes whose carried text-box wrapper inner HTML no longer matches.
-
-    StarWriter imports an edited ``draw:text-box`` wrapper as a plain TextFrame, which would
-    drop a CustomShape's geometry, fill, border and position. ``range_replace_lock`` refuses
-    that write so a host-paragraph replace can keep the live shape when the box text is unchanged.
-    """
-    if model is None or not content or "draw:text-box" not in content:
-        return frozenset()
-    draw_shapes = _draw_shapes_by_id(model)
-    edited: set[str] = set()
-    pos = 0
-    for match in _TEXTBOX_OPEN_RE.finditer(content):
-        if match.start() < pos:
-            continue
-        raw_id = html_mod.unescape(match.group(2))
-        inner_self_closing = match.group(0).rstrip().endswith("/>")
-        tag_end = _text_box_end(content, match)
-        if tag_end is None:
-            continue
-        inner_html = "" if inner_self_closing else content[match.end():tag_end]
-        pos = tag_end
-        resolved = _resolve_unique_id(raw_id, draw_shapes, kind_label="shape")
-        if resolved is None:
-            continue
-        real_name, obj = resolved
-        if uno_read(lambda: obj.getShapeType(), "") != "com.sun.star.drawing.CustomShape":
-            continue
-        if not _frame_inner_unchanged(obj, "shape", inner_html):
-            edited.add(real_name)
-    return frozenset(edited)
-
-
 def dispose_rebuilt_frames(
     text_range: Any,
     prepared: str,
@@ -723,7 +690,9 @@ class _MarkupSkeletonParser(HTMLParser):
 
 def _markup_skeleton(inner_html: str) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
     """Return a formatting/style tag and text-run skeleton for *inner_html* with layout classes removed."""
-    cleaned = strip_export_list_labels(_HTML_COMMENT_RE.sub("", inner_html))
+    cleaned = strip_export_list_labels(
+        strip_export_heading_numbers(_HTML_COMMENT_RE.sub("", inner_html))
+    )
     parser = _MarkupSkeletonParser()
     parser.feed(cleaned)
     parser.close()
@@ -1125,7 +1094,9 @@ def _capture_unshown_frames(
     """Capture AT_PARAGRAPH text frames and drawing shapes in *target_range* that *content* does not carry.
 
     Selection and range reads clone pictures into the scratch document (``range_copy.clone_graphics``)
-    but never text frames or drawing shapes, and even full reads omit plain drawing shapes. Clearing
+    but never text frames or drawing shapes. Full reads rewrite a named custom shape with text as a
+    frame when its encoded id is unique and it is not nested in a text frame; unnamed, repeated-id,
+    and nested custom shapes stay out of the read, as do other drawing shapes with no text. Clearing
     a multi-paragraph range deletes any ``FLY_AT_PARA`` object on an interior paragraph, on a first
     paragraph covered from offset 0, or on a fully covered last paragraph, and moves a partly
     covered last paragraph's object onto the first paragraph when the paragraphs join
@@ -1348,9 +1319,13 @@ def _capture_frame_wrappers(
     Runs before image-placeholder swapping so an image inside an unchanged caption frame or
     nested frame travels with its outer frame rather than being treated as a standalone body
     image. Wrappers whose inner text, formatting/style skeleton, or formula was edited are left
-    untouched so the edit imports normally instead of being silently discarded. Page-anchored
-    wrappers with unchanged content are dropped outright without a marker so they neither
-    duplicate nor leave a leading empty paragraph.
+    untouched so a native frame edit imports normally instead of being silently discarded.
+    An edited CustomShape wrapper in the replaced range (or anywhere, for ``full_document``)
+    is refused with ``OBJECT_IN_REPLACE_RANGE``: StarWriter would import that wrapper as a
+    plain TextFrame and drop the shape's geometry, fill, border and position. The refusal
+    asks the caller to keep the text-box wrapper as it was read, or to edit the box with
+    ``shape_upsert``. Page-anchored wrappers with unchanged content are dropped outright
+    without a marker so they neither duplicate nor leave a leading empty paragraph.
     """
     pending: list[tuple[str, str, FrameKind, Any, Any, bool]] = []
     swapped = content
@@ -1409,6 +1384,23 @@ def _capture_frame_wrappers(
             if not _frame_inner_unchanged(
                 obj, kind, inner_html, get_exported_inner=partial(_exported_inner_for, raw_id),
             ):
+                if (
+                    kind == "shape"
+                    and uno_read(lambda: obj.getShapeType(), "") == "com.sun.star.drawing.CustomShape"
+                    and (full_document or _obj_in_range_paragraphs(obj, target_range))
+                ):
+                    where = (
+                        "the document with target='full_document'"
+                        if full_document
+                        else "this range"
+                    )
+                    raise ToolExecutionError(
+                        f"Cannot replace {where} because it contains drawing shape {real_name!r} "
+                        "(Frame), whose text or formatting the replacement would rebuild as a "
+                        "plain frame. Nothing was changed. Keep the text-box wrapper as it was "
+                        "read, or edit the box with shape_upsert.",
+                        code="OBJECT_IN_REPLACE_RANGE",
+                    )
                 continue
             chunks.append(swapped[pos:match.start()])
             if anchor.value != "AT_PAGE":
