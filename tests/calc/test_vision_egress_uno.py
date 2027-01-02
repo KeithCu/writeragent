@@ -351,7 +351,7 @@ def test_calc_ocr_insert_keeps_leading_equals_as_text_uno(ctx, doc):
 @with_native_doc("calc", reuse=False)
 def test_calc_ocr_table_without_or_empty_or_narrow_tables_clears_filled_cell_uno(ctx, doc):
     """Table HTML clears nearby filled cells when tables metadata is missing, empty, narrow, staggered, or back-to-back."""
-    from plugin.vision.venv.vision_paddle import html_from_paddle_structure
+    from plugin.vision.venv.vision_html_export import tables_to_html
 
     sheet = doc.getSheets().getByIndex(0)
     html = "<table><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr></table>"
@@ -405,8 +405,8 @@ def test_calc_ocr_table_without_or_empty_or_narrow_tables_clears_filled_cell_uno
     assert set(stag_placed.values()) == {"a", "b", "c", "d"}, stag_placed
     assert all(row >= 4 for _col, row in stag_placed), stag_placed
 
-    # Back-to-back Paddle tables with long text share aColTwips and span 4 columns even though
-    # tables metadata says 3; KEEP sits in the fourth column where "12.50 EUR" would land.
+    # Back-to-back tables from tables_to_html (what html_from_paddle_structure joins) share aColTwips
+    # and span 4 columns even though tables metadata says 3; KEEP sits where "12.50 EUR" would land.
     pad_col = 20
     pad_shape = _add_calc_image(ctx, doc, sheet, pad_col, 0, (50, 20, 30), name="PaddleRun")
     pad_blocker = sheet.getCellByPosition(pad_col + 3, 3)
@@ -416,7 +416,8 @@ def test_calc_ocr_table_without_or_empty_or_narrow_tables_clears_filled_cell_uno
         {"columns": ["Item", "Amount"], "rows": [[long_text, "12.50 EUR"]]},
         {"columns": ["Customer", "Street", "City"], "rows": [["Jane", long_text, "Springfield"]]},
     ]
-    pad_html = html_from_paddle_structure([{"type": "text", "text": "Invoice"}], tabs)
+    # Use tables_to_html directly because finalize_fragment requires css-inline, which CI's LO Python omits.
+    pad_html = "<p>Invoice</p>" + "".join(tables_to_html(tabs))
     pad_outcome, _ = insert_vision_result(
         ctx,
         doc,
