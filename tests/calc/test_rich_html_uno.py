@@ -657,7 +657,7 @@ def test_insert_cell_html_protected_sheet_keeps_unlocked_and_merged_uno(ctx, doc
     h4.setString("keep")
     h4.setPropertyValue("CellProtection", unlocked)
 
-    # Estimated 2x3 footprint unlocked; real pasted width of the staggered colspan table reaches column L (locked).
+    # J4:K6 unlocked; column L is locked, and the staggered colspan table measures 3 columns wide (J:L).
     j4 = sheet.getCellRangeByName("J4")
     j4.setString("keep")
     sheet.getCellRangeByName("J4:K6").setPropertyValue("CellProtection", unlocked)
@@ -767,7 +767,7 @@ def test_insert_cell_html_protected_sheet_keeps_unlocked_and_merged_uno(ctx, doc
         assert h5_i5.getIsMerged() is True
         assert sheet.getCellRangeByName("H5").getString() == "lockedmerge"
 
-        # A staggered colspan table whose real range exceeds the 2x3 estimate is caught after paste without clearing J4.
+        # The staggered colspan table measures 3 columns wide (J:L), so locked column L is refused before paste.
         staggered = "<table><tr><td colspan=2>a</td><td>b</td></tr><tr><td>c</td><td colspan=2>d</td></tr></table>"
         r_over = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "J4", "html": staggered})
         assert r_over.get("status") == "error" and r_over.get("code") == "CELLS_PROTECTED", r_over

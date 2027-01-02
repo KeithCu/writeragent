@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -520,10 +521,15 @@ class _FakeCell:
         return _FakeEnum(self._elements)
 
 
+def _seps(*positions: int):
+    return tuple(SimpleNamespace(Position=p) for p in positions)
+
+
 class _FakeTable:
-    def __init__(self, rows, separators=None) -> None:
+    def __init__(self, rows, separators=None, width: int = 10000) -> None:
         self._rows = rows
         self._separators = separators or [()] * len(rows)
+        self._width = width
         self._cells = {}
         names = []
         for r_idx, row in enumerate(rows):
@@ -532,6 +538,11 @@ class _FakeTable:
                 names.append(name)
                 self._cells[name] = cell
         self._names = tuple(names)
+
+    def getPropertyValue(self, name: str):
+        if name == "Width":
+            return self._width
+        raise KeyError(name)
 
     def getRows(self):
         rows = self._rows
@@ -565,8 +576,15 @@ def test_paste_footprint_counts_paragraphs_and_leading_table():
             [_FakeCell([_FakePara("b")])],
             [_FakeCell([_FakePara("c")])],
         ],
-        separators=[(), (object(), object(), object()), (object(),)],
+        separators=[(), _seps(2500, 5000, 7500), _seps(5000)],
     )
+    staggered = _FakeTable(
+        [[_FakeCell([_FakePara("a")])], [_FakeCell([_FakePara("c")])]],
+        separators=[_seps(6667), _seps(3333)],
+    )
+    run_a = _FakeTable([[_FakeCell([_FakePara("a")])]], separators=[_seps(7000)], width=10000)
+    run_b = _FakeTable([[_FakeCell([_FakePara("b")])]], separators=[_seps(3000, 6000)], width=10000)
+    other_w = _FakeTable([[_FakeCell([_FakePara("b")])]], separators=[_seps(3000, 6000)], width=8000)
 
     with (
         patch("plugin.calc.rich_html.is_text_table", side_effect=lambda el: isinstance(el, _FakeTable)),
@@ -576,6 +594,11 @@ def test_paste_footprint_counts_paragraphs_and_leading_table():
         assert _paste_footprint([para1, para2]) == (1, 2)
         assert _paste_footprint([tbl]) == (4, 4)
         assert _paste_footprint([para1, tbl]) == (4, 4)
+        assert _paste_footprint([staggered]) == (3, 3)
+        # Back-to-back equal-width tables combine edges; a paragraph or width change ends the run.
+        assert _paste_footprint([run_a, run_b]) == (4, 3)
+        assert _paste_footprint([run_a, para1, run_b]) == (3, 4)
+        assert _paste_footprint([run_a, other_w]) == (3, 3)
 
 
 def test_paste_footprint_counts_rows_under_nested_table():
@@ -631,7 +654,7 @@ def test_paste_footprint_and_top_level_elements_count_floating_tables():
             [_FakeCell([_FakePara("L1")])],
             [_FakeCell([_FakePara("L2")])],
         ],
-        separators=[(object(), object()), (object(), object())],
+        separators=[_seps(3333, 6667), _seps(3333, 6667)],
     )
     nested_3 = _FakeTable(
         [
@@ -651,7 +674,7 @@ def test_paste_footprint_and_top_level_elements_count_floating_tables():
     plain_table = _FakeTable([[_FakeCell([_FakePara("t1")])]])
     in_col2 = _FakeTable(
         [[_FakeCell([_FakePara("a")]), _FakeCell([_FakePara("", frames=[_FakeFrame([nested_3])])])]],
-        separators=[(object(),)],
+        separators=[_seps(5000)],
     )
     nested_in_frame = _FakeTable(
         [[_FakeCell([_FakePara("", frames=[_FakeFrame([frame_tbl])])])]]
@@ -786,30 +809,10 @@ def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor(
         assert fake_undo.entered == []
 
 
-def test_insert_html_at_measured_anchor_passes_width_once_and_returns_writer_on_error():
+def test_insert_html_at_measured_anchor_returns_writer_on_refusal():
     from plugin.calc import rich_html as rh
 
-    calc_doc, cell, desktop, temp_doc, _calc_ctrl, _writer_ctrl = _cell_and_docs()
-    seen_widths: list[int] = []
-
-    def _resolve(width: int) -> str:
-        seen_widths.append(width)
-        return "B13"
-
-    with (
-        patch("plugin.calc.rich_html.get_desktop", return_value=desktop),
-        patch("plugin.calc.rich_html.CalcBridge") as mock_bridge_cls,
-        patch("plugin.calc.rich_html.html_import") as mock_fmt,
-        patch("plugin.calc.rich_html._top_level_elements", return_value=[MagicMock()]),
-        patch("plugin.calc.rich_html._paste_footprint", return_value=(3, 4)) as mock_footprint,
-    ):
-        mock_bridge_cls.return_value.get_cell_by_address.return_value = cell
-        mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html
-        rh.insert_html_at_measured_anchor(calc_doc, MagicMock(), "<table><tr><td>a</td><td>b</td><td>c</td></tr></table>", _resolve)
-
-    assert seen_widths == [3]
-    mock_footprint.assert_called_once()
-    mock_bridge_cls.return_value.get_cell_by_address.assert_called_once_with("B13")
+    calc_doc, _cell, desktop, temp_doc, _calc_ctrl, _writer_ctrl = _cell_and_docs()
 
     def _refuse(_width: int) -> str:
         raise ToolExecutionError("There are no free rows below the image.")

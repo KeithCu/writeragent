@@ -136,32 +136,20 @@ def test_insert_html_activates_anchor_sheet():
     assert calls == [("B4", "<p>hello</p>")]
 
 
-def test_insert_html_passes_columns_to_placement():
-    doc, shape = _doc_and_shape(1, 3, filled=[(3, 10)])
-    ctx = MagicMock()
-    calls, fake_insert = _capture_measured_insert(1)
-    with patch("plugin.calc.vision_egress.CalcBridge"), patch(
-        "plugin.calc.vision_egress.insert_html_at_measured_anchor", side_effect=fake_insert
-    ):
-        insert_vision_html_into_calc(doc, ctx, "<p>hello</p>", graphic=shape, columns=3)
-    assert calls == [("B13", "<p>hello</p>")]
-
-
 @pytest.mark.parametrize(
-    ("columns", "html_width", "expected"),
+    ("html_width", "expected"),
     [
-        (1, 3, "B13"),
-        (1, 1, "B5"),
-        (3, 2, "B13"),
+        (3, "B13"),
+        (1, "B5"),
     ],
 )
-def test_insert_html_uses_wider_of_columns_and_html_width(columns, html_width, expected):
+def test_insert_html_uses_measured_html_width(html_width, expected):
     doc, shape = _doc_and_shape(1, 3, filled=[(3, 10)])
     calls, fake_insert = _capture_measured_insert(html_width)
     with patch("plugin.calc.vision_egress.CalcBridge"), patch(
         "plugin.calc.vision_egress.insert_html_at_measured_anchor", side_effect=fake_insert
     ):
-        insert_vision_html_into_calc(doc, MagicMock(), "<p>hello</p>", graphic=shape, columns=columns)
+        insert_vision_html_into_calc(doc, MagicMock(), "<p>hello</p>", graphic=shape)
     assert calls == [(expected, "<p>hello</p>")]
 
 

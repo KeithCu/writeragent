@@ -78,14 +78,14 @@ def calc_output_anchor_from_graphic(doc: Any, *, image_name: str | None = None, 
     return sheet_name, col, row
 
 
-def insert_vision_html_into_calc(doc: Any, uno_ctx: Any, html: str, *, image_name: str | None = None, graphic: Any | None = None, columns: int = 1) -> None:
-    """Paste vision HTML, at least *columns* wide, into free cells below the graphic."""
+def insert_vision_html_into_calc(doc: Any, uno_ctx: Any, html: str, *, image_name: str | None = None, graphic: Any | None = None) -> None:
+    """Paste vision HTML into free cells below the graphic, sized by the HTML's measured width."""
     # Resolve the image before importing HTML so missing or ambiguous images fail
     # without touching a hidden Writer.
     target = find_image(doc, str(image_name or "").strip(), graphic)
 
     def _resolve_anchor(html_columns: int) -> str:
-        sheet_name, col, row = calc_output_anchor_from_graphic(doc, graphic=target, columns=max(columns, html_columns))
+        sheet_name, col, row = calc_output_anchor_from_graphic(doc, graphic=target, columns=html_columns)
         # The graphic's sheet becomes active because paste targets the active sheet selection.
         bridge = CalcBridge(doc)
         sheet = bridge.get_sheet(sheet_name)
