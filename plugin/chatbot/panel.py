@@ -1237,7 +1237,7 @@ class SendButtonListener(BaseActionListener):
         from plugin.framework.i18n import _
         from plugin.doc.peer_message import kick_pending_peer_starts
 
-        update_activity_state("")
+        update_activity_state("", owner=id(self))
         try:
             # Dispose runs inside this drain, then sets ctx to None. The
             # completion dispatch writes the status line, and the rest starts
@@ -1438,7 +1438,7 @@ class SendButtonListener(BaseActionListener):
 
         begin_send_turn(self)
         self._set_status(_("Starting..."))
-        update_activity_state("do_send", status_control=self.status_control)
+        update_activity_state("do_send", status_control=self.status_control, owner=id(self))
         if self.ensure_path_fn:
             self.ensure_path_fn(self.ctx)
         doc_info = self._require_send_document()

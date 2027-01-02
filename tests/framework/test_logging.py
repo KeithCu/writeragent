@@ -693,6 +693,65 @@ def test_phase_change_ends_waiting_for_user():
         update_activity_state("")
 
 
+def test_waiting_for_user_isolated_per_owner():
+    import time
+    import plugin.framework.logging as logging_mod
+
+    class Ctrl:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def getText(self) -> str:
+            return self.text
+
+        def setText(self, value: str) -> None:
+            self.text = value
+
+    ctrl_a = Ctrl("Waiting for approval…")
+    ctrl_b = Ctrl("Waiting for approval…")
+    shared = logging_mod._shared()
+    saved = shared["hung_shown"]
+    captured: list[tuple[Any, tuple[Any, ...]]] = []
+    try:
+        shared["hung_shown"] = False
+        update_activity_state("tool_execute", 1, "web_search", status_control=ctrl_b, owner="doc-b")
+        logging_mod.set_waiting_for_user(True, owner="doc-a")
+        logging_mod.set_waiting_for_user(True, owner="doc-b")
+
+        # Answering doc-a leaves doc-b waiting.
+        logging_mod.set_waiting_for_user(False, owner="doc-a")
+        with shared["activity_lock"]:
+            shared["activity"]["last_activity"] = time.monotonic() - 40
+        with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+            logging_mod._watchdog_check(ctrl_b)
+        assert ctrl_b.text == "Waiting for approval…"
+
+        # Advancing doc-a does not clear doc-b's waiting state.
+        update_activity_state("tool_loop", 2, status_control=ctrl_a, owner="doc-a")
+        assert "doc-b" in shared["activity"]["waiting_for_user"]
+
+        # A queued _show_hung_status for doc-b is skipped if doc-b is waiting even when doc-a is active.
+        logging_mod.set_waiting_for_user(False, owner="doc-b")
+        update_activity_state("tool_execute", 1, "web_search", status_control=ctrl_b, owner="doc-b")
+        with shared["activity_lock"]:
+            shared["activity"]["last_activity"] = time.monotonic() - 40
+        with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a: captured.append((fn, a))):
+            logging_mod._watchdog_check(ctrl_b)
+        assert len(captured) == 1
+        logging_mod.set_waiting_for_user(True, owner="doc-b")
+        update_activity_state("tool_loop", 2, status_control=ctrl_a, owner="doc-a")
+        with shared["activity_lock"]:
+            shared["activity"]["last_activity"] = time.monotonic() - 40
+        fn, args = captured[0]
+        fn(*args)
+        assert ctrl_b.text == "Waiting for approval…"
+    finally:
+        logging_mod.set_waiting_for_user(False, owner="doc-a")
+        logging_mod.set_waiting_for_user(False, owner="doc-b")
+        shared["hung_shown"] = saved
+        update_activity_state("")
+
+
 class TestAgentLog:
 
     def setup_method(self):

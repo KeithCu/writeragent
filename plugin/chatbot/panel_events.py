@@ -133,7 +133,7 @@ class PanelEventsController:
         self._panel._approval_on_done = on_done
         self._approval_opened_at = time.monotonic()
         # Every inline approval card (ACP and web research) passes through begin/finish here.
-        set_waiting_for_user(True)
+        set_waiting_for_user(True, owner=id(self._panel))
         self._panel._approval_query_for_engine = query
         controls: dict[str, tuple[str, bool]] = {}
         backup: dict[str, Any] = {
@@ -217,7 +217,7 @@ class PanelEventsController:
         on_done = self._panel._approval_on_done
         self._panel._approval_event = None
         self._panel._approval_on_done = None
-        set_waiting_for_user(False)
+        set_waiting_for_user(False, owner=id(self._panel))
         self._panel._approval_query_for_engine = None
         b = self._panel._approval_ui_backup
         self._panel._approval_ui_backup = None
