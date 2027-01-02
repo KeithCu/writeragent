@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 import pytest
 from unittest.mock import MagicMock, patch
 from plugin.writer.locale import grammar_ignore_rules as gir
@@ -322,6 +323,107 @@ def test_l1_hit_records_session_accessed_for_doc() -> None:
         assert got == []
         fp = sentence_identity_fp("Track me.")
         assert ("en-US", fp) in dp._session_accessed
+
+
+def test_cross_document_l1_hit_persists_to_second_doc_l2() -> None:
+    """Doc B hitting Doc A's L1 entry writes the sentence into Doc B's saved udprop."""
+    import json
+    from plugin.writer.locale import grammar_persistence as gp
+    from plugin.writer.locale.grammar_proofread_locale import GRAMMAR_DOC_CACHE_UDPROP
+
+    sentence = "Shared boilerplate sentence."
+    fp = sentence_identity_fp(sentence)
+    errors = [{"n_error_start": 0, "n_error_length": 6, "rule_identifier": "wa_shared"}]
+    saved: dict[str, dict[str, str]] = {"doc-a": {}, "doc-b": {}}
+
+    def _fake_set(model: Any, prop: str, val: str) -> bool:
+        saved[model.tag][prop] = val
+        return True
+
+    model_a = MagicMock()
+    model_a.tag = "doc-a"
+    model_b = MagicMock()
+    model_b.tag = "doc-b"
+
+    gp.grammar_registry.clear_all()
+    try:
+        with patch("plugin.doc.udprops.get_document_property", return_value=None):
+            dp_a = gp.get_persistence("doc-a", model=model_a)
+            dp_b = gp.get_persistence("doc-b", model=model_b)
+        assert dp_a is not None and dp_b is not None
+
+        gc.cache_put_sentence("en-US", sentence, errors, doc_id="doc-a", checker_identity="llm:test-model")
+        got = gc.cache_get_sentence("en-US", sentence, doc_id="doc-b", checker_identity="llm:test-model")
+        assert got is not None and len(got) == 1
+
+        with patch("plugin.doc.udprops.set_document_property", side_effect=_fake_set):
+            dp_a._persist_to_udprops()
+            dp_b._persist_to_udprops()
+
+        payload_a = json.loads(saved["doc-a"][GRAMMAR_DOC_CACHE_UDPROP])
+        payload_b = json.loads(saved["doc-b"][GRAMMAR_DOC_CACHE_UDPROP])
+        assert fp in payload_a["locales"]["en-US"]["bad"]
+        assert fp in payload_b["locales"]["en-US"]["bad"]
+    finally:
+        gp.grammar_registry.clear_all()
+
+
+def test_l1_hit_keeps_doc_legacy_row() -> None:
+    """An L1 hit adopts Doc B's own legacy v2/v3 row instead of overwriting it."""
+    from plugin.writer.locale import grammar_persistence as gp
+
+    sentence = "Legacy sentence text."
+    fp = sentence_identity_fp(sentence)
+    l1_errors = [{"n_error_start": 0, "n_error_length": 6, "rule_identifier": "wa_from_l1"}]
+    legacy_errors = [{"n_error_start": 0, "n_error_length": 6, "rule_identifier": "wa_from_legacy"}]
+
+    gp.grammar_registry.clear_all()
+    try:
+        with patch("plugin.doc.udprops.get_document_property", return_value=None):
+            dp = gp.get_persistence("doc-legacy", model=MagicMock())
+        assert dp is not None
+        dp.ensure_identity("llm:test-model")
+        dp._entries[fp] = {gp._LEGACY_LOCALE: legacy_errors}
+
+        gc.cache_put_sentence("en-US", sentence, l1_errors, checker_identity="llm:test-model")
+        gc.cache_get_sentence("en-US", sentence, doc_id="doc-legacy", checker_identity="llm:test-model")
+
+        assert dp.get(fp, "en-US") == legacy_errors
+    finally:
+        gp.grammar_registry.clear_all()
+
+
+def test_recheck_active_document_grammar_supersedes_inflight_generations() -> None:
+    """Recheck supersedes in-flight complete sentences so the post-Recheck enqueue runs."""
+    from plugin.writer.locale import grammar_persistence as gp
+    from plugin.writer.locale.grammar_work_queue import grammar_queue, next_enqueue_seq
+
+    doc_id = "doc-recheck-seq"
+    key = f"{doc_id}|en-US|sent-fp"
+    ident = "llm:test-model"
+    model = object()
+    gp.grammar_registry.clear_all()
+    try:
+        with patch("plugin.doc.udprops.get_document_property", return_value=None):
+            p = gp.DocumentPersistence(doc_id, model=model)
+        gp.grammar_registry.doc_persistence_instances[doc_id] = p
+
+        seq1 = next_enqueue_seq()
+        assert grammar_queue.note_inflight_generation(key, seq1, ident) is False
+        with (
+            patch("plugin.writer.locale.grammar_proofread_cache.get_active_document", return_value=model),
+            patch("plugin.framework.uno_context.get_runtime_uid", return_value="uid-recheck"),
+            patch.object(p, "_persist_to_udprops"),
+        ):
+            gc.recheck_active_document_grammar(MagicMock())
+
+        assert grammar_queue.inflight_superseded(key, seq1) is True
+        seq2 = next_enqueue_seq()
+        assert grammar_queue._keep_current_complete_generation(key, seq2, ident) is False
+        assert grammar_queue.inflight_superseded(key, seq2) is False
+    finally:
+        grammar_queue.forget_document(doc_id)
+        gp.grammar_registry.clear_all()
 
 
 def test_dump_grammar_cache_for_recheck_clears_l1_and_active_l2_only() -> None:

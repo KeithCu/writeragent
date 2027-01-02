@@ -623,3 +623,32 @@ def test_stop_is_a_quit_hook() -> None:
     from plugin.writer.locale.grammar_work_queue import grammar_queue
 
     assert grammar_queue.stop in quit_hooks._hooks
+
+
+def test_closed_document_blocks_enqueue_note_and_get_persistence() -> None:
+    """Teardown closes doc_id so queued/retargeted work stays stale and no zombie is created."""
+    from plugin.writer.locale import grammar_persistence as gp
+
+    doc_id = "closed-doc-queue-test"
+    key = f"{doc_id}|en-US|sent-fp"
+    retarget_key = f"{doc_id}|fr-FR|sent-fp"
+    q = GrammarWorkQueue()
+    gp.grammar_registry.clear_all()
+    try:
+        dp = gp.get_persistence(doc_id)
+        assert dp is not None
+        q.note_inflight_generation(key, 1, "llm:test-model")
+        dp._teardown()
+
+        assert gp.get_persistence(doc_id) is None
+        assert doc_id not in gp.grammar_registry.doc_persistence_instances
+        assert q.inflight_superseded(key, 1) is True
+        assert q.note_inflight_generation(retarget_key, 2, "llm:test-model") is True
+        with q._lock:
+            assert retarget_key not in q._latest_seq
+            assert retarget_key not in q._generation_identity
+
+        q.enqueue(_make_item("Sentence.", doc_id=doc_id, seq=3, inflight_key=key))
+        assert q._q.empty()
+    finally:
+        gp.grammar_registry.clear_all()

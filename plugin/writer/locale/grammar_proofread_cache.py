@@ -34,6 +34,7 @@ from .grammar_proofread_locale import (
     sentence_identity_fp,
 )
 from .grammar_proofread_text import normalize_errors_for_text
+from .grammar_work_queue import grammar_queue
 
 log = logging.getLogger("writeragent.grammar")
 
@@ -100,12 +101,13 @@ def dump_l1_sentence_cache() -> None:
 
 def recheck_active_document_grammar(ctx: Any) -> None:
     """Dump caches for the active document and ask Writer to walk it again."""
-    dump_l1_sentence_cache()
     model = get_active_document(ctx)
-    if model is not None:
-        p = persistence_for_model(model)
-        if p is not None:
-            p.clear_and_persist()
+    p = persistence_for_model(model) if model is not None else None
+    if p is not None:
+        grammar_queue.supersede_document(p.doc_id)
+    dump_l1_sentence_cache()
+    if p is not None:
+        p.clear_and_persist()
 
     grammar_registry.broadcast_proofread_again()
 
@@ -176,7 +178,7 @@ def cache_get_sentence(
 
     if result is not None:
         if p:
-            p.mark_accessed(fp, locale_key)
+            p.put_if_absent(fp, locale_key, result)
         return result
 
     if p:

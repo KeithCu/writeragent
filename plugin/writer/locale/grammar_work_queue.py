@@ -113,6 +113,10 @@ def grammar_inflight_key(a_document_identifier: str, loc_key: str, sent_text: st
 _ENQUEUE_SEQ_COUNTER = itertools.count(1)
 
 
+def _doc_id_from_key(inflight_key: str) -> str:
+    return inflight_key.split("|", 1)[0]
+
+
 def next_enqueue_seq() -> int:
     """Monotonic generation stamp for ``GrammarWorkItem.enqueue_seq`` (supersede / stale detection)."""
     return next(_ENQUEUE_SEQ_COUNTER)
@@ -181,7 +185,9 @@ class GrammarWorkQueue:
         self._stopping: bool = False
 
     def inflight_superseded(self, inflight_key: str, enqueue_seq: int) -> bool:
-        """True if a newer grammar enqueue has been recorded for this key (e.g. user kept typing)."""
+        """True if the document is closed or a newer enqueue exists for this key."""
+        if grammar_persistence.grammar_registry.is_document_closed(_doc_id_from_key(inflight_key)):
+            return True
         with self._lock:
             latest = self._latest_seq.get(inflight_key)
             return latest is not None and enqueue_seq < latest
@@ -214,7 +220,7 @@ class GrammarWorkQueue:
         return dict(groups)
 
     def note_inflight_generation(self, inflight_key: str, enqueue_seq: int, checker_identity: str) -> bool:
-        """Record a retargeted generation. True when this seq is already stale.
+        """Record a retargeted generation. True when the document is closed or this seq is stale.
 
         In-place locale changes do not ``enqueue`` (the worker keeps the item).
         The new key has to land in ``_latest_seq`` so an older generation of
@@ -222,6 +228,8 @@ class GrammarWorkQueue:
         later enqueue of the same complete sentence under the same checker
         keeps this seq.
         """
+        if grammar_persistence.grammar_registry.is_document_closed(_doc_id_from_key(inflight_key)):
+            return True
         return self._record_generation(inflight_key, enqueue_seq, checker_identity) is not None
 
     def _record_generation(self, inflight_key: str, enqueue_seq: int, checker_identity: str) -> int | None:
@@ -266,6 +274,22 @@ class GrammarWorkQueue:
                 del self._latest_seq[key]
                 del self._generation_identity[key]
 
+    def supersede_document(self, doc_id: str) -> None:
+        """Advance every recorded generation for ``doc_id`` so in-flight work is dropped.
+
+        Unlike ``forget_document``, the document stays open: bumping
+        ``_latest_seq`` and clearing ``_generation_identity`` makes queued and
+        in-flight requests stale while letting the next enqueue for the same
+        complete sentence run (used by Recheck).
+        """
+        if not doc_id:
+            return
+        prefix = f"{doc_id}|"
+        with self._lock:
+            for key in [k for k in self._latest_seq if k.startswith(prefix)]:
+                self._latest_seq[key] = next_enqueue_seq()
+                self._generation_identity.pop(key, None)
+
     def enqueue(self, item: GrammarWorkItem) -> None:
         """Add a work item; starts the drain worker on first call.
 
@@ -275,6 +299,8 @@ class GrammarWorkQueue:
         checker still queues, and the cache gate skips the LLM once the first
         result is stored.
         """
+        if grammar_persistence.grammar_registry.is_document_closed(item.doc_id):
+            return
         if item.partial_sentence:
             newer_seq = self._record_generation(item.inflight_key, item.enqueue_seq, item.checker_identity)
             if newer_seq is not None:

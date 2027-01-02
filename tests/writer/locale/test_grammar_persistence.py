@@ -193,12 +193,13 @@ class TestGrammarPersistence:
         assert set(written["locales"]["en-US"]["bad"]) == {"fp_bad"}
         assert written["locales"]["en-US"]["good"] == ["fp_good"]
 
-    @pytest.mark.parametrize("event_name", ["OnSave", "OnCopyTo"])
+    @pytest.mark.parametrize("event_name", ["OnSave", "OnSaveTo", "OnCopyTo"])
     def test_document_event_save_triggers_persist(self, event_name: str) -> None:
-        """documentEventOccured with OnSave or OnCopyTo should drive set_document_property."""
+        """documentEventOccured save/copy events write cache without dirtying a clean document."""
         from plugin.writer.locale import grammar_persistence as gp
 
         model = MagicMock()
+        model.isModified.return_value = False
         with patch("plugin.doc.udprops.get_document_property", return_value=None):
             dp = gp.DocumentPersistence(f"doc-{event_name}", model=model)
 
@@ -215,6 +216,22 @@ class TestGrammarPersistence:
         assert args[0] is model
         written = json.loads(str(args[2]))
         assert "fp_save" in written["locales"]["en-US"].get("good", [])
+        model.setModified.assert_called_once_with(False)
+
+    def test_add_ignored_rule_marks_document_dirty(self) -> None:
+        """Explicit user rule edits still allow udprop writes to mark a clean document modified."""
+        from plugin.writer.locale import grammar_persistence as gp
+
+        model = MagicMock()
+        model.isModified.return_value = False
+        with patch("plugin.doc.udprops.get_document_property", return_value=None):
+            dp = gp.DocumentPersistence("doc-ignore-dirty", model=model)
+
+        with patch("plugin.doc.udprops.set_document_property") as mock_set:
+            dp.add_ignored_rule("passive voice")
+
+        assert mock_set.called
+        model.setModified.assert_not_called()
 
     def test_document_event_on_unload_triggers_teardown(self) -> None:
         """documentEventOccured with OnUnload should teardown and clear the cache."""
