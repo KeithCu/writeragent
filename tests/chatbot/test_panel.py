@@ -4120,3 +4120,22 @@ def test_slash_explain_with_async_voice_keeps_send_time_selection() -> None:
     assert "CLICKED DURING STT" not in prompt
     assert prompt.endswith("SPOKEN")
     assert transcript_line == "/explain\nSPOKEN"
+
+
+def test_do_send_extracted_peer_marks_untitled_doc_modified() -> None:
+    from plugin.chatbot.chat_sidebar_mode import CHAT_MODE_CHAT
+
+    listener = _make_send_listener()
+    listener.cached_doc_type = "writer"
+    listener._selector_mode = MagicMock(return_value=CHAT_MODE_CHAT)  # type: ignore[method-assign]
+    listener.session = MagicMock(session_id="doc-peer-1")
+    listener._append_response = MagicMock()  # type: ignore[method-assign]
+    listener._tool_calling = MagicMock()
+    untitled = MagicMock()
+    untitled.getURL.return_value = ""
+    untitled.isModified.return_value = False
+    listener._begin_send = MagicMock(return_value=(untitled, "writer"))  # type: ignore[method-assign]
+
+    listener._do_send_extracted_peer("hello from peer")
+
+    untitled.setModified.assert_called_once_with(True)

@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from plugin.framework.tool import SelectionPin
 
 from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, STOP_BANNER, fold_transcript_chunk
+from plugin.chatbot.chat_sidebar_mode import LIBRARIAN_HISTORY_SESSION_ID
 from plugin.chatbot.compaction import tool_rows_after
 from plugin.chatbot.memory import format_upsert_memory_chat_line
 from plugin.chatbot.tool_loop_state import (
@@ -702,6 +703,24 @@ def turn_session_or_stop(host: Any) -> ChatSession | None:
     if turn is None:
         return None
     return turn.session
+
+
+def mark_untitled_document_modified(model: Any, session: ChatSession) -> None:
+    """Mark an untitled document modified once a message enters its chat.
+
+    Opening the sidebar restores ``isModified()`` to False (``keep_unmodified``),
+    so an untitled document with a chat would otherwise close without prompting
+    and be replaced when opening another file
+    (``framework/source/loadenv/loadenv.cxx:1522-1566``). Librarian history is
+    profile-global and does not belong to the document.
+    """
+    if model is None or session.session_id == LIBRARIAN_HISTORY_SESSION_ID:
+        return
+    with suppress_disposed("mark untitled document modified", logger=log):
+        if model.getURL():
+            return
+        if not model.isModified():
+            model.setModified(True)
 
 
 def spawn_queue(turn: TurnController) -> Any:

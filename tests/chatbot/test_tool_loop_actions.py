@@ -2434,3 +2434,74 @@ def test_build_tool_execute_fn_wires_web_research_approval_from_config():
 
     assert len(captured_ctx) == 1
     assert captured_ctx[0][1].approval_callback is not None
+
+
+class _FakeModifiableDoc:
+    def __init__(self, url: str = "", modified: bool = False) -> None:
+        self._url = url
+        self._modified = modified
+        self.set_calls: list[bool] = []
+
+    def getURL(self) -> str:
+        return self._url
+
+    def isModified(self) -> bool:
+        return self._modified
+
+    def setModified(self, value: bool) -> None:
+        self._modified = value
+        self.set_calls.append(value)
+
+
+def test_mark_untitled_document_modified_marks_clean_untitled_doc():
+    from plugin.chatbot.tool_loop_actions import mark_untitled_document_modified
+
+    doc = _FakeModifiableDoc(url="", modified=False)
+    session = ChatSession(session_id="doc-session-1")
+    mark_untitled_document_modified(doc, session)
+    assert doc.isModified() is True
+    assert doc.set_calls == [True]
+
+
+def test_mark_untitled_document_modified_leaves_saved_and_modified_docs_alone():
+    from plugin.chatbot.tool_loop_actions import mark_untitled_document_modified
+
+    session = ChatSession(session_id="doc-session-2")
+    saved = _FakeModifiableDoc(url="file:///tmp/report.odt", modified=False)
+    mark_untitled_document_modified(saved, session)
+    assert saved.isModified() is False
+    assert saved.set_calls == []
+
+    already_dirty = _FakeModifiableDoc(url="", modified=True)
+    mark_untitled_document_modified(already_dirty, session)
+    assert already_dirty.isModified() is True
+    assert already_dirty.set_calls == []
+
+
+def test_mark_untitled_document_modified_skips_librarian_and_none():
+    from plugin.chatbot.chat_sidebar_mode import LIBRARIAN_HISTORY_SESSION_ID
+    from plugin.chatbot.tool_loop_actions import mark_untitled_document_modified
+
+    doc = _FakeModifiableDoc(url="", modified=False)
+    librarian = ChatSession(session_id=LIBRARIAN_HISTORY_SESSION_ID)
+    mark_untitled_document_modified(doc, librarian)
+    assert doc.isModified() is False
+    assert doc.set_calls == []
+
+    mark_untitled_document_modified(None, ChatSession(session_id="doc-session-3"))
+
+
+def test_mark_untitled_document_modified_suppresses_disposed_doc():
+    from plugin.chatbot.tool_loop_actions import mark_untitled_document_modified
+
+    class _DisposedDoc:
+        def getURL(self) -> str:
+            raise type("DisposedException", (Exception,), {})("disposed")
+
+        def isModified(self) -> bool:
+            return False
+
+        def setModified(self, _value: bool) -> None:
+            raise AssertionError("must not be called")
+
+    mark_untitled_document_modified(_DisposedDoc(), ChatSession(session_id="doc-session-4"))
