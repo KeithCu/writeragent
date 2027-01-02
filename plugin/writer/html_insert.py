@@ -256,6 +256,8 @@ def insert_inline_at_cursor(
             cursor.getText().insertString(cursor, plain, False)
             return write_report.WriteReport()
         prepped = html_import.prep_import_html(swapped, model, struck_bookmarks=struck_bookmarks)
+        if html_import.content_adds_nothing(prepped.html):
+            return write_report.WriteReport(added_content=False)
         text = cursor.getText()
         start_anchor = insert_start_anchor(text, cursor)
         with html_import.IsolateInlineImportCursor(
