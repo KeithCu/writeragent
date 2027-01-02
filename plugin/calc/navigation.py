@@ -211,14 +211,14 @@ def navigate_to_cell(doc: Any, address: str) -> bool:
         return False
 
 
-def cell_ref_at_index(text: str, index: int, sheet_names: Sequence[str] | None = None) -> str | None:
+def cell_ref_at_index(text: str, index: int) -> str | None:
     """Return a cell address if *index* falls inside a ``cell://`` HTML link in *text*."""
     if not text or index < 0:
         return None
     for match in _CELL_HREF_RE.finditer(text):
         start, end = match.span()
         if start <= index <= end:
-            return normalize_cell_address(match.group(2), sheet_names)
+            return normalize_cell_address(match.group(2))
     prefix = WRITERAGENT_CELL_URL_PREFIX
     lower = text.lower()
     pos = lower.rfind(prefix, 0, min(index + 1, len(text)))
@@ -228,19 +228,19 @@ def cell_ref_at_index(text: str, index: int, sheet_names: Sequence[str] | None =
         while end < len(rest) and rest[end] not in "\"'<> \n\r\t)":
             end += 1
         if end > 0:
-            addr = normalize_cell_address(rest[:end], sheet_names)
+            addr = normalize_cell_address(rest[:end])
             if addr and pos <= index <= pos + len(prefix) + end:
                 return addr
         pos = lower.rfind(prefix, 0, pos)
     return None
 
 
-def lookup_cell_ref_at_index(control: Any, index: int, sheet_names: Sequence[str] | None = None) -> str | None:
+def lookup_cell_ref_at_index(control: Any, index: int) -> str | None:
     """Resolve a cell address at *index* using the span registry, then plain text."""
     addr = cell_link_registry.lookup(control, index)
     if addr:
         return addr
-    return cell_ref_at_index(control.getText(), index, sheet_names)
+    return cell_ref_at_index(control.getText(), index)
 
 
 def _accessible_text(control: Any) -> Any | None:

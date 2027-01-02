@@ -29,9 +29,9 @@ def test_failed_message_keeps_earlier_formatting(ctx):
     real_append = rich_text_paste.append_rich_text_with_span
     calls = {"n": 0}
 
-    def _fail_third(doc, text, role="assistant", style_window=None, *, sheet_names=None):
+    def _fail_third(doc, text, role="assistant", style_window=None):
         calls["n"] += 1
-        ok, added = real_append(doc, text, role=role, style_window=style_window, sheet_names=sheet_names)
+        ok, added = real_append(doc, text, role=role, style_window=style_window)
         if calls["n"] == 3:
             return False, ""
         return ok, added
@@ -85,8 +85,8 @@ def test_failed_message_keeps_earlier_formatting(ctx):
         close_scratch_document(doc)
 
     # Also exercise the empty-body (anchor is None) rollback branch, including a leading table.
-    def _fail_first(doc, text, role="assistant", style_window=None, *, sheet_names=None):
-        real_append(doc, text, role=role, style_window=style_window, sheet_names=sheet_names)
+    def _fail_first(doc, text, role="assistant", style_window=None):
+        real_append(doc, text, role=role, style_window=style_window)
         return False, ""
 
     first_doc = create_hidden_html_writer(ctx)

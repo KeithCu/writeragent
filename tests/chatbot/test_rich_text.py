@@ -412,8 +412,8 @@ class TestAppendRichText:
 
         doc = MockDoc()
 
-        def _lie(target, text, role="assistant", style_window=None, *, sheet_names=None):
-            del text, role, style_window, sheet_names
+        def _lie(target, text, role="assistant", style_window=None):
+            del text, role, style_window
             target.getText().insertString(None, "NOT_IN_MESSAGES", False)
             return True, "NOT_IN_MESSAGES"
 
@@ -743,18 +743,22 @@ def test_render_calc_cell_refs_quoted_sheet():
 def test_render_calc_cell_refs_special_sheet_names():
     from plugin.calc.navigation import WRITERAGENT_CELL_URL_PREFIX
 
-    sheets = ("Sheet1", "Bob's list", "v1.2")
+    sheets = ("Sheet1", "Bob's list", "v1.2", "Sales&region", '5" list')
     text = (
         '<p><a href="cell://Bob\'s list.B1">a</a> '
         '<a href="cell://Bob&#x27;s list.B1">b</a> '
         '<a href="cell://v1.2.B1">c</a> '
         "<a href='cell://v1.2.B1'>d</a> "
+        '<a href="cell://Sales&amp;region.B1">g</a> '
+        '<a href="cell://5&quot; list.B1">h</a> '
         '<a href="cell://Unknown\'s.B1">e</a> '
         '<a href="cell://u1.2.B1">f</a></p>'
     )
     out = render_calc_cell_refs(text, sheets)
     assert out.count(f'href="{WRITERAGENT_CELL_URL_PREFIX}\'Bob\'\'s list\'.B1"') == 2
     assert out.count(f'href="{WRITERAGENT_CELL_URL_PREFIX}\'v1.2\'.B1"') == 2
+    assert f'href="{WRITERAGENT_CELL_URL_PREFIX}Sales&amp;region.B1"' in out
+    assert f'href="{WRITERAGENT_CELL_URL_PREFIX}5&quot; list.B1"' in out
     assert 'href="cell://Unknown\'s.B1"' in out
     assert 'href="cell://u1.2.B1"' in out
 
@@ -813,10 +817,11 @@ def test_link_plain_cell_refs_links_qualified_absolute_and_ranges(html, expected
         "<p>file.MP3, Q1.FY24, Sheet9.B2</p>",
         "<p>See Unknown's.B1 and u1.2.B1</p>",
         "<p>See section a1:b2 and v1.2.b1</p>",
+        "<p>$x.C3</p>",
     ],
 )
 def test_link_plain_cell_refs_leaves_prose_alone(html):
-    sheets = ("Sheet1", "My Sheet", "Orders", "Données", "O'Brien", "Bob's list", "v1.2")
+    sheets = ("Sheet1", "My Sheet", "Orders", "Données", "O'Brien", "Bob's list", "v1.2", "$x")
     assert link_plain_cell_refs(html, sheets) == html
 
 
@@ -825,7 +830,7 @@ def test_link_plain_cell_refs_feeds_existing_link_pipeline():
 
     sheets = ("My Sheet", "O'Brien", "Bob's list", "v1.2")
     linked = link_plain_cell_refs("<p>See 'My Sheet'.C3, 'O''Brien'.A1, Bob's list.B1, v1.2.B1, and A1:B5</p>", sheets)
-    pairs = extract_cell_links_from_html(render_calc_cell_refs(linked, sheets), sheets)
+    pairs = extract_cell_links_from_html(render_calc_cell_refs(linked, sheets))
     assert pairs == [
         ("'My Sheet'.C3", "My Sheet.C3"),
         ("'O''Brien'.A1", "'O''Brien'.A1"),

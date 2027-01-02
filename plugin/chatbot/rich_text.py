@@ -24,14 +24,14 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from html import unescape
+from html import escape, unescape
 import logging
 import re
 from typing import TYPE_CHECKING, Any
 
 import uno
 
-from plugin.calc.address_utils import split_sheet_prefix_with_names
+from plugin.calc.address_utils import split_sheet_prefix
 from plugin.calc.navigation import WRITERAGENT_CELL_URL_PREFIX, normalize_cell_address
 from plugin.chatbot.dialogs import set_prop
 from plugin.doc.text_helpers import imported_span, insert_start_anchor
@@ -173,6 +173,9 @@ def render_calc_cell_refs(text: str, sheet_names: Sequence[str] | None = None) -
         # sheet name contains an apostrophe, so the emitted HTML stays valid.
         if quote == "'" and "'" in addr:
             quote = '"'
+        # Re-escape HTML special characters (keep ' readable) so sheets like
+        # Sales&region or 5" list survive HTML import.
+        addr = escape(addr, quote=False).replace('"', "&quot;")
         return f"{prefix}{quote}{WRITERAGENT_CELL_URL_PREFIX}{addr}{quote}"
 
     return _CELL_LINK_HTML_RE.sub(_rewrite_href, text)
@@ -216,8 +219,8 @@ def _plain_cell_ref_regex(sheet_names: Sequence[str]) -> re.Pattern[str]:
     # Match unquoted sheet names with dots, bangs, or apostrophes longest-first,
     # case-insensitively only on the sheet name so A1 parts stay uppercase.
     alts = [re.escape(name) for name in sorted(special, key=len, reverse=True)]
-    quoted_or_bare = f"(?i:{'|'.join(alts)})"
-    return _compile_plain_cell_ref_re(rf"(?:\$?'{quoted_or_bare}'|\$?{quoted_or_bare}|{_SHEET_PART})")
+    any_name = f"(?i:{'|'.join(alts)})"
+    return _compile_plain_cell_ref_re(rf"(?:\$?'{any_name}'|\$?{any_name}|{_SHEET_PART})")
 
 
 def link_plain_cell_refs(html: str, sheet_names: Collection[str]) -> str:
@@ -239,9 +242,6 @@ def link_plain_cell_refs(html: str, sheet_names: Collection[str]) -> str:
     def _link(match: re.Match[str]) -> str:
         sheet = match.group("sheet")
         if sheet is not None:
-            sheet_name = split_sheet_prefix_with_names(match.group(0), names)[0]
-            if sheet_name is None or sheet_name.casefold() not in known:
-                return match.group(0)
             first = match.group("qcell")
             end = match.group("qend")
         elif match.group("start") is not None:
@@ -253,6 +253,9 @@ def link_plain_cell_refs(html: str, sheet_names: Collection[str]) -> str:
         span = f"{first}:{end}" if end is not None else first
         target = normalize_cell_address(f"{sheet}.{span}" if sheet is not None else span, names)
         if not target or '"' in target:
+            return match.group(0)
+        target_sheet = split_sheet_prefix(target)[0]
+        if target_sheet is not None and target_sheet.casefold() not in known:
             return match.group(0)
         return f'<a href="cell://{target}">{match.group(0)}</a>'
 
@@ -420,8 +423,6 @@ def append_rich_text_with_span(
     text: str,
     role: str = "assistant",
     style_window: Any = None,
-    *,
-    sheet_names: Sequence[str] | None = None,
 ) -> tuple[bool, str]:
     """Append one message returning ``(ok, added)``."""
     added = ""
@@ -434,7 +435,7 @@ def append_rich_text_with_span(
         theme = ChatTheme.resolve(doc, style_window=style_window)
 
         text = strip_legacy_ai_label(text) if role == "assistant" else text
-        text = render_calc_cell_refs(text, sheet_names)
+        text = render_calc_cell_refs(text)
         has_body = bool(text.strip())
 
         # Anchor taken before the separator, so `added` is separator + label + body,

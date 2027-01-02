@@ -717,8 +717,7 @@ class TestRichTextChatWidget:
             widget._paint_items(raw)
         painted = paint.call_args[0][2]
         assert painted[0] == ("user", "<p>Sheet1.B2</p>")
-        assert 'href="cell://Sheet1.B2"' in painted[1][1]
-        assert paint.call_args.kwargs["sheet_names"] == ("Sheet1",)
+        assert 'href="writeragent-cell://Sheet1.B2"' in painted[1][1]
         assert widget._shown == raw
 
     def test_widget_without_sheet_source_paints_rows_unchanged(self):
@@ -743,8 +742,7 @@ class TestRichTextChatWidget:
              patch("plugin.chatbot.rich_text_control.scroll_rich_to_tail"), \
              patch("plugin.chatbot.rich_text_control.get_control_text_length", return_value=25):
             assert widget.rerender_last_assistant_if_html(session) is True
-        assert 'cell://Sheet1.B2' in rich.call_args[0][2][0][1]
-        assert rich.call_args.kwargs["sheet_names"] == ("Sheet1",)
+        assert 'writeragent-cell://Sheet1.B2' in rich.call_args[0][2][0][1]
 
     def test_rerender_skips_when_there_is_no_assistant_row(self):
         from plugin.chatbot.rich_text_control import RichTextChatWidget

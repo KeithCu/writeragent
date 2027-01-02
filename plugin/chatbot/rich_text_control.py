@@ -41,6 +41,7 @@ from plugin.chatbot.rich_text import (
     apply_chat_char_props,
     apply_rich_control_para_margins,
     link_plain_cell_refs,
+    render_calc_cell_refs,
 )
 from plugin.framework.vcl_pumping import focus_preserved, process_events_to_idle
 
@@ -228,38 +229,30 @@ class RichTextChatWidget:
             return
         self._paint_items(session_history_items(session, self._greeting))
 
-    def _sheet_names(self) -> tuple[str, ...] | None:
+    def _with_cell_links(self, rows: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """Auto-link plain cell refs and resolve ``cell://`` hrefs once for Calc panels."""
         if self.cell_link_sheet_names is None:
-            return None
-        return tuple(self.cell_link_sheet_names())
-
-    def _with_cell_links(
-        self,
-        rows: list[tuple[str, str]],
-        sheet_names: Collection[str] | None = None,
-    ) -> list[tuple[str, str]]:
-        """Auto-link plain cell references in assistant rows for Calc panels."""
-        names = self._sheet_names() if sheet_names is None else sheet_names
-        if names is None:
             return rows
+        names = tuple(self.cell_link_sheet_names())
         # Only the painted copy changes; _shown and session history keep the
         # model's text so stream diffs still compare against the list.
-        return [(role, link_plain_cell_refs(content, names) if role == "assistant" else content) for role, content in rows]
+        return [
+            (role, render_calc_cell_refs(link_plain_cell_refs(content, names), names) if role == "assistant" else content)
+            for role, content in rows
+        ]
 
     def _paint_items(self, items: list[tuple[str, str]]) -> None:
         """Replace the control with a formatted paint of *items*."""
         # Lazy: cycle (rich_text_paste imports rich_text_control).
         from plugin.chatbot.rich_text_paste import paint_message_items
 
-        names = self._sheet_names()
         paint_message_items(
             self.ctx,
             self.control,
-            self._with_cell_links(items, names),
+            self._with_cell_links(items),
             style_window=self.style_window,
             restore=self.query,
             restore_focus=self.restore_focus,
-            sheet_names=names,
         )
         self._set_formatted_state(items)
 
@@ -335,7 +328,6 @@ class RichTextChatWidget:
             if not append_formatted_row(
                 self.ctx, self.control, new_tail[0][1], role="user", style_window=self.style_window,
                 auto_scroll=True, restore=self.query, restore_focus=self.restore_focus,
-                sheet_names=self._sheet_names(),
             ):
                 break
             length = get_control_text_length(self.control)
@@ -445,12 +437,10 @@ class RichTextChatWidget:
         # transcript above the cut is not wiped and refilled.
         rollback_rich_insert(self.control, self._formatted_len)
         if tail:
-            names = self._sheet_names()
             ensure_blank_line_after_tail(self.control)
             append_formatted_rows(
-                self.ctx, self.control, self._with_cell_links(tail, names), style_window=self.style_window,
+                self.ctx, self.control, self._with_cell_links(tail), style_window=self.style_window,
                 restore=self.query, restore_focus=self.restore_focus,
-                sheet_names=names,
             )
         # A long cut (two turns after a Stop: partial answer, banner, the next
         # turn) then a formatted refill leaves the same stale layout as a full

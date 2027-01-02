@@ -92,13 +92,13 @@ _CELL_LINK_ANCHOR_RE = re.compile(
 )
 
 
-def extract_cell_links_from_html(html: str, sheet_names: Sequence[str] | None = None) -> list[tuple[str, str]]:
+def extract_cell_links_from_html(html: str) -> list[tuple[str, str]]:
     """Return ``(label, address)`` pairs from HTML ``cell://`` anchors in document order."""
     if not html or "cell://" not in html.lower():
         return []
     links: list[tuple[str, str]] = []
     for match in _CELL_LINK_ANCHOR_RE.finditer(html):
-        addr = normalize_cell_address(unescape(match.group(2)), sheet_names)
+        addr = normalize_cell_address(unescape(match.group(2)))
         label = HTML_TAG_RE.sub("", match.group(3))
         label = unescape(label).strip()
         if addr and label:
@@ -106,13 +106,10 @@ def extract_cell_links_from_html(html: str, sheet_names: Sequence[str] | None = 
     return links
 
 
-def cell_links_for_rows(
-    rows: Sequence[tuple[str, str]],
-    sheet_names: Sequence[str] | None = None,
-) -> list[tuple[str, str]]:
+def cell_links_for_rows(rows: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
     links: list[tuple[str, str]] = []
     for _role, content in rows:
-        links.extend(extract_cell_links_from_html(render_calc_cell_refs(content, sheet_names), sheet_names))
+        links.extend(extract_cell_links_from_html(render_calc_cell_refs(content)))
     return links
 
 
@@ -125,13 +122,9 @@ def portion_cell_href(portion: Any) -> str | None:
     return None
 
 
-def portion_looks_like_cell_link(
-    portion: Any,
-    text: str,
-    sheet_names: Sequence[str] | None = None,
-) -> bool:
+def portion_looks_like_cell_link(portion: Any, text: str) -> bool:
     """True when *text* is a cell address and the portion is underlined like a hyperlink."""
-    if not text or normalize_cell_address(text.strip(), sheet_names) is None:
+    if not text or normalize_cell_address(text.strip()) is None:
         return False
     return int(getattr(portion, "CharUnderline", 0) or 0) != 0
 
@@ -464,13 +457,7 @@ def append_plain_transcript_row(doc: Any, text: str, role: str = "assistant") ->
     text_obj.insertString(cursor, role_prefix(role) + body, False)
 
 
-def render_messages_to_hidden_doc(
-    doc: Any,
-    items: Sequence[tuple[str, str]],
-    style_window: Any = None,
-    *,
-    sheet_names: Sequence[str] | None = None,
-) -> None:
+def render_messages_to_hidden_doc(doc: Any, items: Sequence[tuple[str, str]], style_window: Any = None) -> None:
     """Fill *doc* from *items*. Each message is one edit against the previous body.
 
     Park an anchor at the end of the body before appending; if the new span is not
@@ -483,9 +470,7 @@ def render_messages_to_hidden_doc(
         if role == "assistant":
             content = strip_legacy_ai_label(content)
         anchor = body_end_anchor(text_obj)
-        ok, added = append_rich_text_with_span(
-            doc, content, role=role, style_window=style_window, sheet_names=sheet_names,
-        )
+        ok, added = append_rich_text_with_span(doc, content, role=role, style_window=style_window)
         if ok and span_matches_message(added, role, content):
             continue
         span_after(text_obj, anchor).setString("")
@@ -512,7 +497,6 @@ def paint_message_items(
     *,
     restore: Any = None,
     restore_focus: Any = None,
-    sheet_names: Sequence[str] | None = None,
 ) -> bool:
     """Replace the control with a paint of *items*.
 
@@ -549,14 +533,14 @@ def paint_message_items(
             _replace_control_with_plain(control, rows, ctx, style_window, restore_focus=restore_focus)
             return True
         configure_hidden_writer_for_chat(doc)
-        render_messages_to_hidden_doc(doc, rows, style_window=style_window, sheet_names=sheet_names)
+        render_messages_to_hidden_doc(doc, rows, style_window=style_window)
         if text_has_real_html_tag(doc.getText().getString()):
             # render_messages_to_hidden_doc already reverts a bad element.
             # If a tag is still in the body, do not copy that document.
             log.warning("paint_message_items: hidden doc still has tags; plain paint")
             _replace_control_with_plain(control, rows, ctx, style_window, restore_focus=restore_focus)
             return True
-        links = cell_links_for_rows(rows, sheet_names)
+        links = cell_links_for_rows(rows)
         # Replace, do not append. A previous splice is not part of this paint.
         _clear_and_retheme(control, style_window)
         copy_reason = _copy_formatted_from_hidden_doc_to_control(
@@ -568,7 +552,6 @@ def paint_message_items(
             cell_link_targets=links,
             restore=restore,
             restore_focus=restore_focus,
-            sheet_names=sheet_names,
         )
         if copy_reason is None:
             return _finish_paint()
@@ -601,7 +584,6 @@ def _copy_formatted_from_hidden_doc_to_control(
     *,
     restore: Any = None,
     restore_focus: Any = None,
-    sheet_names: Sequence[str] | None = None,
 ) -> str | None:
     """Copy formatted Writer body text into the sidebar RichText control (safe — no clipboard/frame paste).
 
@@ -715,7 +697,7 @@ def _copy_formatted_from_hidden_doc_to_control(
                         _apply_cursor_char_props(dest_cursor, portion, char_color=portion_color, bg_color=fill_color)
                         href = portion_cell_href(portion)
                         is_pending = pending_link_idx < len(pending_links) and pending_links[pending_link_idx][0] == txt
-                        looks_like_cell_link = portion_looks_like_cell_link(portion, txt, sheet_names)
+                        looks_like_cell_link = portion_looks_like_cell_link(portion, txt)
                         maybe_link = bool(href or is_pending or looks_like_cell_link)
                         before_len = control_len
                         txt_units = utf16_units(txt)
@@ -723,7 +705,7 @@ def _copy_formatted_from_hidden_doc_to_control(
                         _put(txt, portion_color)
                         element_inserted = True
                         if maybe_link:
-                            addr = normalize_cell_address(href, sheet_names) if href else None
+                            addr = normalize_cell_address(href) if href else None
                             if is_pending:
                                 # Pop the matched queue head even when href supplied the address.
                                 pending_addr = pending_links[pending_link_idx][1]
@@ -731,7 +713,7 @@ def _copy_formatted_from_hidden_doc_to_control(
                                 if not addr:
                                     addr = pending_addr
                             elif not addr and looks_like_cell_link:
-                                addr = normalize_cell_address(txt.strip(), sheet_names)
+                                addr = normalize_cell_address(txt.strip())
                             if addr and before_len is not None:
                                 cell_link_registry.add(control, before_len, before_len + txt_units, addr)
                             # Tag only text drawn as a link: the pending queue matches by
@@ -888,7 +870,6 @@ def append_formatted_rows(
     *,
     restore: Any = None,
     restore_focus: Any = None,
-    sheet_names: Sequence[str] | None = None,
 ) -> None:
     """Render many chat messages with minimal UI updates (hidden Writer + direct copy)."""
     if not control or not items:
@@ -917,9 +898,9 @@ def append_formatted_rows(
             _rollback_then_plain(control, rows, before, ctx, style_window, restore_focus)
             return
         configure_hidden_writer_for_chat(doc)
-        batch_links = cell_links_for_rows(rows, sheet_names)
+        batch_links = cell_links_for_rows(rows)
 
-        render_messages_to_hidden_doc(doc, rows, style_window=style_window, sheet_names=sheet_names)
+        render_messages_to_hidden_doc(doc, rows, style_window=style_window)
         log.debug(
             "append_formatted_rows: hidden doc ready messages=%d total_chars=%d",
             len(rows),
@@ -940,7 +921,6 @@ def append_formatted_rows(
             cell_link_targets=batch_links,
             restore=restore,
             restore_focus=restore_focus,
-            sheet_names=sheet_names,
         )
         if copy_reason is None:
             inserted = True
@@ -995,7 +975,6 @@ def append_formatted_row(
     *,
     restore: Any = None,
     restore_focus: Any = None,
-    sheet_names: Sequence[str] | None = None,
 ) -> bool:
     """Import HTML in a hidden Writer doc and copy formatted content directly into the RichText control.
 
@@ -1007,7 +986,7 @@ def append_formatted_row(
         return False
     if role == "assistant":
         text = strip_legacy_ai_label(text)
-    cell_link_targets = extract_cell_links_from_html(text, sheet_names)
+    cell_link_targets = extract_cell_links_from_html(text)
 
     def _finish_append_row() -> None:
         if role == "user":
@@ -1052,9 +1031,7 @@ def append_formatted_row(
             _rollback_and_plain()
             return True
         configure_hidden_writer_for_chat(doc)
-        ok, added = append_rich_text_with_span(
-            doc, text, role=role, style_window=style_window, sheet_names=sheet_names,
-        )
+        ok, added = append_rich_text_with_span(doc, text, role=role, style_window=style_window)
         if not ok or not span_matches_message(added, role, text):
             # Filter failed or imported span does not match message. Roll back
             # and write the stripped message.
@@ -1071,7 +1048,6 @@ def append_formatted_row(
             cell_link_targets=cell_link_targets,
             restore=restore,
             restore_focus=restore_focus,
-            sheet_names=sheet_names,
         )
         if direct_reason is None:
             inserted = True
