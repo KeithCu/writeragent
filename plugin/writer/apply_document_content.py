@@ -1912,7 +1912,12 @@ class ApplyDocumentContent(ToolBase):
             if anchor is not None and not html_fragment_contains_mixed_math(content):
                 if "\n" in content:
                     lines = [line for line in content.split("\n") if line.strip()]
-                    content = "\n".join("<p>%s</p>" % line for line in lines)
+                    # Escape only < and > so expanded escapes or prose brackets cannot become tags,
+                    # while keeping & intact for character entities like &copy;.
+                    content = "\n".join(
+                        "<p>%s</p>" % line.replace("<", "&lt;").replace(">", "&gt;")
+                        for line in lines
+                    )
             elif use_preserve:
                 # Decode complete references once for plain text: literal search-replace
                 # writes via setString (no HTML parser), while other targets go through

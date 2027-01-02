@@ -71,7 +71,7 @@ from .edit_locks import (
     is_value_or_formula_cell,
     raise_if_pending_changes_untracked,
 )
-from .table_grid import TableFormulaRefresh
+from .table_grid import TableFormulaRefresh, writer_named_cells
 from .table_protection import edit_lock
 from .table_redlines import refuse_edit_over_pending_insertion
 from .html_replace import replace_xtext_with_html
@@ -2143,6 +2143,14 @@ class PageInsertBreak(ToolWriterPageBase):
         if not before_text and not _in_text_table(cursor):
             table = _table_behind(doc, text, cursor)
             if table is not None:
+                if (
+                    lock := edit_lock(
+                        doc,
+                        table.getCellByName(writer_named_cells(table)[0]),
+                        table=table,
+                    )
+                ) is not None:
+                    return lock.error()
                 _apply_page_break(doc, table, page_style, restart)
                 message = "Page break inserted after the anchor; the table that follows it starts the new page."
                 return _page_break_ok(message, page_style, restart)
@@ -2156,6 +2164,8 @@ class PageInsertBreak(ToolWriterPageBase):
             )
         if _in_text_table(cursor):
             return self._table_cell_break_error()
+        if (lock := edit_lock(doc, cursor)) is not None:
+            return lock.error()
         _apply_page_break(doc, cursor, page_style, restart)
         success_text = "Page break inserted %s the anchor." % ("before" if before_text else "after")
         return _page_break_ok(success_text, page_style, restart)
@@ -2206,5 +2216,7 @@ class PageInsertBreak(ToolWriterPageBase):
         cursor = rng.getText().createTextCursorByRange(rng.getStart())
         if _in_text_table(cursor):
             return self._table_cell_break_error()
+        if (lock := edit_lock(ctx.doc, cursor)) is not None:
+            return lock.error()
         _apply_page_break(ctx.doc, cursor, page_style, restart)
         return _page_break_ok("Page break inserted.", page_style, restart)

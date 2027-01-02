@@ -482,10 +482,12 @@ def test_disable_ignores_stale_first_page_mirror_when_shared():
 
 def _pagebreak_doc(found_next=True):
     doc = MagicMock()
+    doc.getTextSections.return_value.hasElements.return_value = False
     found = MagicMock()
     para = MagicMock()
     para.gotoNextParagraph.return_value = found_next
     para.getPropertyValue.return_value = None
+    para.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     found.getText.return_value.createTextCursorByRange.return_value = para
     doc.findFirst.return_value = found
     return doc, para
@@ -2045,3 +2047,65 @@ def test_header_footer_omitted_style_uses_first_page_when_standard_unused():
     assert res["style_name"] == "Converted1"
     assert res["content"] == "<p>Shown</p>"
     assert "note" not in res
+
+
+def test_page_insert_break_respects_protected_section_on_all_paths():
+    """PageInsertBreak refuses PROTECTED_SECTION for before_text, after_text (paragraph and table), and selection."""
+    from plugin.writer.edit_locks import EditLock
+    from plugin.writer.page import PageInsertBreak
+    from plugin.writer.search_normalize import MatchMode
+
+    lock = EditLock("PROTECTED_SECTION", "LockedSec", "Section 'LockedSec' is protected.")
+    tool = PageInsertBreak()
+
+    def _run_anchored(before_text=None, after_text=None, table_behind=None):
+        cursor = MagicMock()
+        cursor.gotoNextParagraph.return_value = True
+        text = MagicMock()
+        text.createTextCursorByRange.return_value = cursor
+        found = MagicMock()
+        found.getText.return_value = text
+        doc = MagicMock()
+        ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
+        with (
+            patch("plugin.writer.page.occurrence_range_or_error", return_value=(found, None, MatchMode(True, False))),
+            patch("plugin.writer.page._in_text_table", return_value=False),
+            patch("plugin.writer.page._table_behind", return_value=table_behind),
+            patch("plugin.writer.page.edit_lock", return_value=lock) as mock_lock,
+            patch("plugin.writer.page._apply_page_break") as mock_apply,
+        ):
+            kw = {"before_text": before_text, "occurrence": 0} if before_text else {"after_text": after_text, "occurrence": 0}
+            res = tool.execute(ctx, **kw)
+            return res, mock_lock, mock_apply, cursor
+
+    res, mock_lock, mock_apply, cursor = _run_anchored(before_text="Locked")
+    assert res["status"] == "error" and res["code"] == "PROTECTED_SECTION"
+    mock_lock.assert_called_once_with(mock_lock.call_args.args[0], cursor)
+    mock_apply.assert_not_called()
+
+    tbl = MagicMock()
+    cell = MagicMock()
+    tbl.getCellByName.return_value = cell
+    with patch("plugin.writer.page.writer_named_cells", return_value=["A1"]):
+        res, mock_lock, mock_apply, _cursor = _run_anchored(after_text="Lead", table_behind=tbl)
+    assert res["status"] == "error" and res["code"] == "PROTECTED_SECTION"
+    mock_lock.assert_called_once_with(mock_lock.call_args.args[0], cell, table=tbl)
+    mock_apply.assert_not_called()
+
+    sel_cursor = MagicMock()
+    sel_text = MagicMock()
+    sel_text.createTextCursorByRange.return_value = sel_cursor
+    rng = MagicMock()
+    rng.getText.return_value = sel_text
+    doc = MagicMock()
+    ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
+    with (
+        patch("plugin.writer.page.require_selection_range", return_value=rng),
+        patch("plugin.writer.page._in_text_table", return_value=False),
+        patch("plugin.writer.page.edit_lock", return_value=lock) as mock_lock,
+        patch("plugin.writer.page._apply_page_break") as mock_apply,
+    ):
+        res = tool.execute(ctx)
+    assert res["status"] == "error" and res["code"] == "PROTECTED_SECTION"
+    mock_lock.assert_called_once_with(doc, sel_cursor)
+    mock_apply.assert_not_called()
