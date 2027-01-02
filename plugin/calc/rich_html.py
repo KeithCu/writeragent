@@ -485,11 +485,12 @@ def _direct_write_allowed(
     """True when paragraph HTML can be written without the paste.
 
     On a protected sheet every target cell must be unlocked; ``=`` text stays
-    on the direct path and is stored as text. On an unprotected sheet a covered
-    merge cell or a paragraph that starts with ``=`` uses the paste, which
-    unmerges first and keeps the paste's formula and link-formula check. A
-    formula sent through the paste still loses the dropdown, comment and
-    conditional format.
+    on the direct path and is stored as text, and the caller refuses covered
+    merge cells instead of writing hidden text into them. On an unprotected
+    sheet a covered merge cell or a paragraph that starts with ``=`` uses the
+    paste, which unmerges first and keeps the paste's formula and link-formula
+    check. A formula sent through the paste still loses the dropdown, comment
+    and conditional format.
     """
     if is_protected:
         return not range_has_locked_cell(
@@ -719,6 +720,15 @@ def _insert_html_rich(
             and all(not is_text_table(el) and not _table_frames(el) for el in direct_elements)
             and _direct_write_allowed(sheet, addr, direct_elements, is_protected)
         ):
+            if is_protected and any(
+                _is_covered_merge_cell(sheet, int(addr.Column), int(addr.Row) + offset)
+                for offset in range(len(direct_elements))
+            ):
+                raise CalcError(
+                    f"Cannot write into a covered merged cell on protected sheet '{sheet.getName()}'. "
+                    "Target the merge's top-left cell instead.",
+                    code="INVALID_PARAM",
+                )
             # A one-cell write replaces that cell, including a one-cell array.
             # A taller paste still refuses an array that sits entirely inside the
             # filled rows, because only one cell was meant as the target.

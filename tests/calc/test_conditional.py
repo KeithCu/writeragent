@@ -951,3 +951,100 @@ def test_conditional_formatting_add_creates_separate_format_on_partial_special_r
     sheet.ConditionalFormats.createByRange.assert_called()
     snapshot = grown_ranges[(1, 0, 1, 5)]  # B1:B6, closed over the data bar
     snapshot.setPropertyToDefault.assert_called_with("UserDefinedAttributes")
+
+
+def test_conditional_formatting_add_refuses_unreadable_formula_before_inline_style():
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    doc.getSheets.return_value.getElementNames.return_value = ("Sheet1", "Bob's list")
+    cell_styles = MagicMock()
+    cell_styles.hasByName.return_value = False
+    doc.getStyleFamilies.return_value.getByName.return_value = cell_styles
+    ctx = SimpleNamespace(doc=doc, ctx=MagicMock())
+
+    cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
+    cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = ()
+    cell_range.getPropertyState.return_value.value = "DEFAULT_VALUE"
+    cell_range.getRangeAddress.return_value = _cf_addr(0, 0, 0, 4)
+    formats = MagicMock()
+    formats.getCount.return_value = 0
+    cell_range.getPropertyValue.return_value = formats
+
+    bridge = MagicMock()
+    bridge.resolve_range_or_address.return_value = cell_range
+
+    dialects = MagicMock()
+    dialects.unreadable_parts.return_value = ["'bob's list'!a1"]
+
+    tool = calc_tool("conditional_formatting_add")
+    with (
+        patch("plugin.calc.conditional.CalcBridge", return_value=bridge),
+        patch("plugin.calc.conditional.to_api", side_effect=lambda _d, text, _p: text),
+        patch("plugin.calc.conditional.FormulaDialects", return_value=dialects),
+    ):
+        res = tool.execute_safe(
+            ctx,
+            range=["A1:A5"],
+            operator="FORMULA",
+            formula1="='Bob's list'!A1>2",
+            bg_color="#FF0000",
+            bold=True,
+        )
+
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert "'Bob''s list'.A1" in res["message"]
+    assert res["details"]["available"] == ["Sheet1", "Bob's list"]
+    cell_styles.insertByName.assert_not_called()
+    formats.addNew.assert_not_called()
+
+
+def test_conditional_formatting_list_omitted_range_finds_rules_on_blank_cells():
+    doc = MagicMock()
+    ctx = SimpleNamespace(doc=doc, ctx=MagicMock())
+    sheet = MagicMock()
+    cursor = MagicMock()
+    cursor.getRangeAddress.return_value = _cf_addr(0, 0, 0, 0)
+    cursor.getSpreadsheet.return_value = sheet
+    sheet.createCursor.return_value = cursor
+
+    entry = MagicMock()
+    entry.getType.return_value = 0
+    entry.getPropertyValue.side_effect = lambda prop: {
+        "Operator": 2,  # GREATER
+        "Formula1": "10",
+        "Formula2": "",
+        "StyleName": "Good",
+    }[prop]
+    fmt = MagicMock()
+    fmt.ID = 3
+    fmt.getCount.return_value = 1
+    fmt.getByIndex.return_value = entry
+    fmt.getPropertyValue.side_effect = lambda prop: (
+        SimpleNamespace(getRangeAddresses=lambda: [_cf_addr(2, 2, 3, 5)]) if prop == "Range" else None
+    )
+    sheet.ConditionalFormats.getConditionalFormats.return_value = [fmt]
+
+    cf_range = MagicMock()
+    cf_range.getRangeAddress.return_value = _cf_addr(2, 2, 3, 5)
+    sheet.getCellRangeByPosition.side_effect = lambda c1, r1, c2, r2: MagicMock(
+        getRangeAddress=MagicMock(return_value=_cf_addr(c1, r1, c2, r2))
+    )
+
+    bridge = MagicMock()
+    bridge.get_active_sheet.return_value = sheet
+
+    tool = calc_tool("conditional_formatting_list")
+    with (
+        patch("plugin.calc.conditional.CalcBridge", return_value=bridge),
+        patch("plugin.calc.conditional._format_groups", side_effect=lambda _r: [MagicMock(getByIndex=lambda _i: cf_range)]),
+        patch("plugin.calc.conditional._sheet_formats_covering", return_value=[fmt]),
+    ):
+        res = tool.execute_safe(ctx)
+
+    assert res["status"] == "ok"
+    assert res["range"] == "A1:D6"
+    assert res["count"] == 1
+    assert res["rules"][0]["operator"] == "GREATER"
+    assert res["rules"][0]["formula1"] == "10"

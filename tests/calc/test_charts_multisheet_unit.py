@@ -1554,3 +1554,151 @@ def test_chart_upsert_change_type_preserves_diagram_flags(old_flags, edit_kwargs
 
     assert res["status"] == "ok"
     assert (new_diagram.Dim3D, new_diagram.Stacked, new_diagram.Percent, new_diagram.Vertical) == expected
+
+
+def test_apply_chart_styling_stacked_false_clears_percent():
+    diagram = _FakeDiagram(percent=True)
+    chart_doc = MagicMock()
+    chart_doc.getDiagram.return_value = diagram
+    _apply_chart_styling(chart_doc, stacked=False)
+    assert diagram.Stacked is False
+    assert diagram.Percent is False
+
+    # Explicit percent=True still wins when both are passed.
+    diagram2 = _FakeDiagram(percent=True)
+    chart_doc.getDiagram.return_value = diagram2
+    _apply_chart_styling(chart_doc, stacked=False, percent=True)
+    assert diagram2.Percent is True
+
+
+def test_chart_get_info_qualifies_cross_sheet_data_ranges():
+    doc = mark_calc(MagicMock())
+    sheet_names = ["Sheet1", "Bob's data"]
+    sheets = MagicMock()
+    sheets.getByIndex.side_effect = lambda idx: SimpleNamespace(getName=lambda i=idx: sheet_names[i])
+    doc.getSheets.return_value = sheets
+
+    chart_obj = MagicMock()
+    chart_obj.getRanges.return_value = [
+        SimpleNamespace(Sheet=1, StartColumn=0, StartRow=0, EndColumn=1, EndRow=4),
+    ]
+    ctx: Any = SimpleNamespace(doc=doc)
+    ref = ChartRef(chart_obj, MagicMock(), "calc_sheet")
+
+    with (
+        patch.object(SheetCharts, "find", return_value=ref),
+        patch("plugin.calc.charts._chart_document_from_host", return_value=None),
+    ):
+        res = _tool("chart_get_info").execute_safe(ctx, name="CrossSheet")
+
+    assert res["status"] == "ok"
+    assert res["data_ranges"] == ["'Bob''s data'.A1:B5"]
+
+
+def test_sheet_charts_create_locks_undo_on_failure():
+    ctx = MagicMock()
+    doc = mark_calc(MagicMock())
+    ctx.doc = doc
+    undo_locked_during_add: list[bool] = []
+    undo_locked_during_remove: list[bool] = []
+    um = MagicMock()
+    state = {"locked": False}
+    um.isLocked.side_effect = lambda: state["locked"]
+    um.lock.side_effect = lambda: state.__setitem__("locked", True)
+    um.unlock.side_effect = lambda: state.__setitem__("locked", False)
+    doc.getUndoManager.return_value = um
+
+    charts = MagicMock()
+    charts.getElementNames.return_value = []
+    charts.addNewByName.side_effect = lambda *_args: undo_locked_during_add.append(state["locked"])
+    charts.removeByName.side_effect = lambda _name: undo_locked_during_remove.append(state["locked"])
+    sheet = MagicMock()
+    sheet.getName.return_value = "Sheet1"
+    sheet.getCharts.return_value = charts
+    bridge = MagicMock()
+    bridge.sheet_or_active.return_value = sheet
+    bridge.resolve_range_or_address.return_value.getRangeAddress.return_value = SimpleNamespace(
+        StartColumn=0, StartRow=0, EndColumn=1, EndRow=4,
+    )
+
+    with (
+        patch("plugin.calc.charts.CalcBridge", return_value=bridge),
+        patch("plugin.calc.charts._chart_document_from_host", return_value=MagicMock()),
+        patch("plugin.calc.charts._apply_chart_styling", side_effect=RuntimeError("boom styling")),
+    ):
+        with pytest.raises(RuntimeError, match="boom styling"):
+            SheetCharts(doc).create(ctx, MagicMock(), "com.sun.star.chart.BarDiagram", data_range="A1:B5")
+
+    assert undo_locked_during_add == [True]
+    assert undo_locked_during_remove == [True]
+    assert state["locked"] is False
+
+
+def test_edit_chart_with_undo_rolls_back_on_partial_failure():
+    from plugin.calc.charts import _edit_chart_with_undo
+    from plugin.tests.testing_utils import FakeUndoManager
+
+    class _ReplayingUndoManager(FakeUndoManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self._stack: list[list[Any]] = []
+            self._current: list[Any] | None = None
+
+        def enterUndoContext(self, title: str) -> None:
+            super().enterUndoContext(title)
+            self._current = []
+
+        def addUndoAction(self, action: Any) -> None:
+            if self._current is not None:
+                self._current.append(action)
+
+        def leaveUndoContext(self) -> None:
+            super().leaveUndoContext()
+            if self._current is not None:
+                self._stack.append(self._current)
+                self._current = None
+
+        def getAllUndoActionTitles(self) -> tuple[str, ...]:
+            return tuple(self.entered)
+
+        def undo(self) -> None:
+            if self._stack:
+                for action in reversed(self._stack.pop()):
+                    action.undo()
+            if self.entered:
+                self.entered.pop()
+
+    um = _ReplayingUndoManager()
+    doc = mark_calc(MagicMock())
+    doc.getUndoManager.return_value = um
+
+    chart_obj = MagicMock()
+    state = {"ranges": "A1:B5"}
+    chart_obj.setRanges.side_effect = lambda rngs: state.__setitem__("ranges", rngs[0])
+    chart_obj.getHasColumnHeaders.return_value = True
+    chart_obj.getHasRowHeaders.return_value = True
+
+    saved_diagram = MagicMock()
+    saved_title = MagicMock()
+    chart_doc = MagicMock()
+    chart_doc.getFirstDiagram.return_value.createClone.return_value = saved_diagram
+    chart_doc.getTitleObject.return_value.createClone.return_value = saved_title
+    chart_doc.getPageBackground.return_value.getPropertyValue.return_value = 0
+    chart_doc.hasInternalDataProvider.return_value = False
+
+    ref = ChartRef(chart_obj, MagicMock(getName=lambda: "Sheet1"), "calc_sheet")
+
+    with (
+        patch.object(SheetCharts, "find", return_value=ref),
+        patch("plugin.calc.charts._chart_document_from_host", return_value=chart_doc),
+        patch("plugin.calc.charts._resolve_chart_data_range", return_value="A1:C5"),
+        patch("plugin.calc.charts._apply_chart_styling", side_effect=RuntimeError("boom styling")),
+    ):
+        with pytest.raises(ToolExecutionError) as exc_info:
+            _edit_chart_with_undo(doc, True, ref, "PF1", data_range="A1:C5")
+
+    assert exc_info.value.code == "CHART_EDIT_ERROR"
+    assert um.entered == []
+    # UndoStepOrRollback rolled back the group, running the registered on_undo restore.
+    chart_doc.setFirstDiagram.assert_called_once()
+    chart_doc.setTitleObject.assert_called_once()

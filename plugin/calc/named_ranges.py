@@ -119,16 +119,17 @@ _SYNTAX_ERROR_CODES = frozenset({501, 507, 508, 509, 510, 511, 520, 539})
 
 
 def _defined_name_char_ok(ch: str, *, start: bool) -> bool:
-    """Match ScCompiler::IsCharFlagAllConventions for CharName (start) or Name.
+    """Match Calc's formula identifier rules for defined-name characters.
 
-    CharName is a letter or '_'; Name also allows digits and '?' (Excel).
-    '.' is Name too, but IsNameValid rejects it first. '_' and '?' are ASCII,
-    so one expression covers non-ASCII too (CharClass::isLetterNumeric):
-    letters may start a name, digits may not.
+    ``ScCompiler`` gives ``?`` ``ScCharFlags::Name`` but not
+    ``ScCharFlags::Ident`` (``sc/source/core/tool/compiler.cxx:141``), so Calc's
+    formula parser rejects names containing ``?`` with ``Err:509`` even though
+    ``ScRangeData::IsNameValid`` accepts them for Excel compatibility.
+    Letters and ``_`` may start a name; subsequent characters may also be digits.
     """
     if start:
         return ch.isalpha() or ch == "_"
-    return ch.isalnum() or ch in "_?"
+    return ch.isalnum() or ch == "_"
 
 
 def _is_calc_cell_ref_name(name: str) -> bool:
@@ -763,7 +764,31 @@ class NamedRangeCreateFromTitles(ToolCalcRangeBase):
         cell_range = bridge.resolve_range_or_address(range_str)
         range_addr = cell_range.getRangeAddress()
 
-        container, effective_scope, _unused_sheet = _resolve_container(ctx.doc, scope)
+        # ScDocFunc::CreateNames (sc/source/ui/docshell/docfunc.cxx:5411-5416) skips
+        # creation when the range has only one row/column along the title axis, and
+        # ScNamedRangesObj::addNewFromTitles discards the false return value.
+        if border in ("top", "bottom") and int(range_addr.StartRow) == int(range_addr.EndRow):
+            return self._tool_error(
+                f"Range '{range_str}' needs at least 2 rows to create names from the '{border}' border.",
+                code="INVALID_PARAM",
+            )
+        if border in ("left", "right") and int(range_addr.StartColumn) == int(range_addr.EndColumn):
+            return self._tool_error(
+                f"Range '{range_str}' needs at least 2 columns to create names from the '{border}' border.",
+                code="INVALID_PARAM",
+            )
+
+        container, effective_scope, target_sheet = _resolve_container(ctx.doc, scope)
+        # ScDocFunc::CreateNames (sc/source/ui/docshell/docfunc.cxx:5421-5477) reads
+        # existing names from the source range's sheet and writes them to the target
+        # sheet, which overwrites the target sheet's local names on a cross-sheet scope.
+        if target_sheet is not None and int(target_sheet.getRangeAddress().Sheet) != int(range_addr.Sheet):
+            source_sheet_name = ctx.doc.getSheets().getByIndex(int(range_addr.Sheet)).getName()
+            return self._tool_error(
+                f"Cannot create sheet-local names in scope '{effective_scope}' from range '{range_str}' on sheet '{source_sheet_name}'. "
+                f"Use scope='global' or scope='{source_sheet_name}'.",
+                code="INVALID_PARAM",
+            )
         container.addNewFromTitles(range_addr, border_map[border])
 
         log.info("Named ranges created from titles: [%s] range=%s border=%s", effective_scope, range_str, border)
