@@ -1427,7 +1427,7 @@ _DELETED_EMPHASIS_LOOK = (
     ("CharPosture",),
     ("CharStrikeout",),
     ("CharStyleName",),
-    ("CharEscapement",),
+    ("CharEscapement", "CharAutoEscapement"),
 )
 
 
@@ -1587,19 +1587,19 @@ def _isolate_marker_char_formatting(model: Any, span: Any, keep: Mapping[str, An
     ``Char*`` items (``aCharFormatSetRange``, ``sw/source/core/txtnode/thints.cxx:2575``), that
     helper clears them via ``ClearItemsFromAttrSet`` (``sw/source/core/docnode/node.cxx:1787``)
     without notifying ``SwRegHistory``, so undoing a preceding delete loses the paragraph's font
-    and size. In that case, write each differing property directly onto *span* (``"Standard"`` to
-    clear ``CharStyleName``, and the paragraph node, paragraph style, or pool default for other
-    direct run properties) instead of calling ``setPropertiesToDefault``. When the paragraph node
-    holds no direct ``Char*`` items, ``FormatToTextAttr`` is a no-op and
-    ``reset_direct_char_formatting`` avoids leaving zero-length autoformat hints at the markers.
+    and size. In that case, write each differing property directly onto *span* instead of calling
+    ``setPropertiesToDefault``: ``"Standard"`` maps to the default character style in every UI
+    language (``SwStyleNameMapper::FillUIName``, ``sw/source/core/doc/SwStyleNameMapper.cxx:311-312``),
+    which ``SwTextNode::SetAttr`` turns into ``RstTextAttr`` for ``RES_TXTATR_CHARFMT``
+    (``sw/source/core/txtnode/thints.cxx:2006-2011``), and other direct run properties take the
+    paragraph node, paragraph style, or pool default value. When the paragraph node holds no
+    direct ``Char*`` items, ``FormatToTextAttr`` is a no-op and ``reset_direct_char_formatting``
+    avoids leaving zero-length autoformat hints at the markers.
     """
-    names = tuple(n for n in (writable_char_names(span) or ()) if n not in _SKIP_DIRECT_CHAR_PROPS)
-    if not names:
-        return
-    para = next(iter_elements(span.createEnumeration()), None)
-    if para is None:
-        reset_direct_char_formatting(span, keep)
-        return
+    raw_names = writable_char_names(span)
+    assert raw_names is not None
+    names = tuple(n for n in raw_names if n not in _SKIP_DIRECT_CHAR_PROPS)
+    para = next(iter_elements(span.createEnumeration()))
     para_states = para.getPropertyStates(names)
     if not any(st.value == "DIRECT_VALUE" for st in para_states):
         reset_direct_char_formatting(span, keep)
@@ -1626,13 +1626,8 @@ def _isolate_marker_char_formatting(model: Any, span: Any, keep: Mapping[str, An
         if name == "CharStyleName":
             continue
         if name in keep:
-            # CharColor carries the alpha; writing CharTransparence too can turn automatic colour white.
-            if name == "CharTransparence" and "CharColor" in keep:
-                continue
             target = keep[name]
         elif ss.value == "DIRECT_VALUE":
-            if name.endswith("ComplexColor") or name == "CharTransparence":
-                continue
             if ps.value == "DIRECT_VALUE":
                 target = para.getPropertyValue(name)
             elif style_info.hasPropertyByName(name):

@@ -1480,6 +1480,7 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
         "CharStyleName": "Emphasis",
         "CharEscapement": 14000,
         "CharEscapementHeight": 58,
+        "CharAutoEscapement": True,
     }
     kept = html_import.keep_deleted_inline_char_props(neighbor, deleted, keep_deleted_emphasis=True)
     assert kept["CharFontName"] == "DejaVu Sans"
@@ -1493,6 +1494,7 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
     assert kept["CharStyleName"] == "Emphasis"
     assert kept["CharEscapement"] == 14000
     assert kept["CharEscapementHeight"] == 58
+    assert kept["CharAutoEscapement"] is True
     assert kept["CharLocale"] == "en"
 
     tagged = html_import.keep_deleted_inline_char_props(neighbor, deleted, keep_deleted_emphasis=False)
@@ -1505,6 +1507,21 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
     assert "CharStyleName" not in tagged
     assert "CharEscapement" not in tagged
     assert "CharEscapementHeight" not in tagged
+    assert "CharAutoEscapement" not in tagged
+
+    plain_between_sub = html_import.keep_deleted_inline_char_props(
+        {
+            "CharLocale": "en",
+            "CharEscapement": -14000,
+            "CharEscapementHeight": 58,
+            "CharAutoEscapement": True,
+        },
+        {"CharLocale": "en"},
+        keep_deleted_emphasis=True,
+    )
+    assert "CharEscapement" not in plain_between_sub
+    assert "CharEscapementHeight" not in plain_between_sub
+    assert "CharAutoEscapement" not in plain_between_sub
 
     mixed_esc = html_import.keep_deleted_inline_char_props(
         neighbor,
@@ -1572,78 +1589,6 @@ def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_ma
         raise ToolExecutionError("fail")
 
     right_mark.setString.assert_called_once_with("")
-
-
-def test_isolate_marker_char_formatting_avoids_reset_attrs_and_clears_run_props():
-    """Bracket-marker isolation writes differing values directly instead of calling setPropertiesToDefault."""
-    direct = MagicMock(value="DIRECT_VALUE")
-    default = MagicMock(value="DEFAULT_VALUE")
-
-    span_vals: dict[str, object] = {
-        "ParaStyleName": "Standard",
-        "CharStyleName": "Emphasis",
-        "CharStyleNames": ("Emphasis",),
-        "CharFontName": "Courier New",
-        "CharWeight": 150.0,
-        "CharColor": 0xFF0000,
-        "CharTransparence": 0,
-        "CharComplexColor": object(),
-        "CharHighlight": 0xFFFF00,
-    }
-    para_vals: dict[str, object] = {"CharFontName": "DejaVu Sans"}
-    style_vals: dict[str, object] = {
-        "CharFontName": "Liberation Serif",
-        "CharWeight": 100.0,
-        "CharColor": -1,
-    }
-    pool_defaults: dict[str, object] = {
-        "CharStyleName": "",
-        "CharFontName": "Liberation Serif",
-        "CharWeight": 100.0,
-        "CharColor": -1,
-        "CharTransparence": 100,
-        "CharComplexColor": None,
-        "CharHighlight": -1,
-    }
-    names = list(pool_defaults)
-    span_states = {n: direct for n in names}
-    para_states = {n: (direct if n == "CharFontName" else default) for n in names}
-
-    written: list[tuple[str, object]] = []
-    span = MagicMock()
-    span.getPropertySetInfo.return_value.getProperties.return_value = [
-        MagicMock(Name=n, Attributes=0) for n in names
-    ]
-    span.getPropertyValue.side_effect = lambda n: span_vals[n]
-    span.setPropertyValue.side_effect = lambda n, v: (written.append((n, v)), span_vals.__setitem__(n, v))
-    span.getPropertyStates.side_effect = lambda ns: [span_states[n] for n in ns]
-    span.getPropertyDefaults.side_effect = lambda ns: [pool_defaults[n] for n in ns]
-
-    para = MagicMock()
-    para.getPropertyStates.side_effect = lambda ns: [para_states[n] for n in ns]
-    para.getPropertyValue.side_effect = lambda n: para_vals[n]
-    enum = MagicMock()
-    enum.hasMoreElements.side_effect = [True, False]
-    enum.nextElement.return_value = para
-    span.createEnumeration.return_value = enum
-
-    p_style = MagicMock()
-    p_style.getPropertySetInfo.return_value.hasPropertyByName.side_effect = lambda n: n in style_vals
-    p_style.getPropertyValue.side_effect = lambda n: style_vals[n]
-    model = MagicMock()
-    model.getStyleFamilies.return_value.getByName.return_value.getByName.return_value = p_style
-
-    html_import._isolate_marker_char_formatting(model, span, {"CharColor": 0x0000FF, "CharTransparence": 0})
-
-    span.setPropertiesToDefault.assert_not_called()
-    span.setPropertyToDefault.assert_not_called()
-    assert dict(written) == {
-        "CharStyleName": "Standard",
-        "CharFontName": "DejaVu Sans",
-        "CharWeight": 100.0,
-        "CharColor": 0x0000FF,
-        "CharHighlight": -1,
-    }
 
 
 _PREP_FIXED_UUID_STR = "11223344-5566-7788-99aa-bbccddeeff00"

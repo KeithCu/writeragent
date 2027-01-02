@@ -1751,6 +1751,30 @@ def test_inline_html_replace_undo_keeps_paragraph_font_and_size_uno(ctx: Any, do
         assert rng.getPropertyValue("CharFontName") == "DejaVu Sans", word
         assert float(rng.getPropertyValue("CharHeight")) == 11.0, word
 
+    # A word keeping Emphasis beside a red italic neighbour must clear the neighbour's colour from the markers.
+    reset_body(doc, ctx, "one two three")
+    whole = find_first(doc, "one two three")
+    whole.setPropertyValue("CharFontName", "DejaVu Sans")
+    whole.setPropertyValue("CharHeight", 11.0)
+    one = find_first(doc, "one ")
+    one.setPropertyValue("CharColor", 0xFF0000)
+    one.setPropertyValue("CharPosture", ITALIC)
+    find_first(doc, "two").setPropertyValue("CharStyleName", "Emphasis")
+    undo_mgr.clear()
+
+    res = tool.execute(tctx, target="search", old_content="two", content="<b>two</b>")
+    assert res.get("status") == "ok", res
+    after_two = find_first(doc, "two")
+    assert after_two.getPropertyValue("CharStyleName") == "Emphasis"
+    assert int(after_two.getPropertyValue("CharColor")) != 0xFF0000
+    assert float(after_two.getPropertyValue("CharWeight")) >= 150.0
+
+    undo_mgr.undo()
+    for word in ("one", "two", "three"):
+        rng = find_first(doc, word)
+        assert rng.getPropertyValue("CharFontName") == "DejaVu Sans", word
+        assert float(rng.getPropertyValue("CharHeight")) == 11.0, word
+
 
 @native_test
 @with_native_doc("writer")
@@ -1818,3 +1842,15 @@ def test_inline_html_replace_keeps_char_style_and_superscript_uno(ctx: Any, doc:
     res = tool.execute(tctx, target="search", old_content="2", content="<sub>2</sub>")
     assert res.get("status") == "ok", res
     assert int(find_first(doc, "2").getPropertyValue("CharEscapement")) < 0
+
+    # A plain word between two subscript runs must stay at baseline (CharAutoEscapement dropped with escapement).
+    reset_body(doc, ctx, "one two three")
+    for needle in ("one ", " three"):
+        nbr = find_first(doc, needle)
+        nbr.setPropertyValue("CharEscapement", -14000)
+        nbr.setPropertyValue("CharEscapementHeight", 58)
+    res = tool.execute(tctx, target="search", old_content="two", content="<b>two</b>")
+    assert res.get("status") == "ok", res
+    after_two = find_first(doc, "two")
+    assert int(after_two.getPropertyValue("CharEscapement")) == 0
+    assert float(after_two.getPropertyValue("CharWeight")) >= 150.0
