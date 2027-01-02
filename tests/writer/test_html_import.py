@@ -1900,6 +1900,16 @@ def test_inject_leading_block_guard(body: str, keep_list: bool, expected: bool) 
         ('<h2 id="bm"></h2>', False),
         ("<!-- costs $$ -->", True),
         ("<!-- <br> -->", True),
+        ("<script>alert(1)</script>", True),
+        ("<style>p{color:red}</style>", True),
+        ("<p><script>x</script></p>", True),
+        ("<p><style>p{}</style></p>", True),
+        ("<script>const x = '$$y$$';</script>", True),
+        ("<style>p{}</style><script>x</script>", True),
+        ("  <script>x</script>  ", True),
+        ("<script>alert(1)</script>Hello", False),
+        ("<style>p{}</style><p>Hello</p>", False),
+        ("<!-- <script> -->Hello", False),
     ],
 )
 def test_content_adds_nothing(content: str, adds_nothing: bool) -> None:
