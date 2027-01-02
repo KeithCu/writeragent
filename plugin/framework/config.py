@@ -423,17 +423,24 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
     if not os.path.exists(config_file_path):
         return {}
 
-    current_time = time.time()
+    current_time = time.monotonic()
+    # Writes and validation (fail_on_unrepairable=True) skip the TTL fast path
+    # so they always stat the live file rather than merging onto a stale cache.
     # Check the timestamp before reading data so a concurrent reload that stores
     # data before advancing mtime_last_checked cannot be observed out of order.
-    if (current_time - _cache.mtime_last_checked) < 2.0:
+    if not fail_on_unrepairable and _cache.mtime_last_checked > 0.0 and (current_time - _cache.mtime_last_checked) < 2.0:
         cached = _cache.data
         if cached is not None:
             return cached
 
     with _config_write_lock:
-        current_time = time.time()
-        if _cache.data is not None and (current_time - _cache.mtime_last_checked) < 2.0:
+        current_time = time.monotonic()
+        if (
+            not fail_on_unrepairable
+            and _cache.data is not None
+            and _cache.mtime_last_checked > 0.0
+            and (current_time - _cache.mtime_last_checked) < 2.0
+        ):
             return _cache.data
 
         stat_id, current_mtime = _config_stat_info(config_file_path)
@@ -682,9 +689,14 @@ def is_secret_patch_key(key: str) -> bool:
     )
 
 
-def _resolve_secret_patch(snapshot: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
-    """Resolve secret writes against the OS keystore outside ``_config_write_lock``."""
+def _resolve_secret_patch(snapshot: dict[str, Any], patch: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Resolve secret writes against the OS keystore outside ``_config_write_lock``.
+
+    Returns ``(resolved_patch, pending_deletes)``; callers delete
+    ``pending_deletes`` only after ``_commit_patch`` writes ``writeragent.json``.
+    """
     resolved: dict[str, Any] = {}
+    pending_deletes: list[str] = []
     for k, v in patch.items():
         if k == "api_keys_by_endpoint" and isinstance(v, dict):
             cur = snapshot.get(k)
@@ -700,10 +712,10 @@ def _resolve_secret_patch(snapshot: dict[str, Any], patch: dict[str, Any]) -> di
         elif _config_schema.is_secret_config_key(k):
             resolved[k] = _secret_to_store(k, snapshot.get(k), v)
         elif k in _config_schema.SECRET_ENTRY_FIELDS and isinstance(v, dict):
-            resolved[k] = _merge_secret_entries(k, snapshot.get(k), v)
+            resolved[k] = _merge_secret_entries(k, snapshot.get(k), v, pending_deletes=pending_deletes)
         else:
             resolved[k] = v
-    return resolved
+    return resolved, pending_deletes
 
 
 def _merge_patch(loaded: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -770,7 +782,11 @@ def _commit_save(path: str, patch: dict[str, Any]) -> list[tuple[str, Any, Any]]
         # a refused save leaves both the keystore and writeragent.json unchanged.
         # Secret values themselves never fail validation.
         _config_schema.validate(_merge_patch(snapshot, patch))
-        return _commit_patch(path, _resolve_secret_patch(snapshot, patch))
+        resolved, pending_deletes = _resolve_secret_patch(snapshot, patch)
+        effective = _commit_patch(path, resolved)
+        for name in pending_deletes:
+            keystore.delete_secret(name)
+        return effective
 
 
 def _deliver_config_changed(effective: list[tuple[str, Any, Any]], *, event_key: str | None) -> None:
@@ -846,7 +862,13 @@ def resolve_entry_secret(key: str, entry_name: str, field: str, raw: Any) -> str
     return _resolve_secret(_entry_secret_name(key, entry_name, field), raw)
 
 
-def _merge_secret_entries(key: str, current: Any, new: dict[str, Any]) -> dict[str, Any]:
+def _merge_secret_entries(
+    key: str,
+    current: Any,
+    new: dict[str, Any],
+    *,
+    pending_deletes: list[str],
+) -> dict[str, Any]:
     """Route secret fields inside dict-of-dicts config entries through the OS keystore."""
     fields = _config_schema.SECRET_ENTRY_FIELDS.get(key, ())
     cur_map = current if isinstance(current, dict) else {}
@@ -870,7 +892,8 @@ def _merge_secret_entries(key: str, current: Any, new: dict[str, Any]) -> dict[s
             else:
                 updated.pop(field, None)
         out[name] = updated
-    # Deleting before the file write follows _secret_to_store's own blank-delete.
+    # Defer deleting removed entries' secrets until after _commit_patch writes
+    # writeragent.json, so a failed write never leaves a dangling keystore ref.
     for old_name, old_entry in cur_map.items():
         if old_name in new or not isinstance(old_entry, dict):
             continue
@@ -878,7 +901,7 @@ def _merge_secret_entries(key: str, current: Any, new: dict[str, Any]) -> dict[s
             if keystore.is_ref(old_entry.get(field)):
                 secret_name = _entry_secret_name(key, str(old_name), field)
                 if secret_name not in written_secret_names:
-                    keystore.delete_secret(secret_name)
+                    pending_deletes.append(secret_name)
     return out
 
 
@@ -1101,13 +1124,17 @@ def _normalized_api_key_slot_patch(slots: dict[str, Any]) -> tuple[dict[str, Any
             if val and not keystore.is_ref(val) and slot not in patch:
                 patch[slot] = val
             continue
-        secret = keystore.get_secret(api_key_secret_name(slot)) if keystore.is_ref(val) else val
-        if secret is None and keystore.is_locked(api_key_secret_name(slot)):
-            continue  # Locked orphan: keep it for a later Settings OK.
+        name = api_key_secret_name(slot)
+        if keystore.is_ref(val):
+            secret = keystore.get_secret(name)
+            if secret is None and not keystore.is_confirmed_missing(name):
+                continue  # Locked, failed read, or backend cannot tell locked from missing.
+        else:
+            secret = val
         if secret and not slots.get(norm) and norm not in patch:
             patch[norm] = secret
         if keystore.is_ref(val):
-            orphans.append(api_key_secret_name(slot))
+            orphans.append(name)
         patch[slot] = _DROP_SLOT
     return patch, orphans
 

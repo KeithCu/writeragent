@@ -92,6 +92,8 @@ _cache_lock = threading.Lock()
 # never re-prompts once per slot during a single migration batch.
 _writes_failed: bool = False
 _read_failures_logged: set[str] = set()
+# Names whose cached None came from a KeystoreError rather than a confirmed miss.
+_failed_reads: set[str] = set()
 # Names whose last read hit a locked keyring (or a cancelled unlock prompt),
 # with the monotonic time of that read. Not cached, so a later read can prompt
 # again, but reads within LOCKED_RETRY_S return None without prompting:
@@ -128,6 +130,7 @@ class KeystoreStopped(KeystoreLocked):
 class _KeystoreBackend(Protocol):
     label: str
     one_lock: bool
+    can_confirm_missing: bool
 
     def get(self, name: str, cancel: SendCancellation | None = None) -> str | None: ...
     def set(self, name: str, value: str) -> None: ...
@@ -254,6 +257,7 @@ class _LibSecret:
         # distributions the store still works; we just cannot tell a locked
         # item from a missing one, so a cancelled prompt reads as no key.
         self._searchv_sync = getattr(libsecret, "secret_password_searchv_sync", None)
+        self.can_confirm_missing = self._searchv_sync is not None
         if self._searchv_sync is not None:
             self._searchv_sync.argtypes = [
                 ctypes.POINTER(_SecretSchema),
@@ -414,6 +418,7 @@ class _WinCredentials:
 
     label = "Credential Manager"
     one_lock = False
+    can_confirm_missing = True
     _cred_struct: Any
     _cred_read: Any
     _cred_write: Any
@@ -520,6 +525,7 @@ class _MacKeychain:
 
     label = "Keychain"
     one_lock = False
+    can_confirm_missing = True
 
     def __init__(self) -> None:
         sec = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
@@ -714,6 +720,7 @@ def reset_for_tests(backend: Any = _UNSET) -> None:
     with _cache_lock:
         _cache.clear()
         _read_failures_logged.clear()
+        _failed_reads.clear()
         _locked.clear()
         _store_locked_at = None
         _read_locks.clear()
@@ -791,7 +798,10 @@ def _read_backend(
             if name not in _read_failures_logged:
                 _read_failures_logged.add(name)
                 log.warning("Failed to read secret %r from %s: %s", name, backend.label, exc)
-            return _cache.setdefault(name, None), False
+            if name not in _cache:
+                _cache[name] = None
+                _failed_reads.add(name)
+            return _cache[name], False
     with _cache_lock:
         # A missing item (None) does not prove a one_lock store is unlocked.
         if backend.one_lock and value is not None:
@@ -846,6 +856,15 @@ def is_locked(name: str) -> bool:
         return name in _locked
 
 
+def is_confirmed_missing(name: str) -> bool:
+    """True when *name* was read from a backend that can tell missing from locked and returned ``None`` without error."""
+    backend = _get_backend()
+    if backend is None or not backend.can_confirm_missing:
+        return False
+    with _cache_lock:
+        return name in _cache and _cache[name] is None and name not in _failed_reads
+
+
 def is_cached(name: str) -> bool:
     """True when *name* is in the in-memory cache (reads need no OS call)."""
     with _cache_lock:
@@ -866,6 +885,7 @@ def set_secret(name: str, value: str) -> bool:
         return False
     with _cache_lock:
         _cache[name] = value
+        _failed_reads.discard(name)
         if backend.one_lock:
             _locked.clear()
             _store_locked_at = None
@@ -884,4 +904,5 @@ def delete_secret(name: str) -> None:
             log.warning("Failed to delete secret %r from %s: %s", name, backend.label, exc)
     with _cache_lock:
         _cache[name] = None
+        _failed_reads.discard(name)
         _locked.pop(name, None)

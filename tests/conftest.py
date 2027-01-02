@@ -1277,6 +1277,7 @@ class FakeKeystoreBackend:
 
     label = "Fake Store"
     one_lock = False
+    can_confirm_missing = True
 
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
