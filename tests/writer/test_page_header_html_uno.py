@@ -3321,6 +3321,9 @@ def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, 
         ln.LineStyle = 0
         return ln
 
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+
     # 1. bgcolor on a bordered table applies the red cell fill and keeps the bottom border.
     assert _set(doc, ctx, "header", "")["status"] == "ok"
     header = _region_text(doc, "header")
@@ -3625,6 +3628,8 @@ def test_header_table_cell_keeps_para_styles_when_para_count_changes_uno(ctx, do
         ("Tel:\t555", ("Est. 1990", "Acme", "Tel:\t555"), [firm, firm, addr]),
         ("", ("Est. 1990", "Acme", ""), [firm, firm, addr]),
     )
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
     for second_line, new_lines, expected in cases:
         assert _set(doc, ctx, "header", "")["status"] == "ok"
         header = _region_text(doc, "header")
