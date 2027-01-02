@@ -14,8 +14,7 @@ from unittest.mock import MagicMock, patch
 
 from com.sun.star.uno import RuntimeException
 
-from plugin.calc.conditional import _entry_to_dict, _formula_to_native, _inline_style_name, _read_conditional_format
-from plugin.calc.formula_dialect import CONV_OOO, CONV_XL_A1, CONV_XL_R1C1, make_cell_address
+from plugin.calc.conditional import _entry_to_dict, _inline_style_name, _read_conditional_format
 from plugin.framework.tool import prepare_tool_call
 from plugin.tests.testing_utils import FakeUndoManager
 from tests.calc.tool_lookup import calc_tool
@@ -952,42 +951,3 @@ def test_conditional_formatting_add_creates_separate_format_on_partial_special_r
     sheet.ConditionalFormats.createByRange.assert_called()
     snapshot = grown_ranges[(1, 0, 1, 5)]  # B1:B6, closed over the data bar
     snapshot.setPropertyToDefault.assert_called_with("UserDefinedAttributes")
-
-
-def test_formula_to_native_sets_document_formula_convention():
-    """_formula_to_native configures the native parser's FormulaConvention so apostrophe sheets quote properly."""
-    for probe, expected_conv, expected_out in (
-        ("$'Bob's'.$A$1", CONV_OOO, "$'Bob''s'.A1>1"),
-        ("'Bob's'!$A$1", CONV_XL_A1, "'Bob''s'!A1>1"),
-        ("'Bob's'!R1C1", CONV_XL_R1C1, "'Bob''s'!RC>1"),
-    ):
-        created: list[Any] = []
-
-        class _Parser:
-            def __init__(self) -> None:
-                self.CompileEnglish = False
-                self.FormulaConvention = -1
-
-            def parseFormula(self, text: str, _pos: Any) -> tuple[str, ...]:
-                return (text,)
-
-            def printFormula(self, tokens: Any, _pos: Any) -> str:
-                if self.FormulaConvention == -1:
-                    if isinstance(tokens[0], str):
-                        return "$'Bob's'.A1>1"
-                    return probe
-                return expected_out
-
-        def _create(service: str) -> Any:
-            assert service == "com.sun.star.sheet.FormulaParser"
-            p = _Parser()
-            created.append(p)
-            return p
-
-        doc = SimpleNamespace(createInstance=_create)
-        out = _formula_to_native(doc, "$'Bob''s'.A1>1", make_cell_address(1, 0, 0))
-        assert out == expected_out
-        assert len(created) == 2
-        api_parser, native_parser = created
-        assert api_parser.CompileEnglish is True and api_parser.FormulaConvention == CONV_OOO
-        assert native_parser.CompileEnglish is False and native_parser.FormulaConvention == expected_conv

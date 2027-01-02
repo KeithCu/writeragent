@@ -39,15 +39,13 @@ from plugin.calc.base import ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.analyzer import SheetAnalyzer
 from plugin.calc.calc_utils import (
-    REF_SHEET_DELETED,
-    REF_SHEET_RELATIVE,
     has_explicit_self_ref,
     retarget_copied_tokens,
     restore_copied_formulas,
     restore_copied_named_ranges,
     source_ref_sheet,
 )
-from plugin.calc.formula_dialect import make_formula_parser
+from plugin.calc.formula_dialect import REF_SHEET_DELETED, REF_SHEET_RELATIVE, make_formula_parser
 from plugin.calc.manipulator import confirm_or_refuse_delete, refs_to_sheet
 from plugin.calc.python.sheet_modify import migrate_sheet_rename
 from plugin.draw.tree import restore_shape_names, shape_names
@@ -560,7 +558,9 @@ def _restore_copied_conditional_formats(
         if not cond_differs:
             continue
 
-        # Report shifted rules on a protected copy without mutating them.
+        # ScConditionEntryObj::setPropertyValue has no protection check
+        # (sc/source/ui/unoobj/condformatuno.cxx:693-755); report shifted rules on
+        # a protected copy without mutating them.
         if dst_sheet.isProtected():
             unfixed.append(f"conditional format on {rng_label}")
             continue
@@ -653,8 +653,9 @@ def _restore_copied_sheet_refs(doc: Any, src_sheet: Any, dst_sheet: Any) -> tupl
     ``UpdateReference(URM_COPY)`` with ``mnTabDelta = nNewPos - nOldPos``, which shifts
     relative cross-sheet references (``Sales.A1``) by the copy distance while keeping
     self-references (``Costs.A1`` -> ``Copy.A1``). Restoring formulas, sheet-local named
-    ranges, conditional formats, and validations inside the same undo group keeps every
-    cross-sheet reference pointing at the same sheet as *src_sheet*.
+    ranges, and validations inside the same undo group keeps every cross-sheet reference
+    pointing at the same sheet as *src_sheet*; conditional formats are written through
+    entry objects, which record no undo, and a redo action repeats that step.
     """
     src_idx = int(src_sheet.getRangeAddress().Sheet)
     dst_idx = int(dst_sheet.getRangeAddress().Sheet)
@@ -727,10 +728,22 @@ class SheetCopy(ToolCalcSheetBase):
         # ScTableSheetsObj::copyByName (sc/source/ui/unoobj/docuno.cxx:4277) calls MoveTable
         # and RenameTable separately, pushing two undo actions unless grouped.
         charts = sheets.getByName(source).getCharts().getElementNames()
+
+        def redo_cf() -> None:
+            src, dst = sheets.getByName(source), sheets.getByName(new_name)
+            _restore_copied_conditional_formats(
+                src,
+                dst,
+                int(src.getRangeAddress().Sheet),
+                int(dst.getRangeAddress().Sheet),
+                make_formula_parser(doc, english=False),
+            )
+
         with UndoStepOrRollback(doc, _("WriterAgent: Copy sheet")):
             sheets.copyByName(source, new_name, position)
             copy = sheets.getByName(new_name)
             unfixed, unchecked = _restore_copied_sheet_refs(doc, sheets.getByName(source), copy)
+            add_undo_action(doc.getUndoManager(), _("WriterAgent: Copy sheet"), on_redo=redo_cf)
         log.info("Sheet copied from '%s' to '%s' at position %d.", source, new_name, position)
         msg = f"Sheet '{source}' copied to '{new_name}'."
         if unfixed:

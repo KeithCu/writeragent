@@ -64,8 +64,10 @@ GROUP_ARRAY_SEPARATORS = 2  # com.sun.star.sheet.FormulaMapGroup.ARRAY_SEPARATOR
 GROUP_FUNCTIONS = 16  # com.sun.star.sheet.FormulaMapGroup.FUNCTIONS
 GROUP_ALL_EXCEPT_SPECIAL = 0x7FFFFFFF  # com.sun.star.sheet.FormulaMapGroup.ALL_EXCEPT_SPECIAL
 SPECIAL_BAD = 7  # com.sun.star.sheet.FormulaMapGroupSpecialOffset.BAD
-_SHEET_RELATIVE = 16  # com.sun.star.sheet.ReferenceFlags.SHEET_RELATIVE
-_SHEET_3D = 64  # com.sun.star.sheet.ReferenceFlags.SHEET_3D
+# com.sun.star.sheet.ReferenceFlags (offapi/com/sun/star/sheet/ReferenceFlags.idl).
+REF_SHEET_RELATIVE = 16
+REF_SHEET_DELETED = 32
+REF_SHEET_3D = 64
 
 _XLFN_RE = re.compile(r"_xlfn\.(?:_xlws\.)?|_xlws\.", re.IGNORECASE)
 
@@ -119,7 +121,7 @@ def make_formula_parser(doc: Any, *, english: bool) -> Any:
     if english:
         parser.FormulaConvention = CONV_OOO
     else:
-        ref = uno.createUnoStruct("com.sun.star.sheet.SingleReference", Flags=_SHEET_3D)
+        ref = uno.createUnoStruct("com.sun.star.sheet.SingleReference", Flags=REF_SHEET_3D)
         tok = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=0, Data=ref)
         text = str(parser.printFormula((tok,), make_cell_address()))
         parser.FormulaConvention = (
@@ -263,7 +265,7 @@ class FormulaDialects:
                 continue
             cols = sorted(r.Column + r.RelativeColumn for r in ends)
             rows = sorted(r.Row + r.RelativeRow for r in ends)
-            sheets = sorted(r.Sheet + r.RelativeSheet + (sheet if r.Flags & _SHEET_RELATIVE else 0) for r in ends)
+            sheets = sorted(r.Sheet + r.RelativeSheet + (sheet if r.Flags & REF_SHEET_RELATIVE else 0) for r in ends)
             if sheets[0] <= sheet <= sheets[1]:
                 areas.append(CellRect(cols[0], rows[0], cols[1], rows[1]))
         return areas
