@@ -493,6 +493,7 @@ def _host_pairs(
             n += 1
         between = _between_host(hosts)
         pairs: list[tuple[Any, HostPara | None]] = []
+        host: HostPara | None
         for idx, el in enumerate(elems):
             if idx >= n:
                 host = unmapped
