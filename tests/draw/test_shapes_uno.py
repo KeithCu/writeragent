@@ -1381,7 +1381,13 @@ def test_new_connector_has_its_size_uno(ctx):
         with TestingFactory.native_doc(ctx, doc_type=doc_type) as doc:
             tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
             page = DrawBridge(doc).get_pages().getByIndex(0)
-            for name, width, height in (("Down", 4000, 1000), ("Back", -2000, -1000)):
+            for name, width, height in (
+                ("Down", 4000, 1000),
+                ("Back", -2000, -1000),
+                ("Horiz", 4000, 0),
+                ("Vert", 0, 2500),
+                ("NegHoriz", -4000, 0),
+            ):
                 res = UpsertShape().execute(
                     tctx, action="create", shape_type="connector", name=name, page=0, x=5000, y=5000, width=width, height=height
                 )
@@ -4480,6 +4486,81 @@ def test_writer_vertical_connectors_and_page2_anchor_uno(ctx, doc):
             TestingFactory.close_doc(reloaded)
             if os.path.exists(path):
                 os.unlink(path)
+
+
+@native_test
+def test_writer_upsert_vertical_connector_docx_roundtrip_uno(ctx):
+    """Vertical Writer connectors from shape_upsert survive .docx export and keep margin placement across Undo/Redo and moves."""
+
+    def _bound_rects_by_name(target_doc):
+        ctrl = target_doc.getCurrentController()
+        if ctrl is not None:
+            ctrl.getPropertyValue("PageCount")
+        dp = target_doc.getDrawPage()
+        out = {}
+        for i in range(dp.getCount()):
+            s = dp.getByIndex(i)
+            br = s.getPropertyValue("BoundRect")
+            out[str(s.getName())] = (int(br.X), int(br.Y), int(br.Width), int(br.Height))
+        return out
+
+    for origin in ("margin", "page"):
+        with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+            tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+            upsert = UpsertShape()
+            for name, x, height in (("Down", 3000, 2500), ("Up", 5000, -2500)):
+                res = upsert.execute(
+                    tctx,
+                    action="create",
+                    shape_type="connector",
+                    name=name,
+                    page=0,
+                    x=x,
+                    y=5000,
+                    width=0,
+                    height=height,
+                    origin=origin,
+                )
+                assert res["status"] == "ok", f"{origin} {name}: {res!r}"
+
+            live = _bound_rects_by_name(doc)
+            reloaded, path = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+            try:
+                reopened = _bound_rects_by_name(reloaded)
+                for name in ("Down", "Up"):
+                    lx, ly, lw, lh = live[name]
+                    rx, ry, rw, rh = reopened[name]
+                    assert rw < rh, f"{origin} {name} reopened not upright: {reopened[name]} (live {live[name]})"
+                    assert all(abs(got - want) <= 20 for got, want in zip((rx, ry, rw, rh), (lx, ly, lw, lh))), (
+                        f"{origin} {name}: reopened {reopened[name]} != live {live[name]}"
+                    )
+            finally:
+                TestingFactory.close_doc(reloaded)
+                if os.path.exists(path):
+                    os.unlink(path)
+
+            if origin == "margin":
+                dp = doc.getDrawPage()
+                count_before = dp.getCount()
+                up_before = live["Up"]
+                um = doc.getUndoManager()
+                um.undo()
+                assert dp.getCount() == count_before - 1, f"undo did not remove Up: {dp.getCount()} != {count_before - 1}"
+                um.redo()
+                assert dp.getCount() == count_before, f"redo did not restore Up: {dp.getCount()} != {count_before}"
+                up_after = _bound_rects_by_name(doc)["Up"]
+                assert all(abs(got - want) <= 20 for got, want in zip(up_after, up_before)), (
+                    f"redo moved Up: {up_after} != {up_before}"
+                )
+
+                down_before = live["Down"]
+                edit_res = upsert.execute(tctx, action="edit", name="Down", page=0, x=3500, y=5500)
+                assert edit_res["status"] == "ok", edit_res
+                down_after = _bound_rects_by_name(doc)["Down"]
+                expected = (down_before[0] + 500, down_before[1] + 500, down_before[2], down_before[3])
+                assert all(abs(got - want) <= 20 for got, want in zip(down_after, expected)), (
+                    f"edit moved Down unexpectedly: {down_after} != {expected}"
+                )
 
 
 @native_test

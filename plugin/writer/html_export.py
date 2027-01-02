@@ -421,6 +421,7 @@ class _AutostyleMaps:
     colored_paras: set[str] = field(default_factory=set)
     has_ruby: bool | None = None
     has_tabs: bool | None = None
+    has_field_nbsp: bool = False
     space_runs: xhtml_post.SpaceRuns | None = None
 
 
@@ -457,7 +458,9 @@ def _autostyle_maps(
     collide in the document, to disambiguate them in document order.
     ``has_ruby`` is True when the sidecar contains ``<text:ruby`` (None on failure so the caller
     walks portions); ``has_tabs`` is True when ``<text:tab`` is present (False lets the read
-    side keep 8 leading spaces at paragraph start as spaces); ``space_runs`` tells a tab from
+    side keep 8 leading spaces at paragraph start as spaces); ``has_field_nbsp`` is True when
+    a literal U+00A0 follows a field in the sidecar (keeping wrapped nbsp after a field span
+    instead of normalizing it to a space); ``space_runs`` tells a tab from
     8 spaces elsewhere, and is filled only with *need_space_runs*.
 
     All fields come from one export. Returns an empty ``_AutostyleMaps()`` on any failure.
@@ -493,6 +496,7 @@ def _autostyle_maps(
             colored_paras=colored_paras,
             has_ruby="<text:ruby" in sidecar,
             has_tabs="<text:tab" in sidecar,
+            has_field_nbsp=xhtml_post.has_field_nbsp(sidecar),
             space_runs=xhtml_post.parse_fodt_space_runs(sidecar) if need_space_runs else None,
         )
 
@@ -1683,6 +1687,7 @@ def _export_semantic(
             maps.list_styles,
             list_restarts=maps.list_restarts,
             has_tabs=has_tabs,
+            has_field_nbsp=maps.has_field_nbsp,
             space_runs=maps.space_runs,
             list_paragraphs=list_paragraphs,
             bookmark_ranges=maps.bookmark_ranges,

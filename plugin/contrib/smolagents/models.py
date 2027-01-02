@@ -205,7 +205,8 @@ def parse_json_if_needed(arguments: str | dict) -> str | dict:
         return arguments
     else:
         try:
-            return json.loads(arguments)
+            # WriterAgent: models put literal newlines in strings; strict=False accepts them without repairing cut-off JSON.
+            return json.loads(arguments, strict=False)
         except Exception:
             return arguments
 

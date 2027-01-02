@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Callable
 
 from plugin.chatbot.panel_resize import set_pos_size_if_changed
@@ -14,6 +15,10 @@ from plugin.framework.logging import (
 )
 
 log = logging.getLogger(__name__)
+
+# Ignore mouse clicks on Accept briefly after any inline approval card opens
+# so a double-click cannot approve the next queued request unread.
+APPROVAL_CLICK_GUARD_SEC = 0.5
 
 
 def relabel_button(ctrl: Any, label: str, mnemonics: dict[str, str]) -> None:
@@ -48,12 +53,16 @@ class PanelEventsController:
 
     _panel: Any
     _last_mcp_trouble: str
+    _approval_opened_at: float
+    _approval_mouse_at: float
 
     def __init__(self, panel: Any) -> None:
         self._panel = panel
         # Last MCP trouble line this controller wrote, so recovery can restore
         # Ready only when that line is still showing.
         self._last_mcp_trouble = ""
+        self._approval_opened_at = float("-inf")
+        self._approval_mouse_at = float("-inf")
 
     def _torn_down(self) -> bool:
         return bool(self._panel._panel_teardown or self._panel.ctx is None)
@@ -122,6 +131,7 @@ class PanelEventsController:
             self.finish_inline_web_approval(False)
         self._panel._approval_event = event
         self._panel._approval_on_done = on_done
+        self._approval_opened_at = time.monotonic()
         # Every inline approval card (ACP and web research) passes through begin/finish here.
         set_waiting_for_user(True)
         self._panel._approval_query_for_engine = query
@@ -174,6 +184,29 @@ class PanelEventsController:
             return
         log.debug("open_web_search_change_dialog: applying edited query len=%d", len(text))
         self.finish_inline_web_approval(True, query_override=text)
+
+    def note_accept_mouse_event(self) -> None:
+        """Record a mouse press on Accept so keyboard activation stays immediate."""
+        self._approval_mouse_at = time.monotonic()
+
+    def accept_click_ignored(self) -> bool:
+        """True when a mouse click on Accept lands inside the post-open guard window.
+
+        ActionEvent does not say whether a mouse or a key caused it, so a recent
+        mouse press marks a mouse click. Keyboard activation is not part of a
+        double-click and is let through.
+        """
+        now = time.monotonic()
+        if (
+            now - self._approval_opened_at < APPROVAL_CLICK_GUARD_SEC
+            and now - self._approval_mouse_at < APPROVAL_CLICK_GUARD_SEC
+        ):
+            log.debug(
+                "Ignoring Accept click %.0f ms after approval card opened",
+                (now - self._approval_opened_at) * 1000,
+            )
+            return True
+        return False
 
     def finish_inline_web_approval(self, approved: bool, query_override: str | None = None) -> None:
         from plugin.framework.i18n import _

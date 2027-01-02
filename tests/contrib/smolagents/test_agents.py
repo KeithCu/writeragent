@@ -12,7 +12,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from plugin.contrib.smolagents.agents import ToolCallingAgent, ToolOutput
+from plugin.contrib.smolagents.agents import ActionOutput, ToolCallingAgent, ToolOutput
+from plugin.contrib.smolagents.default_tools import FinalAnswerTool
 from plugin.contrib.smolagents.memory import ActionStep
 from plugin.contrib.smolagents.models import (
     ChatMessage,
@@ -114,6 +115,35 @@ def test_final_answer_refuses_cut_off_json_object() -> None:
     with pytest.raises(AgentToolExecutionError) as exc_info:
         agent.execute_tool_call("final_answer", '{"answer": "half')
     assert str(exc_info.value) == "Tool 'final_answer' did not run because its arguments aren't valid JSON."
+
+
+@pytest.mark.parametrize("finish_reason", ("tool_calls", "length"))
+def test_final_answer_accepts_literal_newline(finish_reason: str) -> None:
+    model = MagicMock()
+    model.generate.return_value = ChatMessage.from_dict(
+        {
+            "role": "assistant",
+            "content": None,
+            "finish_reason": finish_reason,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "final_answer", "arguments": '{"answer": "line 1\nline 2"}'},
+                }
+            ],
+        }
+    )
+    agent = ToolCallingAgent(
+        tools=[FinalAnswerTool()],
+        model=model,
+        final_answer_tool_name="final_answer",
+        verbosity_level=LogLevel.OFF,
+    )
+    outputs = list(agent._step_stream(ActionStep(step_number=1, timing=MagicMock())))
+    final_outputs = [o for o in outputs if isinstance(o, ActionOutput) and o.is_final_answer]
+    assert len(final_outputs) == 1
+    assert final_outputs[0].output == "line 1\nline 2"
 
 
 @pytest.mark.parametrize("finish_reason", ("length", "content_filter"))

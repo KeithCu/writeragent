@@ -255,6 +255,16 @@ _ALIBABA_EXPLICIT_CACHE_IDS: frozenset[str] = frozenset({
 })
 
 
+def _is_openrouter_anthropic_route(model_name: str | None) -> bool:
+    """True when the OpenRouter model id is an anthropic/* route.
+
+    Strip and lowercase so catalog ids such as Anthropic/Claude-Sonnet-4.5
+    match the same family as anthropic/claude-sonnet-4.5.
+    """
+    raw = model_name.strip().lower() if isinstance(model_name, str) else ""
+    return raw.startswith("anthropic/")
+
+
 def openrouter_system_cache_control(model_name: str | None) -> dict[str, str] | None:
     """Return explicit cache control for OpenRouter model families that require it.
 
@@ -271,7 +281,7 @@ def openrouter_system_cache_control(model_name: str | None) -> dict[str, str] | 
     raw = model_name.strip().lower() if isinstance(model_name, str) else ""
     if not raw:
         return None
-    if raw.startswith("anthropic/"):
+    if _is_openrouter_anthropic_route(model_name):
         return {"type": "ephemeral", "ttl": "1h"}
     if resolve_openrouter_catalog_id(raw) in _ALIBABA_EXPLICIT_CACHE_IDS:
         return {"type": "ephemeral"}
@@ -297,7 +307,18 @@ class OpenRouterShim(BaseProviderShim):
     ) -> tuple[str, str, bytes, dict[str, str]]:
         control = openrouter_system_cache_control(model_name)
         if control is not None:
-            messages = annotate_anthropic_cache(messages, system_cache_control=control)
+            # OpenRouter keeps the opening system message in messages, so non-system roles
+            # are counted to detect that a later turn exists. The last-turn marker is limited
+            # to non-streaming multi-turn requests with tools so a streaming call, a
+            # single-turn call, or a tool-less wrap-up does not pay for a cache write nothing
+            # reads. Only anthropic/* routes get that marker; the Alibaba models keep only
+            # their existing markers because last-turn caching has not been measured there.
+            n_turns = sum(1 for msg in messages if msg.get("role") not in ("system", "developer"))
+            messages = annotate_anthropic_cache(
+                messages,
+                system_cache_control=control,
+                mark_last_turn=_is_openrouter_anthropic_route(model_name) and not stream and n_turns >= 2 and bool(tools),
+            )
         return super().build_chat_request(
             messages,
             max_tokens,

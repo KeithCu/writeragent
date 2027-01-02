@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from plugin.chatbot.panel_events import PanelEventsController, relabel_button
+from plugin.chatbot.panel_events import APPROVAL_CLICK_GUARD_SEC, PanelEventsController, relabel_button
 from plugin.chatbot.send_state import ButtonAction
 from plugin.chatbot.tool_loop_actions import TurnController
 
@@ -301,6 +301,42 @@ def test_inline_approval_finish_preserves_terminal_status():
     assert panel.status_control.text == "Ready"
     assert panel._approval_event is None
     assert panel.send_control.model.Label == "Send"
+
+
+def test_accept_click_guard_ignores_quick_mouse_click_and_allows_keyboard():
+    now = [10.0]
+    panel = DummyEventsPanel()
+    controller = PanelEventsController(panel)
+    panel._events = controller
+
+    ev1 = threading.Event()
+    ev2 = threading.Event()
+
+    def on_done_1(_approved: bool) -> None:
+        controller.begin_inline_web_approval("cmd 2", ev2, allow_change=False)
+
+    with patch("plugin.chatbot.panel_events.time.monotonic", side_effect=lambda: now[0]):
+        controller.begin_inline_web_approval("cmd 1", ev1, allow_change=False, on_done=on_done_1)
+        # Immediate keyboard activation (no mouse event) is not delayed.
+        assert controller.accept_click_ignored() is False
+
+        # After reading card 1, a mouse click approves it and opens card 2.
+        now[0] += APPROVAL_CLICK_GUARD_SEC + 0.1
+        controller.note_accept_mouse_event()
+        assert controller.accept_click_ignored() is False
+        controller.finish_inline_web_approval(True)
+        assert panel._approval_event is ev2
+
+        # A quick second mouse click on card 2 is ignored.
+        now[0] += 0.1
+        controller.note_accept_mouse_event()
+        assert controller.accept_click_ignored() is True
+
+        # Once the guard window elapses, clicking Accept approves card 2.
+        now[0] += APPROVAL_CLICK_GUARD_SEC
+        assert controller.accept_click_ignored() is False
+        controller.finish_inline_web_approval(True)
+        assert panel._approval_event is None
 
 
 def test_open_web_search_change_dialog():

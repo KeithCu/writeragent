@@ -495,13 +495,11 @@ def _press_big(chat: Chat, *, hold: bool, keyboard: bool) -> None:
         if _mouse_up_ok() and pressed and not chat.closed:
             _action_big(chat)
 
-    action_first = world.sched.choose(3, "action_before_release") == 0
-    if action_first:
-        _post_and_wait(world, _action)
-        _post_and_wait(world, _release)
-    else:
-        _post_and_wait(world, _release)
-        _post_and_wait(world, _action)
+    # ImplHandleMouseEvent (winproc.cxx:742,755) calls EndTracking() before
+    # ImplNotifyKeyMouseCommandEventListeners, and both queue through
+    # VCLXWindowImpl::callBackAsync, so actionPerformed always precedes mouseReleased.
+    _post_and_wait(world, _action)
+    _post_and_wait(world, _release)
     # Record's ActionEvent is often swallowed; stop_tts runs on release or
     # the hold timer. Check after the whole gesture, not after the action.
     # Two documents: A's reply may still be read while B records.

@@ -8,10 +8,11 @@
 """Press / hold / release decisions for hands-free sidebar Record.
 
 The Send button is one control whose label is Record, Stop Rec, or Send.
-A normal click is mousePressed, mouseReleased, then ActionEvent. Hands-free
-mode is a ~2s hold. The mouse path must dispatch ``RECORD_CLICKED`` itself:
-if it waits for ActionEvent, the label has already flipped to Stop Rec and
-that event sends immediately.
+A normal click is mousePressed, ActionEvent, then mouseReleased. Hands-free
+mode is a ~2s hold. The mouse path swallows the in-press ActionEvent and
+dispatches ``RECORD_CLICKED`` on release (or when the hold timer fires), so a
+long press can stay distinct from a click and a cancelled press cannot start
+capture.
 
 Sticky lives here, not in ``send_state.next_state``. The FSM stays free of
 timers. Silence auto-stop is still ``STOP_REC_CLICKED``; this module only
@@ -68,9 +69,9 @@ class RecordGesture:
 
     ``holding`` is true from mousePressed on Record until mouseReleased.
     ``fired`` means this press already dispatched ``RECORD_CLICKED`` (the
-    hold timer). The DOWN_ACTION_SEEN / FIRED_ACTION_SEEN phases mean
-    ActionEvent arrived while the button was still down, so release must not
-    expect a second one.
+    hold timer). The DOWN_ACTION_SEEN / FIRED_ACTION_SEEN phases mean VCL
+    clicked the button while it was down, so release finishes a real click
+    rather than a cancelled one.
     """
 
     phase: RecordPhase = RecordPhase.IDLE
@@ -133,17 +134,21 @@ def gesture_hold_elapsed(gesture: RecordGesture) -> GestureStep:
 
 
 def gesture_release(gesture: RecordGesture) -> GestureStep:
-    """mouseReleased. Short press records once; long press does not record again."""
-    if not gesture.holding:
+    """mouseReleased. End the press; record only if VCL clicked it.
+
+    ImplHandleMouseEvent (vcl/source/window/winproc.cxx) calls EndTracking()
+    before ImplNotifyKeyMouseCommandEventListeners, and both queue through
+    VCLXWindowImpl::callBackAsync (toolkit/source/awt/vclxwindow.cxx), so a
+    click's ActionEvent always precedes mouseReleased. A release that saw no
+    ActionEvent (DOWN or FIRED) is a cancelled click (drag-off, Escape, or
+    focus loss): it returns to IDLE without dispatching or setting
+    SUPPRESS_ACTION. Release ends SUPPRESS_ACTION for the same reason.
+    """
+    if gesture.phase == RecordPhase.IDLE:
         return GestureStep(gesture)
-    dispatch = not gesture.fired
-    if gesture.phase in (RecordPhase.DOWN, RecordPhase.FIRED):
-        new_phase = RecordPhase.SUPPRESS_ACTION
-    else:
-        new_phase = RecordPhase.IDLE
     return GestureStep(
-        dataclasses.replace(gesture, phase=new_phase),
-        dispatch_record=dispatch,
+        dataclasses.replace(gesture, phase=RecordPhase.IDLE),
+        dispatch_record=gesture.phase == RecordPhase.DOWN_ACTION_SEEN,
         cancel_timer=True,
     )
 
