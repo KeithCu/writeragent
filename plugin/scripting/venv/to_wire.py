@@ -100,14 +100,14 @@ def _timedelta64_to_stdlib(value: Any) -> datetime.timedelta | None:
 
     scale = _TD64_US_PER_COUNT.get(unit)
     if scale is None or not isinstance(item, int):
-        raise ValueError(
+        raise WireConversionError(
             f"numpy.timedelta64 value {value!r} cannot cross the LibreOffice pickle boundary"
         )
     try:
         us = float(item * scale)
         return datetime.timedelta(microseconds=us)
     except OverflowError as err:
-        raise ValueError(
+        raise WireConversionError(
             f"numpy.timedelta64 value {value!r} cannot cross the LibreOffice pickle boundary"
         ) from err
 
@@ -317,6 +317,10 @@ def _tree_blocks_grid_pack(tree: Any) -> bool:
     return False
 
 
+class WireConversionError(ValueError):
+    """A conversion error whose message is already worded plainly for the user."""
+
+
 class UnsupportedResultTypeError(ValueError):
     """The result holds a value of a type that has no wire form (an instance, a module, a matplotlib artist)."""
 
@@ -351,7 +355,7 @@ def to_wire(
         and for a list `child_pack_result` already returned.
         """
         if depth > _MAX_DEPTH:
-            raise ValueError("Result is too deeply nested to show in a cell.")
+            raise WireConversionError("Result is too deeply nested to show in a cell.")
 
         # 1. CalcRange
         if isinstance(val, CalcRange):
@@ -415,7 +419,7 @@ def to_wire(
         if isinstance(val, (dict, list, tuple, set, frozenset)):
             oid = id(val)
             if oid in seen:
-                raise ValueError("A cell can't show a list or dict that contains itself.")
+                raise WireConversionError("A cell can't show a list or dict that contains itself.")
             seen.add(oid)
             try:
                 if isinstance(val, dict):
@@ -498,7 +502,7 @@ def to_wire(
                 try:
                     items = list(itertools.islice(seq, _MAX_ITERATOR_ITEMS + 1))
                 except Exception as exc:
-                    raise ValueError(
+                    raise WireConversionError(
                         f"Reading the {type(seq).__name__} failed: {type(exc).__name__}: {exc}"
                     ) from exc
                 if len(items) > _MAX_ITERATOR_ITEMS:
@@ -523,7 +527,7 @@ def to_wire(
                 return _walk(plain, depth, is_packing_root)
 
         if type(val).__name__ == "clongdouble":
-            raise ValueError(
+            raise WireConversionError(
                 "numpy.clongdouble cannot cross the LibreOffice pickle boundary: "
                 ".item() returns another clongdouble, not a builtin complex"
             )

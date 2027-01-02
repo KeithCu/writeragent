@@ -519,6 +519,7 @@ def _patch_helper_domain(module: Any) -> None:
 
 def _patch_payload_codec(module: Any) -> None:
     module._SHAPE_DIM_CAP = 4
+    module.PACK_DIM_CAP = 4
     module._deal_wire_dict_ok = lambda obj: not isinstance(obj, dict) or len(obj) <= 4
     module._deal_host_unpack_wire_ok = lambda wire, *_unused, **__: (
         module._is_any_payload_envelope(wire)

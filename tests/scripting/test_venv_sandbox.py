@@ -9,6 +9,7 @@ from __future__ import annotations
 import decimal
 import io
 import json
+import logging
 import os
 import pathlib
 import subprocess
@@ -3266,3 +3267,91 @@ print(json.dumps({"first": first, "second": second}))
     assert out["first"]["result"] == "raise"
     assert out["second"]["status"] == "ok", out["second"]
     assert out["second"]["result"] == "ignore"
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_msg", "expected_user_tb", "expects_log"),
+    [
+        ("class Foo: pass\nFoo()", "A cell can't show a Foo.", None, False),
+        ("from decimal import Decimal\nDecimal('sNaN')", "ValueError: cannot convert signaling NaN to float", None, True),
+        (
+            "class D(dict):\n    def items(self):\n        raise RuntimeError()\nD(a=1)",
+            "RuntimeError",
+            "<sandbox>",
+            True,
+        ),
+        (
+            "class D(dict):\n    def items(self):\n        return {}['price']\nD(a=1)",
+            "KeyError: 'price'",
+            "<sandbox>",
+            True,
+        ),
+        (
+            "class D(dict):\n    def items(self):\n        import socket\nD(a=1)",
+            "Allow network access",
+            "<sandbox>",
+            True,
+        ),
+        (
+            "x = 1\ny = 2\nmap(lambda v: 1/0, [1])",
+            "Reading the map failed: ZeroDivisionError: division by zero",
+            'File "<sandbox>", line 3',
+            True,
+        ),
+        (
+            "import matplotlib.pyplot as plt\nplt.plot([1, 2])\nplt.title(r'$\\frac{$')\nplt.gcf()",
+            "ValueError:",
+            None,
+            True,
+        ),
+        (
+            "class E(dict):\n    def __repr__(self):\n        raise RuntimeError('r')\n    def items(self):\n        raise RuntimeError('i')\n[E(a=1)]",
+            "RuntimeError: i",
+            "<sandbox>",
+            True,
+        ),
+        (
+            "class D(dict):\n    def items(self):\n        raise ValueError('Reading the rates')\nD(a=1)",
+            "ValueError: Reading the rates",
+            "<sandbox>",
+            True,
+        ),
+    ],
+    ids=[
+        "unsupported",
+        "snan",
+        "empty_runtime",
+        "keyerror",
+        "import_hint",
+        "map_div0",
+        "mathtext_plot",
+        "broken_repr",
+        "user_prefix_collision",
+    ],
+)
+def test_conversion_error_omits_internal_traceback_and_keeps_log(
+    code: str,
+    expected_msg: str,
+    expected_user_tb: str | None,
+    expects_log: bool,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    if "matplotlib" in code:
+        pytest.importorskip("matplotlib.pyplot")
+    with caplog.at_level(logging.ERROR, logger="plugin.scripting.venv.venv_sandbox"):
+        raw = sandbox_run(code)
+    assert raw["status"] == "error", raw
+    assert expected_msg in raw["message"]
+    assert "traceback" not in raw
+    assert "Traceback" not in raw["message"]
+    assert ".py" not in raw["message"]
+    user_tb = raw.get("user_traceback", "")
+    assert ".py" not in user_tb
+    if expected_user_tb is None:
+        assert not user_tb
+    else:
+        assert expected_user_tb in user_tb
+    logged = [r for r in caplog.records if "result conversion failed" in r.getMessage()]
+    assert len(logged) == (1 if expects_log else 0)
+    if expects_log:
+        assert logged[0].exc_info is not None

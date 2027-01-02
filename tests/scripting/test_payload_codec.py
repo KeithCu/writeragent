@@ -985,7 +985,7 @@ def test_wide_sheet_above_shape_dim_unpacks() -> None:
     import deal
 
     from plugin.framework.deal_shim import DEAL_MAX_COL_INDEX, DEAL_MAX_SHAPE_DIM
-    from plugin.scripting.payload_codec import envelope_column_kinds
+    from plugin.scripting.payload_codec import PACK_DIM_CAP, envelope_column_kinds
     from tests.harness.strip_bundle import deal_pre_present
 
     ncols = DEAL_MAX_SHAPE_DIM + 1
@@ -1010,7 +1010,7 @@ def test_wide_sheet_above_shape_dim_unpacks() -> None:
     assert kinds == ["float"] * cap
     if deal_pre_present(envelope_column_kinds):
         with pytest.raises(deal.PreContractError):
-            envelope_column_kinds({}, ncols=cap + 1)
+            envelope_column_kinds({}, ncols=PACK_DIM_CAP + 1)
 
 
 def test_bool_cells_round_trip_in_numeric_grid() -> None:
