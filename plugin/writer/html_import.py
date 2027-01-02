@@ -1730,6 +1730,11 @@ class IsolateInlineImportCursor:
         return self
 
     @property
+    def keep(self) -> Mapping[str, Any] | None:
+        """Direct character properties kept around the cursor, or ``None`` while recording."""
+        return None if self._mode == "noop" else self._keep
+
+    @property
     def right_mark(self) -> Any:
         """Range spanning the trailing ``\\u200b`` bracket marker, or ``None``."""
         return self._right_mark
@@ -2861,8 +2866,19 @@ def _edge_inline_ws(run: str) -> str:
     return "" if ("\n" in run or "\r" in run) else run
 
 
-def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str) -> list[str]:
+def insert_raw_inline_html(
+    model: Any,
+    text: Any,
+    cursor: Any,
+    inline_html: str,
+    *,
+    keep: Mapping[str, Any] | None = None,
+) -> list[str]:
     """Import *inline_html* raw at *cursor*, keeping horizontal edge whitespace and leaving *cursor* at the end.
+
+    When *keep* is given, trailing horizontal whitespace is matched to *keep* via
+    ``_isolate_marker_char_formatting`` so direct paragraph font and size survive (including
+    across Undo) while emphasis from the end of *inline_html* is cleared.
 
     Returns the picture files that could not be loaded, as ``insert_html_fragment_at_cursor`` does.
     """
@@ -2929,7 +2945,10 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
             # Clear direct char formatting inherited from the end of *core* (e.g. "<b>bold</b> ")
             # without creating a Format redline when RecordChanges is on.
             with record_changes.record_changes(model, False):
-                reset_direct_char_formatting(trail_cur)
+                if keep is None:
+                    reset_direct_char_formatting(trail_cur)
+                else:
+                    _isolate_marker_char_formatting(model, trail_cur, keep)
             cursor.gotoRange(trail_cur.getEnd(), False)
     return missing_pictures
 

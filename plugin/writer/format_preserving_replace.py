@@ -943,7 +943,11 @@ class _ClippedParas(NamedTuple):
 
 
 def _insert_new_paragraphs(
-    text: Any, clipped: _ClippedParas, inserts_before: dict[int, list[str]]
+    text: Any,
+    clipped: _ClippedParas,
+    inserts_before: dict[int, list[str]],
+    *,
+    first_empty_text: str = "",
 ) -> None:
     """Insert new paragraphs in reverse boundary order while existing clipped ends are intact."""
     for pos in sorted(inserts_before, reverse=True):
@@ -960,6 +964,8 @@ def _insert_new_paragraphs(
                 if line:
                     text.insertString(ins_cur, line, False)
                 text.insertControlCharacter(ins_cur, PARAGRAPH_BREAK, False)
+            if first_empty_text:
+                text.insertString(ins_cur, first_empty_text, False)
 
 
 def _removed_paragraph_spans(
@@ -1282,8 +1288,17 @@ def _replace_untracked_multi_para(
 
     clipped = _ClippedParas(target_range, [p.para for p in parsed_paras])
 
+    # When an empty first paragraph gets both new paragraphs before it and replacement text,
+    # write that text right after the last break at pos 0: SwTextNode::SplitContentNode leaves
+    # the empty portion's start anchor before the new breaks, while writing edits[0] first pushes
+    # target_range.getStart() past the inserted text so pos == 0 splits at its end instead.
+    first_empty_text = ""
+    if 0 in pairing.inserts_before and 0 in edits and not parsed_paras[0].text:
+        edits.pop(0)
+        first_empty_text = pairing.edits[0]
+
     # 1. Insert new paragraphs first (reverse boundary order) while existing clipped ends are intact.
-    _insert_new_paragraphs(text, clipped, pairing.inserts_before)
+    _insert_new_paragraphs(text, clipped, pairing.inserts_before, first_empty_text=first_empty_text)
 
     # 2. Apply in-place edits on surviving paragraphs (reverse order).
     for idx in sorted(edits, reverse=True):
@@ -1753,9 +1768,10 @@ def _replace_untracked_astral_clipped(
     old_text: str,
     new_text: str,
     *,
+    deleted_notes: list[str] | None = None,
     remapped: list[Any] | None = None,
     before_write: Callable[[], None] | None = None,
-) -> None:
+) -> tuple[list[Any], list[tuple[int, str, Any]]] | None:
     """Work around LibreOffice shifting a clipped portion enumeration past astral chars before the range.
 
     ``lcl_CreatePortions`` (``sw/source/core/unocore/unoportenum.cxx:1361``) passes UTF-16
@@ -1809,12 +1825,24 @@ def _replace_untracked_astral_clipped(
         barriers=[b for b in only.barriers if not _outside_form_field(b)],
         range_bookmark_ends=frozenset(o for o in only.range_bookmark_ends if o < end),
     )
-    plan = _plan_paragraph_edits(only, new_text, edit_span=(start, end))
+    doomed: list[Any] | None = [] if deleted_notes is not None else None
+    plan = _plan_paragraph_edits(only, new_text, doomed, edit_span=(start, end))
+    if doomed:
+        kept_notes = [
+            (b.start - start, old_text[b.start - start : b.end - start], b.portion.getPropertyValue("Footnote"))
+            for b in only.barriers
+            if b.kind == "Footnote"
+            and b.start >= start
+            and b.end <= end
+            and not any(b.portion is d for d in doomed)
+        ]
+        return doomed, kept_notes
     if remapped is not None and _moves_run_formatting([only]):
         remapped.append(target_range)
     if before_write is not None:
         before_write()
     _apply_para_plan(text, plan)
+    return None
 
 
 def _replace_untracked(
@@ -1845,98 +1873,105 @@ def _replace_untracked(
     """
     # Do not pump processEvents inside this edit. A queued tool or a keystroke
     # would run on the main thread, inside the caller's undo context.
+    doomed: list[Any] | None
+    kept_notes: list[tuple[int, str, Any]] | None = None
+    parsed_paras: list[_ParsedPara] | None = None
     if old_text and (astral_prefix := _astral_clipped_prefix(text, target_range)) is not None:
-        _replace_untracked_astral_clipped(
+        astral_result = _replace_untracked_astral_clipped(
             text,
             target_range,
             astral_prefix,
             old_text,
             new_text,
+            deleted_notes=deleted_notes,
             remapped=remapped,
             before_write=before_write,
         )
-        return
-    parsed_paras = _enumerate_parsed_paragraphs(text, target_range, field_glyphs=False)
-    has_fields = any(
-        b.kind == "TextFieldStartEnd" for p in parsed_paras or () for b in p.barriers
-    )
-    if not old_text and not has_fields:
-        # getString() omits checkboxes and drop-downs, so a field-only range skips this
-        # shortcut and lets _plan_paragraph_edits refuse text written at the field.
-        if before_write is not None:
-            before_write()
-        cursor = text.createTextCursorByRange(target_range.getStart())
-        last = text.createTextCursorByRange(cursor)
-        # Word stores paragraph-mark formatting in w:pPr/w:rPr. LibreOffice keeps those
-        # Char* values as an empty hint at the paragraph end
-        # (DomainMapper_Impl::finishParagraph,
-        # sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx:2675-2687; the erase of
-        # the empty hint is commented out). insertString at that point takes the hint.
-        # Give the new text the last character's look instead. Text added after a
-        # link stays outside the link, as a bare insertString already does.
-        # Equal values are left alone: formatting stored on the whole paragraph
-        # reads as default on its text, and a reset would remove it.
-        if (
-            cursor.isEndOfParagraph()
-            and not cursor.isStartOfParagraph()
-            and last.goLeft(1, True)
-            and not last.getPropertyValue("HyperLinkURL")
-        ):
-            states = last.getPropertyStates(_APPENDED_LOOK_PROPERTIES)
-            values = last.getPropertyValues(_APPENDED_LOOK_PROPERTIES)
-            added = text.createTextCursorByRange(cursor)
-            text.insertString(added, new_text, True)
-
-            def _look_matches(name: str, wanted: Any) -> bool:
-                got = added.getPropertyValue(name)
-                if name == "CharComplexColor":
-                    return got.getThemeColorType() == wanted.getThemeColorType()
-                return got == wanted
-
-            for name, state, wanted in zip(_APPENDED_LOOK_PROPERTIES, states, values):
-                if _look_matches(name, wanted):
-                    continue
-                if state.value != "DIRECT_VALUE":
-                    added.setPropertyToDefault(name)
-                if not _look_matches(name, wanted):
-                    added.setPropertyValue(name, wanted)
+        if astral_result is None:
             return
-        text.insertString(cursor, new_text, False)
-        return
-    if not parsed_paras:
-        raise ToolExecutionError(_ADVANCE_FAILED_MSG)
-
-    joined = "\n".join(p.text for p in parsed_paras)
-    if joined != old_text:
-        # A _TEXT_HIDING_PORTIONS entry whose getString() omits text present in range.getString()
-        # makes offsets diverge.
-        barriers = [b for p in parsed_paras for b in p.barriers]
-        if barriers:
-            chosen = next((b for b in barriers if b.kind in _TEXT_HIDING_PORTIONS), barriers[0])
-            raise _object_in_replace_error(chosen.label)
-        raise ToolExecutionError(_ADVANCE_FAILED_MSG)
-
-    if remapped is not None and _moves_run_formatting(parsed_paras):
-        remapped.append(target_range)
-
-    if len(parsed_paras) == 1:
-        only = parsed_paras[0]
-        doomed: list[Any] | None = [] if deleted_notes is not None else None
-        plan = _plan_paragraph_edits(only, new_text, doomed)
-        if not doomed:
+        doomed, kept_notes = astral_result
+    else:
+        parsed_paras = _enumerate_parsed_paragraphs(text, target_range, field_glyphs=False)
+        has_fields = any(
+            b.kind == "TextFieldStartEnd" for p in parsed_paras or () for b in p.barriers
+        )
+        if not old_text and not has_fields:
+            # getString() omits checkboxes and drop-downs, so a field-only range skips this
+            # shortcut and lets _plan_paragraph_edits refuse text written at the field.
             if before_write is not None:
                 before_write()
-            guard = None
-            if not new_text:
-                _guarded, guard = guard_whole_text(text, target_range)
-            _apply_para_plan(text, plan)
-            if guard is not None:
-                drop_guard_paragraph(text, guard)
+            cursor = text.createTextCursorByRange(target_range.getStart())
+            last = text.createTextCursorByRange(cursor)
+            # Word stores paragraph-mark formatting in w:pPr/w:rPr. LibreOffice keeps those
+            # Char* values as an empty hint at the paragraph end
+            # (DomainMapper_Impl::finishParagraph,
+            # sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx:2675-2687; the erase of
+            # the empty hint is commented out). insertString at that point takes the hint.
+            # Give the new text the last character's look instead. Text added after a
+            # link stays outside the link, as a bare insertString already does.
+            # Equal values are left alone: formatting stored on the whole paragraph
+            # reads as default on its text, and a reset would remove it.
+            if (
+                cursor.isEndOfParagraph()
+                and not cursor.isStartOfParagraph()
+                and last.goLeft(1, True)
+                and not last.getPropertyValue("HyperLinkURL")
+            ):
+                states = last.getPropertyStates(_APPENDED_LOOK_PROPERTIES)
+                values = last.getPropertyValues(_APPENDED_LOOK_PROPERTIES)
+                added = text.createTextCursorByRange(cursor)
+                text.insertString(added, new_text, True)
+
+                def _look_matches(name: str, wanted: Any) -> bool:
+                    got = added.getPropertyValue(name)
+                    if name == "CharComplexColor":
+                        return got.getThemeColorType() == wanted.getThemeColorType()
+                    return got == wanted
+
+                for name, state, wanted in zip(_APPENDED_LOOK_PROPERTIES, states, values):
+                    if _look_matches(name, wanted):
+                        continue
+                    if state.value != "DIRECT_VALUE":
+                        added.setPropertyToDefault(name)
+                    if not _look_matches(name, wanted):
+                        added.setPropertyValue(name, wanted)
+                return
+            text.insertString(cursor, new_text, False)
             return
-    else:
-        doomed = _replace_untracked_multi_para(
-            text, target_range, parsed_paras, new_text, deleted_notes, before_write=before_write
-        )
+        if not parsed_paras:
+            raise ToolExecutionError(_ADVANCE_FAILED_MSG)
+
+        joined = "\n".join(p.text for p in parsed_paras)
+        if joined != old_text:
+            # A _TEXT_HIDING_PORTIONS entry whose getString() omits text present in range.getString()
+            # makes offsets diverge.
+            barriers = [b for p in parsed_paras for b in p.barriers]
+            if barriers:
+                chosen = next((b for b in barriers if b.kind in _TEXT_HIDING_PORTIONS), barriers[0])
+                raise _object_in_replace_error(chosen.label)
+            raise ToolExecutionError(_ADVANCE_FAILED_MSG)
+
+        if remapped is not None and _moves_run_formatting(parsed_paras):
+            remapped.append(target_range)
+
+        if len(parsed_paras) == 1:
+            only = parsed_paras[0]
+            doomed = [] if deleted_notes is not None else None
+            plan = _plan_paragraph_edits(only, new_text, doomed)
+            if not doomed:
+                if before_write is not None:
+                    before_write()
+                guard = None
+                if not new_text:
+                    _guarded, guard = guard_whole_text(text, target_range)
+                _apply_para_plan(text, plan)
+                if guard is not None:
+                    drop_guard_paragraph(text, guard)
+                return
+        else:
+            doomed = _replace_untracked_multi_para(
+                text, target_range, parsed_paras, new_text, deleted_notes, before_write=before_write
+            )
 
     if deleted_notes is None or not doomed:
         return
@@ -1946,15 +1981,17 @@ def _replace_untracked(
     # the requested text, then plan the rest of the edit without the deleted note
     # numbers (and with deleted_notes=None so recursion terminates); any other object
     # crossed still refuses and the caller's record_mutation rolls the note deletion back.
-    kept_notes: list[tuple[int, str, Any]] = []
-    para_offset = 0
-    for p in parsed_paras:
-        for b in p.barriers:
-            if b.kind == "Footnote" and not any(b.portion is d for d in doomed):
-                start = para_offset + b.start
-                old_label = old_text[start : start + (b.end - b.start)]
-                kept_notes.append((start, old_label, b.portion.getPropertyValue("Footnote")))
-        para_offset += len(p.text) + 1
+    if kept_notes is None:
+        assert parsed_paras is not None
+        kept_notes = []
+        para_offset = 0
+        for p in parsed_paras:
+            for b in p.barriers:
+                if b.kind == "Footnote" and not any(b.portion is d for d in doomed):
+                    start = para_offset + b.start
+                    old_label = old_text[start : start + (b.end - b.start)]
+                    kept_notes.append((start, old_label, b.portion.getPropertyValue("Footnote")))
+            para_offset += len(p.text) + 1
     if before_write is not None:
         before_write()
     deleted_notes.extend(_note_labels(doomed))

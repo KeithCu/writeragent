@@ -252,7 +252,10 @@ def insert_inline_at_cursor(
         prepped = html_import.prep_import_html(swapped, model, struck_bookmarks=struck_bookmarks)
         text = cursor.getText()
         start_anchor = insert_start_anchor(text, cursor)
-        missing_pictures = html_import.insert_raw_inline_html(model, text, cursor, prepped.html)
+        with html_import.IsolateInlineImportCursor(model, text, cursor) as iso:
+            missing_pictures = html_import.insert_raw_inline_html(
+                model, text, cursor, prepped.html, keep=iso.keep
+            )
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
         placed = html_import.finish_html_import(
             model,

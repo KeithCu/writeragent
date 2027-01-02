@@ -1790,3 +1790,95 @@ def test_replace_in_paragraph_with_emoji_uno(ctx: Any, doc: Any) -> None:
     assert _apply({"target": "search", "old_content": "brave", "content": "kind"}).get("status") == "ok"
     assert doc.getFootnotes().getCount() == 1
     assert body_texts(text) == ["\U0001f680 1 kind people"]
+
+
+@native_test
+@with_native_doc("writer")
+def test_untracked_multi_para_replace_starting_with_empty_para_uno(ctx: Any, doc: Any) -> None:
+    """Multi-paragraph untracked replace starting with an empty paragraph keeps new lines in order."""
+    text = doc.getText()
+
+    # 1. ["", "Keep1"] -> "First\nSecond\nKeep1" via text cursor.
+    reset_body(doc, ctx, "", "Keep1")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    assert replace_preserving_format(doc, cur, "First\nSecond\nKeep1") is True
+    got = body_texts(text)
+    assert got == ["First", "Second", "Keep1"], got
+
+    # 2. ["", "Keep1"] -> "First\nSecond\nThird\nKeep1".
+    reset_body(doc, ctx, "", "Keep1")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    assert replace_preserving_format(doc, cur, "First\nSecond\nThird\nKeep1") is True
+    got = body_texts(text)
+    assert got == ["First", "Second", "Third", "Keep1"], got
+
+    # 3. Range starting at an empty interior paragraph ["Lead", "", "Keep2"].
+    reset_body(doc, ctx, "Lead", "", "Keep2")
+    paras = body_paragraphs(text)
+    cur = text.createTextCursorByRange(paras[1].getStart())
+    cur.gotoRange(paras[2].getEnd(), True)
+    assert replace_preserving_format(doc, cur, "First\nSecond\nKeep2") is True
+    got = body_texts(text)
+    assert got == ["Lead", "First", "Second", "Keep2"], got
+
+    # 4. Mark-backed SwXTextRange (bookmark anchor, same range class as findFirst).
+    reset_body(doc, ctx, "", "Keep1")
+    add_range_bookmark(doc, text, text.getStart(), text.getEnd(), "empty_start_bm")
+    bm_range = doc.getBookmarks().getByName("empty_start_bm").getAnchor()
+    assert replace_preserving_format(doc, bm_range, "First\nSecond\nKeep1") is True
+    got = body_texts(text)
+    assert got == ["First", "Second", "Keep1"], got
+
+    # 5. Two empty paragraphs in one replace (leading and interior).
+    reset_body(doc, ctx, "", "Keep1", "", "Keep2")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    assert replace_preserving_format(doc, cur, "A\nB\nKeep1\nC\nD\nE\nKeep2") is True
+    got = body_texts(text)
+    assert got == ["A", "B", "Keep1", "C", "D", "E", "Keep2"], got
+
+
+@native_test
+@with_native_doc("writer")
+def test_untracked_astral_clipped_deletes_covered_note_uno(ctx: Any, doc: Any) -> None:
+    """After an astral character, deleted_notes deletes a covered footnote and renumbers later ones."""
+    text = doc.getText()
+
+    # 1. Single footnote covered by the replace is deleted and recorded in deleted_notes.
+    reset_body(doc, ctx, "\U0001f600 Hello note")
+    note = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(text.getEnd(), note, False)
+    note.setString("Drop me")
+    text.insertString(text.getEnd(), " world", False)
+    rng = text.createTextCursorByRange(find_first(doc, "note").getStart())
+    rng.gotoRange(note.getAnchor().getEnd(), True)
+    assert rng.getString() == "note1", rng.getString()
+    deleted: list[str] = []
+    assert replace_preserving_format(doc, rng, "note", deleted_notes=deleted) is True
+    assert doc.getFootnotes().getCount() == 0
+    assert deleted == ["footnote 1"], deleted
+    assert body_texts(text) == ["\U0001f600 Hello note world"]
+
+    # 2. Deleting the first footnote renumbers a surviving second footnote inside the same range.
+    reset_body(doc, ctx, "\U0001f600 Hello a")
+    fn1 = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(text.getEnd(), fn1, False)
+    fn1.setString("First")
+    text.insertString(text.getEnd(), " b", False)
+    fn2 = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(text.getEnd(), fn2, False)
+    fn2.setString("Second")
+    text.insertString(text.getEnd(), " world", False)
+    rng = text.createTextCursorByRange(find_first(doc, "a").getStart())
+    rng.gotoRange(fn2.getAnchor().getEnd(), True)
+    assert rng.getString() == "a1 b2", rng.getString()
+    deleted = []
+    assert replace_preserving_format(doc, rng, "a b2", deleted_notes=deleted) is True
+    assert doc.getFootnotes().getCount() == 1
+    assert deleted == ["footnote 1"], deleted
+    assert body_texts(text) == ["\U0001f600 Hello a b1 world"]

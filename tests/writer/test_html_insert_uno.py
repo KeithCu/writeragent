@@ -31,6 +31,7 @@ from plugin.tests.testing_utils import (
     pinned_writer_tool_context,
     with_native_doc,
 )
+from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import is_text_table, iter_elements, reset_direct_char_formatting
 from plugin.writer import html_insert, image_placeholders as ip, xhtml_style_postprocess as xhtml_post
 from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -1813,3 +1814,69 @@ def test_partial_selection_inline_html_overrides_win_uno(ctx: Any, doc: Any) -> 
     paid = find_first(doc, "$500")
     assert float(paid.getPropertyValue("CharWeight")) == 100.0
     assert int(paid.getPropertyValue("CharColor")) == 0xFF0000
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_inline_at_cursor_keeps_host_font_and_size_uno(ctx: Any, doc: Any) -> None:
+    """Untracked caret inline insert (and trailing space) keeps direct host font and size, including across Undo."""
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+
+    # 1. Paragraph-level direct font/size (as DOCX paragraphs carry) with "<b>bold</b> ".
+    _reset_plain_body(doc, ctx, "Hello world")
+    whole = find_first(doc, "Hello world")
+    whole.setPropertyValue("CharFontName", "Liberation Sans")
+    whole.setPropertyValue("CharHeight", 9.0)
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    undo_mgr.clear()
+
+    html_insert.insert_inline_at_cursor(doc, ctx, caret, "<b>bold</b> ")
+    assert text.getString() == "Hello bold world", text.getString()
+    bold_rng = find_first(doc, "bold")
+    assert bold_rng.getPropertyValue("CharFontName") == "Liberation Sans"
+    assert float(bold_rng.getPropertyValue("CharHeight")) == 9.0
+    assert float(bold_rng.getPropertyValue("CharWeight")) >= 150.0
+    space_rng = text.createTextCursorByRange(find_first(doc, "bold ").getEnd())
+    space_rng.goLeft(1, True)
+    assert space_rng.getString() == " "
+    assert space_rng.getPropertyValue("CharFontName") == "Liberation Sans"
+    assert float(space_rng.getPropertyValue("CharHeight")) == 9.0
+    assert float(space_rng.getPropertyValue("CharWeight")) == 100.0
+    tail_rng = find_first(doc, "world")
+    assert tail_rng.getPropertyValue("CharFontName") == "Liberation Sans"
+    assert float(tail_rng.getPropertyValue("CharHeight")) == 9.0
+
+    # Undo preserves paragraph-level font/size (trailing-space reset did not drop them).
+    _reset_plain_body(doc, ctx, "Hello world")
+    whole = find_first(doc, "Hello world")
+    whole.setPropertyValue("CharFontName", "Liberation Sans")
+    whole.setPropertyValue("CharHeight", 9.0)
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    undo_mgr.clear()
+    with WriterCompoundUndo(doc, "inline insert"):
+        html_insert.insert_inline_at_cursor(doc, ctx, caret, "<b>bold</b> ")
+    undo_mgr.undo()
+    assert text.getString() == "Hello world", text.getString()
+    for word in ("Hello", "world"):
+        rng = find_first(doc, word)
+        assert rng.getPropertyValue("CharFontName") == "Liberation Sans", word
+        assert float(rng.getPropertyValue("CharHeight")) == 9.0, word
+
+    # 2. Inline insert with character-style markup ("<em>hi</em> ") clears Emphasis on trailing space.
+    _reset_plain_body(doc, ctx, "Hello world")
+    whole = find_first(doc, "Hello world")
+    whole.setPropertyValue("CharFontName", "Liberation Sans")
+    whole.setPropertyValue("CharHeight", 9.0)
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+
+    html_insert.insert_inline_at_cursor(doc, ctx, caret, "<em>hi</em> ")
+    assert text.getString() == "Hello hi world", text.getString()
+    hi_rng = find_first(doc, "hi")
+    assert hi_rng.getPropertyValue("CharFontName") == "Liberation Sans"
+    assert float(hi_rng.getPropertyValue("CharHeight")) == 9.0
+    space_rng = text.createTextCursorByRange(find_first(doc, "hi ").getEnd())
+    space_rng.goLeft(1, True)
+    assert space_rng.getPropertyValue("CharFontName") == "Liberation Sans"
+    assert float(space_rng.getPropertyValue("CharHeight")) == 9.0
+    assert space_rng.getPropertyValue("CharStyleName") == ""
