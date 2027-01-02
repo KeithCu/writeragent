@@ -111,14 +111,50 @@ def test_fields_list_with_items(mock_ctx):
     assert res["fields"][0]["properties"]["NumberingType"] == 4
 
 
-def test_fields_insert_page_number_custom_properties_preserved(mock_ctx):
+def _make_prop_info(types: dict[str, object]):
+    info = MagicMock()
+    info.hasPropertyByName.side_effect = lambda name: name in types
+    info.getPropertyByName.side_effect = lambda name: SimpleNamespace(Type=types[name])
+    return info
+
+
+def _patch_fake_uno_enum(monkeypatch):
+    from dataclasses import dataclass
+
+    import plugin.writer.specialized.fields as fields_mod
+
+    @dataclass(frozen=True)
+    class _FakeEnum:
+        typeName: str
+        value: str
+
+        def __post_init__(self):
+            if self.typeName == "com.sun.star.text.PageNumberType" and self.value not in ("PREV", "CURRENT", "NEXT"):
+                raise ValueError(f"Unknown enum member {self.value}")
+
+    monkeypatch.setattr(fields_mod.uno, "Enum", _FakeEnum)
+    return _FakeEnum
+
+
+def _page_number_mock_field(monkeypatch):
+    fake_enum = _patch_fake_uno_enum(monkeypatch)
+    mock_field = MagicMock()
+    mock_field.getPropertySetInfo.return_value = _make_prop_info({
+        "SubType": SimpleNamespace(typeClass=SimpleNamespace(value="ENUM"), typeName="com.sun.star.text.PageNumberType"),
+        "NumberingType": SimpleNamespace(typeClass=SimpleNamespace(value="SHORT"), typeName="short"),
+        "Offset": SimpleNamespace(typeClass=SimpleNamespace(value="SHORT"), typeName="short"),
+        "IsDate": SimpleNamespace(typeClass=SimpleNamespace(value="BOOLEAN"), typeName="boolean"),
+    })
+    return mock_field, fake_enum
+
+
+def test_fields_insert_page_number_custom_properties_preserved(mock_ctx, monkeypatch):
     """Explicit properties for PageNumber override default NumberingType and SubType."""
     doc = mock_ctx.doc
-    mock_field = MagicMock()
+    mock_field, fake_enum = _page_number_mock_field(monkeypatch)
     doc.createInstance.return_value = mock_field
 
-    import uno
-    custom_subtype = uno.Enum("com.sun.star.text.PageNumberType", "NEXT")
+    custom_subtype = fake_enum("com.sun.star.text.PageNumberType", "NEXT")
 
     props = {"NumberingType": 2, "SubType": custom_subtype}
     res = FieldsInsert().execute(mock_ctx, field="PageNumber", properties=props, target="selection")
@@ -127,25 +163,25 @@ def test_fields_insert_page_number_custom_properties_preserved(mock_ctx):
     mock_field.setPropertyValue.assert_any_call("NumberingType", 2)
     mock_field.setPropertyValue.assert_any_call("SubType", custom_subtype)
     assert res["applied_properties"]["NumberingType"] == 2
-    assert res["applied_properties"]["SubType"] == custom_subtype
+    assert res["applied_properties"]["SubType"] == "NEXT"
 
 
-def test_fields_insert_reports_the_failing_property(mock_ctx):
+def test_fields_insert_reports_the_failing_property(mock_ctx, monkeypatch):
     doc = mock_ctx.doc
-    mock_field = MagicMock()
-    mock_field.setPropertyValue.side_effect = [None, ValueError("no such property")]
+    mock_field, _fake_enum = _page_number_mock_field(monkeypatch)
     doc.createInstance.return_value = mock_field
 
     res = FieldsInsert().execute(mock_ctx, field="PageNumber", properties={"NumberingType": 4, "Bogus": 1}, target="selection")
 
     assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
     assert "Bogus" in res["message"]
     mock_controller = doc.getCurrentController.return_value
     mock_controller.getSelection().getByIndex().getText().createTextCursorByRange().getText().insertTextContent.assert_not_called()
 
 
-def test_fields_insert_property_disposal_propagates(mock_ctx):
-    mock_field = MagicMock()
+def test_fields_insert_property_disposal_propagates(mock_ctx, monkeypatch):
+    mock_field, _fake_enum = _page_number_mock_field(monkeypatch)
     mock_field.setPropertyValue.side_effect = DisposedException("closed")
     mock_ctx.doc.createInstance.return_value = mock_field
 
@@ -236,7 +272,7 @@ def test_fields_insert_search_rolls_back_failed_insert(mock_ctx, monkeypatch):
     mock_text.insertTextContent.side_effect = _fail_insert
 
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda ctx, t, o, **k: mock_cursor)
-    mock_field = MagicMock()
+    mock_field, _fake_enum = _page_number_mock_field(monkeypatch)
     doc.createInstance.return_value = mock_field
 
     res = FieldsInsert().execute(mock_ctx, field="PageNumber", target="search", old_content="TARGET")
@@ -258,7 +294,7 @@ def test_fields_insert_search_locked_undo_does_not_delete(mock_ctx, monkeypatch)
     mock_cursor = MagicMock()
     mock_cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda ctx, t, o, **k: mock_cursor)
-    mock_field = MagicMock()
+    mock_field, _fake_enum = _page_number_mock_field(monkeypatch)
     doc.createInstance.return_value = mock_field
 
     res = FieldsInsert().execute(mock_ctx, field="PageNumber", target="search", old_content="TARGET")
@@ -729,3 +765,121 @@ def test_fields_domain_lists_document_properties():
     names = {t.name for t in tools}
     assert "document_get_properties" in names
     assert "document_set_properties" in names
+
+
+def test_fields_insert_refuses_annotation(mock_ctx):
+    res = FieldsInsert().execute(
+        mock_ctx,
+        field="Annotation",
+        properties={"Author": "AI", "Content": "l1\nl2"},
+        target="selection",
+    )
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert "comment_add" in res["message"]
+    assert "Annotation" not in FieldsInsert.description
+    mock_ctx.doc.createInstance.assert_not_called()
+
+
+def test_fields_insert_coerces_and_rejects_property_types(mock_ctx, monkeypatch):
+    page_num_field, fake_enum = _page_number_mock_field(monkeypatch)
+    page_num_field.getPropertySetInfo.return_value = _make_prop_info({
+        "SubType": SimpleNamespace(typeClass=SimpleNamespace(value="ENUM"), typeName="com.sun.star.text.PageNumberType"),
+        "NumberingType": SimpleNamespace(typeClass=SimpleNamespace(value="SHORT"), typeName="short"),
+        "Offset": SimpleNamespace(typeClass=SimpleNamespace(value="SHORT"), typeName="short"),
+        "IsDate": SimpleNamespace(typeClass=SimpleNamespace(value="BOOLEAN"), typeName="boolean"),
+        "FileFormat": SimpleNamespace(typeClass=SimpleNamespace(value="SHORT"), typeName="short"),
+        "ReferenceFieldPart": SimpleNamespace(typeClass=SimpleNamespace(value="SHORT"), typeName="short"),
+        "ReferenceFieldFlags": SimpleNamespace(typeClass=SimpleNamespace(value="UNSIGNED_SHORT"), typeName="unsigned short"),
+        "Items": SimpleNamespace(typeClass=SimpleNamespace(value="SEQUENCE"), typeName="[]string"),
+        "Fields": SimpleNamespace(typeClass=SimpleNamespace(value="SEQUENCE"), typeName="[]com.sun.star.beans.PropertyValue"),
+    })
+    mock_ctx.doc.createInstance.return_value = page_num_field
+
+    res = FieldsInsert().execute(
+        mock_ctx,
+        field="PageNumber",
+        properties={"SubType": "next", "NumberingType": "roman_upper"},
+        target="selection",
+    )
+    assert res["status"] == "ok", res
+    expected_enum = fake_enum("com.sun.star.text.PageNumberType", "NEXT")
+    page_num_field.setPropertyValue.assert_any_call("SubType", expected_enum)
+    page_num_field.setPropertyValue.assert_any_call("NumberingType", 2)
+    assert res["applied_properties"]["SubType"] == "NEXT"
+    assert res["applied_properties"]["NumberingType"] == 2
+
+    for bad_props in (
+        {"Offset": "2"},
+        {"Offset": True},
+        {"Offset": 40000},
+        {"SubType": "BOGUS"},
+        {"SubType": 1},
+        {"NumberingType": "BOGUS"},
+        {"FileFormat": 77},
+        {"ReferenceFieldPart": 77},
+        {"ReferenceFieldFlags": 40000},
+        {"Items": "abc"},
+        {"Items": ["ok", 1]},
+        {"Fields": [{"Name": "Title", "Value": "x"}]},
+        {"IsDate": "true"},
+        {"UnknownProp": 1},
+    ):
+        page_num_field.setPropertyValue.reset_mock()
+        err = FieldsInsert().execute(mock_ctx, field="PageNumber", properties=bad_props, target="selection")
+        assert err["status"] == "error", (bad_props, err)
+        assert err["code"] == "INVALID_PARAM", (bad_props, err)
+        page_num_field.setPropertyValue.assert_not_called()
+
+
+def test_document_properties_set_rejects_missing_remove_and_non_string_udprops():
+    class _RemovableProps(UserDefinedProperties):
+        def removeProperty(self, name):
+            del self.values[name]
+
+    props = _RemovableProps()
+    props.values["NumProp"] = 42.0
+    props.values["BoolProp"] = True
+    props.values["StrProp"] = "ok"
+    doc = DocWithUserDefinedProperties(props)
+
+    class _DocProps:
+        UserDefinedProperties = props
+        Title = "Original"
+        Subject = ""
+        Author = ""
+        Description = ""
+        Keywords = ()
+
+    bag = _DocProps()
+    doc.getDocumentProperties = lambda: bag
+    ctx = MagicMock(doc=doc)
+
+    res_missing = DocumentPropertiesSet().execute(
+        ctx,
+        title="Changed",
+        remove_user_defined=["DoesNotExist"],
+    )
+    assert res_missing["status"] == "error", res_missing
+    assert res_missing["code"] == "REMOVE_PROPERTY_FAILED", res_missing
+    assert "DoesNotExist" in res_missing["message"]
+    assert bag.Title == "Original"
+
+    for key in ("NumProp", "BoolProp"):
+        res_typed = DocumentPropertiesSet().execute(
+            ctx,
+            title="Changed",
+            user_defined={"StrProp": "updated", key: "99"},
+        )
+        assert res_typed["status"] == "error", (key, res_typed)
+        assert res_typed["code"] == "SET_PROPERTY_FAILED", (key, res_typed)
+        assert key in res_typed["message"]
+        assert bag.Title == "Original"
+        assert props.values["StrProp"] == "ok"
+
+    res_dup = DocumentPropertiesSet().execute(
+        ctx,
+        remove_user_defined=["StrProp", "StrProp"],
+    )
+    assert res_dup["status"] == "ok", res_dup
+    assert res_dup["removed"] == ["StrProp"]

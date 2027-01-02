@@ -1520,17 +1520,19 @@ def test_footnote_update_settings_rejects_unknown_style_names_uno(ctx, doc):
     # updated_properties, whether both are changed together, the reset slot was sent unchanged,
     # or the reset slot was omitted (in either direction).
     for note_kind in ("footnote", "endnote"):
-        same_style = FootnotesSettingsUpdate().execute(
-            tctx,
-            note=note_kind,
-            properties={"CharStyleName": "Strong Emphasis", "AnchorCharStyleName": "Strong Emphasis"},
-        )
-        assert same_style["status"] == "error" and same_style.get("code") == "STYLE_NOT_FOUND", (note_kind, same_style)
-        assert same_style.get("updated_properties") == ["AnchorCharStyleName"], (note_kind, same_style)
-        assert "CharStyleName" in same_style["message"] and "did not keep" in same_style["message"], same_style
-        assert "serve only one" in same_style["message"], same_style
-        assert "Did you mean" not in same_style["message"], same_style
-        assert "style_list" in same_style["message"], same_style
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as fresh:
+            ftctx = native_writer_tool_context(fresh, ctx)
+            same_style = FootnotesSettingsUpdate().execute(
+                ftctx,
+                note=note_kind,
+                properties={"CharStyleName": "Strong Emphasis", "AnchorCharStyleName": "Strong Emphasis"},
+            )
+            assert same_style["status"] == "error" and same_style.get("code") == "STYLE_NOT_FOUND", (note_kind, same_style)
+            assert same_style.get("updated_properties") == ["AnchorCharStyleName"], (note_kind, same_style)
+            assert "CharStyleName" in same_style["message"] and "did not keep" in same_style["message"], same_style
+            assert "serve only one" in same_style["message"], same_style
+            assert "Did you mean" not in same_style["message"], same_style
+            assert "style_list" in same_style["message"], same_style
 
     # Sent unchanged: CharStyleName is already "Emphasis", then AnchorCharStyleName is also set to "Emphasis".
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as fresh:
@@ -1566,3 +1568,77 @@ def test_footnote_update_settings_rejects_unknown_style_names_uno(ctx, doc):
     assert bad_end.get("updated_properties") == [], bad_end
     assert "No such" in bad_end["message"] and "style_list" in bad_end["message"], bad_end
     assert FootnotesSettingsGet().execute(tctx, note="endnote")["settings"]["Suffix"] == ""
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_update_settings_rejects_cross_note_default_collisions_and_bad_types_uno(ctx, doc):
+    """Cross-note and default-style collisions and wrong-typed/out-of-range settings fail upfront without mutating."""
+    tctx = native_writer_tool_context(doc, ctx)
+    assert FootnotesSettingsUpdate().execute(
+        tctx,
+        note="footnote",
+        properties={"Prefix": "(", "Suffix": ")", "BeginNotice": "cont", "EndNotice": "cont"},
+    )["status"] == "ok"
+    assert FootnotesSettingsUpdate().execute(
+        tctx,
+        note="endnote",
+        properties={"Prefix": "(", "Suffix": ")"},
+    )["status"] == "ok"
+    fn_before = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+    en_before = FootnotesSettingsGet().execute(tctx, note="endnote")["settings"]
+
+    # Cross-note default style collision: footnote CharStyleName -> "Endnote Symbol".
+    cross = FootnotesSettingsUpdate().execute(
+        tctx,
+        note="footnote",
+        properties={"Prefix": "[", "CharStyleName": "Endnote Symbol"},
+    )
+    assert cross["status"] == "error" and cross["code"] == "STYLE_NOT_FOUND", cross
+    assert cross["updated_properties"] == [], cross
+    assert "endnote" in cross["message"].lower(), cross
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"] == fn_before
+    assert FootnotesSettingsGet().execute(tctx, note="endnote")["settings"] == en_before
+
+    # Same-note default style collision: footnote CharStyleName -> "Footnote anchor" (with Prefix).
+    default_col = FootnotesSettingsUpdate().execute(
+        tctx,
+        note="footnote",
+        properties={"CharStyleName": "Footnote anchor", "Prefix": "["},
+    )
+    assert default_col["status"] == "error" and default_col["code"] == "STYLE_NOT_FOUND", default_col
+    assert default_col["updated_properties"] == [], default_col
+    assert "AnchorCharStyleName" in default_col["message"], default_col
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"] == fn_before
+
+    # Wrong-typed and out-of-range settings fail upfront without mutating.
+    for note_kind, bad_props in (
+        ("footnote", {"Prefix": 5}),
+        ("footnote", {"Suffix": None}),
+        ("footnote", {"BeginNotice": True}),
+        ("footnote", {"EndNotice": ["x"]}),
+        ("endnote", {"Prefix": 5}),
+        ("endnote", {"Suffix": None}),
+        ("footnote", {"Prefix": "[", "NumberingType": "not_an_int"}),
+        ("footnote", {"Prefix": "[", "NumberingType": True}),
+        ("footnote", {"Prefix": "[", "NumberingType": 70000}),
+        ("endnote", {"Prefix": "[", "NumberingType": -1}),
+        ("endnote", {"Prefix": "[", "NumberingType": 70000}),
+        ("footnote", {"Prefix": "[", "FootnoteCounting": "PER_PAGE"}),
+        ("footnote", {"Prefix": "[", "FootnoteCounting": 7}),
+        ("footnote", {"Prefix": "[", "FootnoteCounting": 70000}),
+        ("footnote", {"Prefix": "[", "PositionEndOfDoc": "true"}),
+    ):
+        bad_type = FootnotesSettingsUpdate().execute(tctx, note=note_kind, properties=bad_props)
+        assert bad_type["status"] == "error" and bad_type["code"] == "INVALID_PARAM", (note_kind, bad_props, bad_type)
+        assert bad_type["updated_properties"] == [], (note_kind, bad_props, bad_type)
+        assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"] == fn_before
+        assert FootnotesSettingsGet().execute(tctx, note="endnote")["settings"] == en_before
+
+    # Custom cross-note collision: endnote takes "Emphasis", then footnote tries "Emphasis".
+    ok_en = FootnotesSettingsUpdate().execute(tctx, note="endnote", properties={"CharStyleName": "Emphasis"})
+    assert ok_en["status"] == "ok", ok_en
+    cross_custom = FootnotesSettingsUpdate().execute(tctx, note="footnote", properties={"CharStyleName": "Emphasis"})
+    assert cross_custom["status"] == "error" and cross_custom["code"] == "STYLE_NOT_FOUND", cross_custom
+    assert cross_custom["updated_properties"] == [], cross_custom
+    assert FootnotesSettingsGet().execute(tctx, note="endnote")["settings"]["CharStyleName"] == "Emphasis"

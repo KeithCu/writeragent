@@ -1,10 +1,12 @@
 # WriterAgent - Native UNO Test for Fields
-import uno  # noqa: F401
+from typing import Any, cast
+
+import uno
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import get_string_without_tracked_deletions
 from plugin.framework.config import get_config, save
-from plugin.framework.uno_context import enum_has_more
+from plugin.framework.uno_context import enum_has_more, uno_any
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.specialized.fields import DocumentPropertiesSet, FieldsDelete, FieldsInsert
@@ -17,7 +19,7 @@ from tests.writer.doc_builders import (
     review_mode,
     set_body_text,
 )
-from com.sun.star.text.PageNumberType import CURRENT
+from com.sun.star.text.PageNumberType import CURRENT, NEXT
 
 
 def _count_text_fields(doc):
@@ -353,3 +355,86 @@ def test_document_set_properties_warns_not_undoable_uno(ctx, doc):
     assert undo_titles(doc) == before
     warning = res.get("warning", "")
     assert "undo" in warning.lower(), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_field_insert_coerces_and_rejects_property_types_uno(ctx, doc):
+    """field_insert coerces valid enum/constant strings and rejects wrong-typed values."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    for bad_field, bad_props in (
+        ("PageNumber", {"Offset": "2"}),
+        ("PageNumber", {"SubType": "BOGUS"}),
+        ("FileName", {"FileFormat": "BOGUS"}),
+        ("PageCount", {"NumberingType": "ROMAN_INVALID"}),
+        ("Chapter", {"ChapterFormat": "99"}),
+        ("DateTime", {"IsDate": "true"}),
+        ("DropDown", {"Items": "abc"}),
+        ("GetReference", {"ReferenceFieldPart": 77, "SourceName": "x"}),
+    ):
+        err = FieldsInsert().execute(tool_ctx, field=bad_field, properties=bad_props, target="end")
+        assert err["status"] == "error" and err["code"] == "INVALID_PARAM", (bad_field, bad_props, err)
+    assert _count_text_fields(doc) == 0
+
+    res_default = FieldsInsert().execute(tool_ctx, field="PageNumber", target="end")
+    assert res_default["status"] == "ok", res_default
+    assert res_default["applied_properties"]["SubType"] == "CURRENT", res_default
+
+    res_next = FieldsInsert().execute(tool_ctx, field="PageNumber", properties={"SubType": "NEXT"}, target="end")
+    assert res_next["status"] == "ok", res_next
+    assert res_next["applied_properties"]["SubType"] == "NEXT", res_next
+
+    assert FieldsInsert().execute(tool_ctx, field="FileName", properties={"FileFormat": "NAME"}, target="end")["status"] == "ok"
+    assert FieldsInsert().execute(tool_ctx, field="PageCount", properties={"NumberingType": "ROMAN_UPPER"}, target="end")["status"] == "ok"
+    assert FieldsInsert().execute(tool_ctx, field="Chapter", properties={"ChapterFormat": "NUMBER"}, target="end")["status"] == "ok"
+
+    res_dd = FieldsInsert().execute(tool_ctx, field="DropDown", properties={"Items": ["a", "b"]}, target="end")
+    assert res_dd["status"] == "ok", res_dd
+    assert res_dd["applied_properties"]["Items"] == ["a", "b"], res_dd
+
+    by_service = {}
+    enum = doc.getTextFields().createEnumeration()
+    while enum_has_more(enum):
+        f = enum.nextElement()
+        for name in ("PageNumber", "FileName", "PageCount", "Chapter", "DropDown"):
+            if f.supportsService(f"com.sun.star.text.textfield.{name}"):
+                by_service[name] = f
+    assert by_service["PageNumber"].getPropertyValue("SubType") == NEXT
+    assert by_service["FileName"].getPropertyValue("FileFormat") == 2
+    assert by_service["PageCount"].getPropertyValue("NumberingType") == 2
+    assert by_service["Chapter"].getPropertyValue("ChapterFormat") == 1
+    assert by_service["DropDown"].getPropertyValue("Items") == ("a", "b")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_document_set_properties_missing_remove_and_non_string_udprop_uno(ctx, doc):
+    """Missing remove_user_defined and non-string existing user-defined properties fail cleanly upfront."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    doc_props = doc.getDocumentProperties()
+    doc_props.Title = "Original"
+    ud = doc_props.UserDefinedProperties
+    removable = uno.getConstantByName("com.sun.star.beans.PropertyAttribute.REMOVABLE")
+    uno.invoke(ud, "addProperty", cast("Any", ("NumProp", removable, uno_any("double", 42.0))))
+    uno.invoke(ud, "addProperty", cast("Any", ("BoolProp", removable, uno_any("boolean", True))))
+
+    res_missing = DocumentPropertiesSet().execute(
+        tool_ctx,
+        title="Changed",
+        remove_user_defined=["DoesNotExist"],
+    )
+    assert res_missing["status"] == "error" and res_missing["code"] == "REMOVE_PROPERTY_FAILED", res_missing
+    assert doc_props.Title == "Original"
+
+    for key in ("NumProp", "BoolProp"):
+        res_typed = DocumentPropertiesSet().execute(
+            tool_ctx,
+            title="Changed",
+            user_defined={key: "99"},
+        )
+        assert res_typed["status"] == "error" and res_typed["code"] == "SET_PROPERTY_FAILED", (key, res_typed)
+        assert doc_props.Title == "Original"
+
+    assert ud.getPropertyValue("NumProp") == 42.0
+    assert ud.getPropertyValue("BoolProp") is True
