@@ -205,7 +205,7 @@ def parse_json_if_needed(arguments: str | dict) -> str | dict:
         return arguments
     else:
         try:
-            return json.loads(arguments)
+            return json.loads(arguments, strict=False)
         except Exception:
             return arguments
 
