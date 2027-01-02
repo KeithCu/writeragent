@@ -1,3 +1,4 @@
+import dataclasses
 import pytest
 import json
 from contextlib import ExitStack, contextmanager
@@ -732,6 +733,7 @@ def _handle_stream_error(instance, payload, compaction_enabled=True):
 def test_overflow_respawns_worker_with_force_compact(test_instance):
     """Prompt-too-large respawns the worker; drain thread never calls compact_session."""
     _prime_active_tool_loop(test_instance)
+    test_instance.spawn_final_stream = MagicMock()
     with (
         patch("plugin.chatbot.tool_loop.run_in_background") as mock_bg,
         patch("plugin.chatbot.tool_loop.compact_session") as mock_compact,
@@ -740,6 +742,7 @@ def test_overflow_respawns_worker_with_force_compact(test_instance):
 
     assert recovered is StreamErrorOutcome.SPAWNED
     mock_bg.assert_called_once()
+    test_instance.spawn_final_stream.assert_not_called()
     mock_compact.assert_not_called()
     assert current_turn(test_instance).overflow_compact_attempts == 1
     assert "Compacting conversation..." in test_instance.statuses
@@ -750,6 +753,28 @@ def test_overflow_respawns_worker_with_force_compact(test_instance):
     from plugin.framework.client.errors import local_model_overflow_message
 
     assert local_model_overflow_message() not in joined
+
+
+def test_final_stream_overflow_respawns_final_stream_with_force_compact(test_instance):
+    """Overflow on the wrap-up stream must retry spawn_final_stream, not re-enable tools."""
+    _prime_active_tool_loop(test_instance)
+    live = current_turn(test_instance)
+    live.active_tools = [{"type": "function", "function": {"name": "lookup"}}]
+    test_instance.sidebar_state = dataclasses.replace(
+        test_instance.sidebar_state,
+        tool_loop=ToolLoopState(round_num=2, pending_tools=[], max_rounds=2),
+    )
+    test_instance.spawn_llm_worker = MagicMock()
+    test_instance.spawn_final_stream = MagicMock()
+
+    recovered = _handle_stream_error(test_instance, _overflow_payload())
+
+    assert recovered is StreamErrorOutcome.SPAWNED
+    test_instance.spawn_llm_worker.assert_not_called()
+    test_instance.spawn_final_stream.assert_called_once()
+    assert test_instance.spawn_final_stream.call_args.kwargs["tools"] == live.active_tools
+    assert test_instance.spawn_final_stream.call_args.kwargs["force_compact"] is True
+    assert live.overflow_compact_attempts == 1
 
 
 def test_overflow_attempt_3_falls_through(test_instance):
