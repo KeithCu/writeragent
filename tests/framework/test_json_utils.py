@@ -98,6 +98,8 @@ def test_safe_json_loads_repairs_ambiguous_latex_when_string_looks_like_math() -
     assert safe_json_loads(r'{"a": "\nu = 3 \times 10^4"}') == {"a": "\\nu = 3 \\times 10^4"}
     assert safe_json_loads(r'{"a": "a \neq b"}') == {"a": "a \\neq b"}
     assert safe_json_loads(r'{"a": "$a\neq b$"}') == {"a": "$a\\neq b$"}
+    assert safe_json_loads(r'{"a": "$\nuπ$"}') == {"a": "$\\nuπ$"}
+    assert safe_json_loads(r'{"a": "$x\neπ$"}') == {"a": "$x\\neπ$"}
     assert safe_json_loads(r'{"a": "$$a\ne b$$"}') == {"a": "$$a\\ne b$$"}
     assert safe_json_loads(r'{"a": "$$\nu = 1$$"}') == {"a": "$$\\nu = 1$$"}
     assert safe_json_loads(r'{"a": "$$\n\nu = 1\n$$"}') == {"a": "$$\n\\nu = 1\n$$"}

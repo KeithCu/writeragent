@@ -234,10 +234,11 @@ def _dollar_math_spans(chunk: str, offset: int = 0) -> tuple[tuple[int, int], ..
         closed = -1
         while j < length:
             # Inline `$...$` does not cross a plain line break; stop unless `\n`
-            # or a decoded newline begins a LaTeX clash word (`\ne`, `\ni`, `\nu`, `\nabla`).
+            # or a decoded newline begins an ASCII-letter LaTeX clash word
+            # (`\ne`, `\ni`, `\nu`, `\nabla`), matching `_LATEX_CLASH_RE`'s boundary.
             if chunk[j] == "\n" or chunk.startswith("\\n", j):
                 k = word_start = j + 1 + (chunk[j] == "\\")
-                while k < length and chunk[k].isalpha():
+                while k < length and chunk[k].isascii() and chunk[k].isalpha():
                     k += 1
                 if "n" + chunk[word_start:k] not in _LATEX_CLASH_WORDS:
                     break
