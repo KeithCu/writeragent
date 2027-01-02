@@ -20,7 +20,6 @@ from tests.writer.test_word_files_uno import (
     _blank_region_holds_only_objects,
     _check_cells,
     _html_is_blank,
-    _only_cell_last_char_look_changed,
     _outcome,
     _regions_in_use,
     _stable_snapshot,
@@ -223,87 +222,6 @@ def test_cell_write_adds_a_letter_then_puts_the_original_back(monkeypatch: Any) 
     ]
 
 
-def _raw_run(text: str, look: tuple[Any, ...] = ()) -> tuple[Any, ...]:
-    return ("text", look, text)
-
-
-def _cmp_run(text: str, look: tuple[Any, ...] = ()) -> list[Any]:
-    return ["text", list(look), text]
-
-
-def _raw_para(text: str, *runs: tuple[Any, ...]) -> dict[str, Any]:
-    return {"text": text, "runs": list(runs)}
-
-
-def _cmp_para(text: str, *runs: list[Any]) -> dict[str, Any]:
-    return {"text": text, "runs": list(runs)}
-
-
-def _raw_table(*paras: dict[str, Any]) -> dict[str, Any]:
-    return {"table": "T1", "cells": [("A1", "", {}, list(paras))]}
-
-
-def _compared_table(*paras: dict[str, Any]) -> dict[str, Any]:
-    return {"cells": [("A1", {}, list(paras))]}
-
-
-def test_one_character_last_run_look_change_is_known_only_in_a_cell() -> None:
-    bold = (("CharWeight", 150.0),)
-    raw_filled = _raw_para("Filled4", _raw_run("Filled", bold), _raw_run("4"))
-    cmp_filled_before = _cmp_para("Filled4", _cmp_run("Filled", bold), _cmp_run("4"))
-    cmp_filled_after = _cmp_para("Filled4", _cmp_run("Filled4", bold))
-    raw = {"body": [_raw_table(raw_filled)]}
-    assert _only_cell_last_char_look_changed(
-        raw, {"body": [_compared_table(cmp_filled_before)]}, {"body": [_compared_table(cmp_filled_after)]}
-    )
-
-    raw_letter = _raw_para("A", _raw_run("A"))
-    cmp_letter_before = _cmp_para("A", _cmp_run("A"))
-    cmp_letter_after = _cmp_para("A", _cmp_run("A", bold))
-    assert _only_cell_last_char_look_changed(
-        {"body": [_raw_table(raw_letter)]},
-        {"body": [_compared_table(cmp_letter_before)]},
-        {"body": [_compared_table(cmp_letter_after)]},
-    )
-
-    # A subscript lost in the middle of H₂O is still visible after the last character is dropped.
-    sub = (("CharEscapement", (False, 58)),)
-    raw_h2o = _raw_para("H2O", _raw_run("H"), _raw_run("2", sub), _raw_run("O"))
-    cmp_h2o_before = _cmp_para("H2O", _cmp_run("H"), _cmp_run("2", sub), _cmp_run("O"))
-    cmp_h2o_after = _cmp_para("H2O", _cmp_run("H2O"))
-    assert not _only_cell_last_char_look_changed(
-        {"body": [_raw_table(raw_h2o)]},
-        {"body": [_compared_table(cmp_h2o_before)]},
-        {"body": [_compared_table(cmp_h2o_after)]},
-    )
-
-    # Words lost in the next paragraph stay visible; paragraph text is kept.
-    raw_two = (
-        raw_filled,
-        _raw_para("Payable in USD", _raw_run("Payable in USD")),
-    )
-    cmp_two_before = (
-        cmp_filled_before,
-        _cmp_para("Payable in USD", _cmp_run("Payable in USD")),
-    )
-    cmp_two_after = (
-        cmp_filled_after,
-        _cmp_para("Payable", _cmp_run("Payable")),
-    )
-    assert not _only_cell_last_char_look_changed(
-        {"body": [_raw_table(*raw_two)]},
-        {"body": [_compared_table(*cmp_two_before)]},
-        {"body": [_compared_table(*cmp_two_after)]},
-    )
-
-    # The same last-character look change in a body paragraph is not the cell case.
-    assert not _only_cell_last_char_look_changed(
-        {"body": [raw_letter]},
-        {"body": [cmp_letter_before]},
-        {"body": [cmp_letter_after]},
-    )
-
-
 def test_visible_detail_keeps_the_refusal_code(monkeypatch: Any) -> None:
     compared = {"body": []}
     monkeypatch.setattr("tests.writer.test_word_files_uno._refresh_fields_and_layout", lambda _doc: None)
@@ -320,24 +238,6 @@ def test_visible_detail_keeps_the_refusal_code(monkeypatch: Any) -> None:
     ok_outcome, ok_detail = _outcome({"body": []}, None, {"status": "ok"})
     assert ok_outcome == "VISIBLE"
     assert "CELL_PROTECTED" not in ok_detail
-
-
-def test_known_detail_keeps_the_original_difference(monkeypatch: Any) -> None:
-    compared = {"body": []}
-    monkeypatch.setattr("tests.writer.test_word_files_uno._refresh_fields_and_layout", lambda _doc: None)
-    monkeypatch.setattr("tests.writer.test_word_files_uno._snapshot", lambda _doc: compared)
-    monkeypatch.setattr("tests.writer.test_word_files_uno._compared", lambda _snap: compared)
-    monkeypatch.setattr(
-        "tests.writer.test_word_files_uno.differences",
-        lambda _before, _after: ["body[0].cells[0][2][0].runs[1][1]"],
-    )
-    monkeypatch.setattr(
-        "tests.writer.test_word_files_uno._only_cell_last_char_look_changed",
-        lambda *_a, **_k: True,
-    )
-    outcome, detail = _outcome({"body": []}, None, {"status": "ok"}, cell_write=True)
-    assert outcome == "known"
-    assert "body[0].cells[0][2][0].runs[1][1]" in detail
 
 
 def test_batch_reports_an_unplanned_error_before_a_refusal() -> None:

@@ -322,7 +322,7 @@ def test_calc_ocr_insert_clears_tall_merge_beside_lower_cell_uno(ctx, doc):
     sheet.getCellRangeByName("B12").setString("Side")
     sheet.getCellRangeByName("C20").setString("x")
 
-    insert_vision_html_into_calc(doc, ctx, "<table><tr><td>one</td><td>two</td></tr></table>", graphic=shape, columns=2)
+    insert_vision_html_into_calc(doc, ctx, "<table><tr><td>one</td><td>two</td></tr></table>", graphic=shape)
 
     # The anchor is B32; a leading table lands one row below it (_paste_footprint in rich_html.py).
     assert _filled_cells(sheet) == {(1, 11): "Side", (2, 19): "x", (1, 32): "one", (2, 32): "two"}, _filled_cells(sheet)
@@ -345,3 +345,110 @@ def test_calc_ocr_insert_keeps_leading_equals_as_text_uno(ctx, doc):
         cells = [cell for cell in (sheet.getCellByPosition(col, row) for row in range(5)) if cell.getType() != EMPTY]
         assert [cell.getType() for cell in cells] == [TEXT], [cell.getFormula() for cell in cells]
         assert cells[0].getString().strip() == text, cells[0].getString()
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_ocr_table_without_or_empty_or_narrow_tables_clears_filled_cell_uno(ctx, doc):
+    """Table HTML clears nearby filled cells when tables metadata is missing, empty, narrow, staggered, or back-to-back."""
+    from plugin.vision.venv.vision_html_export import tables_to_html
+
+    sheet = doc.getSheets().getByIndex(0)
+    html = "<table><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr></table>"
+    cases = (
+        (0, {"status": "ok", "helper": "extract_structure", "html": html}),
+        (4, {"status": "ok", "helper": "extract_structure", "full_text": "a b c\nd e f", "tables": [], "html": html}),
+        (8, {"status": "ok", "helper": "extract_structure", "full_text": "a b c\nd e f", "tables": [{"columns": ["a"], "rows": [["d"]]}], "html": html}),
+        (12, {"status": "ok", "helper": "extract_structure", "html": '<table align="left"><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr></table>'}),
+    )
+    for base_col, result in cases:
+        shape = _add_calc_image(ctx, doc, sheet, base_col, 0, (10 + base_col, 20, 30), name=f"TblWidth{base_col}")
+        # A leading table anchored at row 1 lands at rows 2-3, hitting column base_col + 2 at row 3.
+        blocker = sheet.getCellByPosition(base_col + 2, 3)
+        blocker.setString("KEEP")
+
+        outcome, _recorded = insert_vision_result(ctx, doc, result, params={"delete_image_after_insert": False}, graphic=shape)
+
+        assert outcome == "inserted", (base_col, outcome)
+        assert blocker.getString() == "KEEP", (base_col, blocker.getString())
+        placed = {
+            (col, row): sheet.getCellByPosition(col, row).getString()
+            for col in range(base_col, base_col + 3)
+            for row in range(1, 12)
+            if sheet.getCellByPosition(col, row).getString() and (col, row) != (base_col + 2, 3)
+        }
+        assert set(placed.values()) == {"a", "b", "c", "d", "e", "f"}, (base_col, placed)
+        assert all(row >= 5 for _col, row in placed), (base_col, placed)
+
+    # Staggered colspan rows: widest row has 2 cells, but distinct column edges create 3 columns;
+    # without edge counting, 'b' overwrites KEEP at (18, 2).
+    stag_col = 16
+    stag_shape = _add_calc_image(ctx, doc, sheet, stag_col, 0, (40, 20, 30), name="Staggered")
+    stag_blocker = sheet.getCellByPosition(stag_col + 2, 2)
+    stag_blocker.setString("KEEP")
+    stag_html = "<table><tr><td colspan=2>a</td><td>b</td></tr><tr><td>c</td><td colspan=2>d</td></tr></table>"
+    stag_outcome, _ = insert_vision_result(
+        ctx,
+        doc,
+        {"status": "ok", "helper": "extract_structure", "html": stag_html},
+        params={"delete_image_after_insert": False},
+        graphic=stag_shape,
+    )
+    assert stag_outcome == "inserted", stag_outcome
+    assert stag_blocker.getString() == "KEEP", stag_blocker.getString()
+    stag_placed = {
+        (col, row): sheet.getCellByPosition(col, row).getString()
+        for col in range(stag_col, stag_col + 3)
+        for row in range(1, 12)
+        if sheet.getCellByPosition(col, row).getString() and (col, row) != (stag_col + 2, 2)
+    }
+    assert set(stag_placed.values()) == {"a", "b", "c", "d"}, stag_placed
+    assert all(row >= 4 for _col, row in stag_placed), stag_placed
+
+    # Back-to-back tables from tables_to_html (what html_from_paddle_structure joins) share aColTwips
+    # and span 4 columns even though tables metadata says 3; KEEP sits where "12.50 EUR" would land.
+    pad_col = 20
+    pad_shape = _add_calc_image(ctx, doc, sheet, pad_col, 0, (50, 20, 30), name="PaddleRun")
+    pad_blocker = sheet.getCellByPosition(pad_col + 3, 3)
+    pad_blocker.setString("KEEP")
+    long_text = "a long description of the goods delivered under this order " * 4
+    tabs = [
+        {"columns": ["Item", "Amount"], "rows": [[long_text, "12.50 EUR"]]},
+        {"columns": ["Customer", "Street", "City"], "rows": [["Jane", long_text, "Springfield"]]},
+    ]
+    # Use tables_to_html directly because finalize_fragment requires css-inline, which CI's LO Python omits.
+    pad_html = "<p>Invoice</p>" + "".join(tables_to_html(tabs))
+    pad_outcome, _ = insert_vision_result(
+        ctx,
+        doc,
+        {"status": "ok", "helper": "extract_structure", "full_text": "x", "tables": tabs, "html": pad_html},
+        params={"delete_image_after_insert": False},
+        graphic=pad_shape,
+    )
+    assert pad_outcome == "inserted", pad_outcome
+    assert pad_blocker.getString() == "KEEP", pad_blocker.getString()
+    pad_placed = {
+        (col, row): sheet.getCellByPosition(col, row).getString()
+        for col in range(pad_col, pad_col + 4)
+        for row in range(1, 15)
+        if sheet.getCellByPosition(col, row).getString() and (col, row) != (pad_col + 3, 3)
+    }
+    assert "12.50 EUR" in pad_placed.values(), pad_placed
+    assert all(row >= 5 for _col, row in pad_placed), pad_placed
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_ocr_plain_paragraph_ignores_filled_cell_in_adjacent_column_uno(ctx, doc):
+    """Plain paragraph HTML stays one column wide and does not move below a filled neighbor cell."""
+    sheet = doc.getSheets().getByIndex(0)
+    shape = _add_calc_image(ctx, doc, sheet, 0, 0, (10, 20, 30), name="ParaWidth")
+    sheet.getCellRangeByName("C4").setString("KEEP")
+    result = {"status": "ok", "helper": "extract_text", "full_text": "one\ntwo", "tables": [], "html": "<p>one</p><p>two</p>"}
+
+    outcome, _recorded = insert_vision_result(ctx, doc, result, params={"delete_image_after_insert": False}, graphic=shape)
+
+    assert outcome == "inserted", outcome
+    assert sheet.getCellRangeByName("A2").getString() == "one"
+    assert sheet.getCellRangeByName("A3").getString() == "two"
+    assert sheet.getCellRangeByName("C4").getString() == "KEEP"

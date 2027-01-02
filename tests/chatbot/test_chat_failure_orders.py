@@ -67,7 +67,7 @@ def test_planted_history_save_catches_only_keyerror() -> None:
 
 
 def test_planted_blank_tool_call_keeps_empty_name() -> None:
-    # Seed 35 is the first fail_one order where a nameless call with text is followed by another request.
+    # Even seed 308 (line_trace=False) hits a nameless call with text followed by another request without depending on line numbers.
     with planted(
         tool_loop_state,
         "with_ids_and_names",
@@ -75,4 +75,4 @@ def test_planted_blank_tool_call_keeps_empty_name() -> None:
         "            safe_name = name if isinstance(name, str) else \"\"",
     ):
         with pytest.raises(OrderFailure, match="request ends with the assistant's own answer"):
-            _run_scenario("fail_one", (35, 153))
+            _run_scenario("fail_one", (308,))

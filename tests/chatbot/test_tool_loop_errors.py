@@ -82,6 +82,7 @@ class MockDummyToolCallingClass(ToolCallingMixin):
         self._orphan_send_outcome = None
         self.rich_text_widget = None
         self.response_control = None
+        self.status_control = None
         self.cached_doc_type = None
         self.cached_uno_services = None
 

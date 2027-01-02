@@ -30,6 +30,8 @@ from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING, _scan_region_con
 from plugin.draw.shapes import DeleteShape
 from tests.writer.doc_builders import accept_all_changes, list_redline_types, list_redlines, reject_all_changes
 from tests.writer.docx_objects_fixture import build_docx_objects_doc
+from com.sun.star.awt import Size
+from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.HoriOrientation import CENTER, RIGHT
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER
@@ -812,3 +814,72 @@ def test_hori_orient_counts_only_what_stands_in_the_line_uno(ctx, doc):
         assert _paragraph_adjust(doc.getGraphicObjects().getByName(name)) == PARA_RIGHT, name
     res = ImageSetProperties().execute(tctx, name="beside_control", hori_orient="right")
     assert res.get("code") == "OBJECT_IN_TEXT_LINE", res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_image_list_reports_page_with_picture_or_cell_block_selected(ctx, doc):
+    """image_list reports page and preserves selection when a picture or cell block is selected."""
+    logo = logo_32_path()
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "Page 1 text", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(2, 2)
+    text.insertTextContent(cur, tbl, False)
+    tbl.getCellByName("A1").setString("a1")
+    tbl.getCellByName("B2").setString("b2")
+
+    cur.gotoEnd(False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cur.setPropertyValue("BreakType", PAGE_BEFORE)
+    text.insertString(cur, "Page 2 text", False)
+    cur.gotoEnd(False)
+
+    ctrl = doc.getCurrentController()
+    ctrl.getViewCursor().gotoRange(cur.getEnd(), False)
+    pic = insert_image_at_locator(ctx, doc, logo, width_mm=15, height_mm=15)
+    assert pic is not None
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    ctrl.select(pic)
+    res_pic = ImageList().execute(tctx)
+    assert res_pic["status"] == "ok", res_pic
+    assert res_pic["images"][0]["page"] == 1, res_pic["images"]
+    sel_after_pic = ctrl.getSelection()
+    assert sel_after_pic.supportsService("com.sun.star.text.TextGraphicObject")
+    assert sel_after_pic.getName() == pic.getName()
+
+    cc = tbl.createCursorByCellName("A1")
+    cc.gotoCellByName("B2", True)
+    ctrl.select(cc)
+    res_tbl = ImageList().execute(tctx)
+    assert res_tbl["status"] == "ok", res_tbl
+    assert res_tbl["images"][0]["page"] == 1, res_tbl["images"]
+    sel_after_tbl = ctrl.getSelection()
+    assert sel_after_tbl.supportsService("com.sun.star.text.TextTableCursor")
+    assert sel_after_tbl.getRangeName() == "A1:B2"
+
+    sd = doc.createSearchDescriptor()
+    sd.setSearchString("text")
+    ctrl.select(doc.findAll(sd))
+    res_multi = ImageList().execute(tctx)
+    assert res_multi["status"] == "ok", res_multi
+    assert res_multi["images"][0]["page"] == 1, res_multi["images"]
+    assert ctrl.getSelection().getCount() == 2
+
+    # Run shape selection last: in headless UNO, select(text) after select(shape)
+    # still leaves getSelection() reporting SvxShapeCollection.
+    shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    shape.setSize(Size(3000, 2000))
+    shape_cur = text.createTextCursor()
+    shape_cur.gotoStart(False)
+    text.insertTextContent(shape_cur, shape, False)
+    ctrl.select(shape)
+    res_shape = ImageList().execute(tctx)
+    assert res_shape["status"] == "ok", res_shape
+    assert "page" not in res_shape["images"][0], res_shape["images"]
+    assert ctrl.getSelection().supportsService("com.sun.star.drawing.ShapeCollection")

@@ -381,13 +381,13 @@ class TestSendDispose:
         ev = threading.Event()
         listener._events.begin_inline_web_approval("search query", ev)
         assert listener._approval_event is ev
-        assert logging_mod._shared()["activity"]["waiting_for_user"] is True
+        assert id(listener) in logging_mod._shared()["activity"]["waiting_for_user"]
 
         listener.disposing(None)
 
         assert listener._approval_event is None
         assert listener._approval_ui_backup is None
-        assert logging_mod._shared()["activity"]["waiting_for_user"] is False
+        assert id(listener) not in logging_mod._shared()["activity"]["waiting_for_user"]
         assert ev.is_set()
         assert ev.approved is False
 
@@ -410,13 +410,13 @@ class TestSendDispose:
         ev = threading.Event()
         listener._events.begin_inline_web_approval("search query", ev)
         assert listener._approval_event is ev
-        assert logging_mod._shared()["activity"]["waiting_for_user"] is True
+        assert id(listener) in logging_mod._shared()["activity"]["waiting_for_user"]
 
         listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
 
         assert listener._approval_event is None
         assert listener._approval_ui_backup is None
-        assert logging_mod._shared()["activity"]["waiting_for_user"] is False
+        assert id(listener) not in logging_mod._shared()["activity"]["waiting_for_user"]
         assert ev.is_set()
         assert ev.approved is False
         assert listener._stop_button_action == ButtonAction.IGNORE
