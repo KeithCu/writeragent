@@ -893,7 +893,8 @@ class _Guards:
             return value
 
         def mark_result() -> None:
-            run.result_stored = True
+            if sys._getframe(1).f_globals is run.state:
+                run.result_stored = True
 
         def check_item(owner: Any) -> Any:
             return _KeptItem(owner, check)

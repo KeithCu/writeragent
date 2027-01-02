@@ -189,7 +189,7 @@ def test_rebind_result_to_same_singleton_survives_trailing_statement():
     assert later["result"] == 2
 
 
-def test_module_binds_name_ignores_nested_scopes():
+def test_scan_user_code_ignores_nested_scopes():
     from plugin.scripting.venv.venv_sandbox import _scan_user_code
 
     def binds(code: str, name: str) -> bool:
@@ -290,3 +290,17 @@ def test_shared_session_unexecuted_result_assignment_returns_last_expression():
     )
     assert caught["status"] == "ok", caught
     assert caught["result"] == 109
+
+
+def test_shared_session_init_helper_global_result_does_not_return_stale_result():
+    """A ``global result`` store in an init helper writes the init state, not the cell's state."""
+    sid = "calc:init-helper-global-result"
+    init_kwargs = {
+        "init_session_id": f"{sid}:init",
+        "init_script": "def setres():\n    global result\n    result = 42\n    return 'called'\n",
+        "init_script_hash": "v1",
+    }
+    first = sandbox_run("result = 1", None, session_id=sid, **init_kwargs)
+    assert first["status"] == "ok" and first["result"] == 1, first
+    second = sandbox_run("setres()\n7", None, session_id=sid, **init_kwargs)
+    assert second["status"] == "ok" and second["result"] == 7, second

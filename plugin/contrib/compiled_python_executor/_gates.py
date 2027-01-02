@@ -1766,45 +1766,49 @@ def import_warning_filters() -> list[Any]:
     return list(_IMPORT_WARNING_FILTERS)
 
 
+_DECOUPLED_MPL_RCPARAMS: Any = None
+
+
 def decouple_mpl_rcparams_lists(mpl_mod: Any) -> None:
     """Give ``matplotlib.rcParams`` its own copies of list values shared with ``rcParamsOrig`` or ``rcParamsDefault``.
 
     matplotlib aliases list-valued defaults across all three dicts, so an
     in-place edit such as ``rcParams['figure.figsize'][0] = 99`` would
     otherwise overwrite ``rcParamsOrig`` and ``rcParamsDefault`` too.
+    Runs once per ``rcParams`` object.
     """
-    params = getattr(mpl_mod, "rcParams", None)
-    orig = getattr(mpl_mod, "rcParamsOrig", None)
-    defaults = getattr(mpl_mod, "rcParamsDefault", None)
-    if not (isinstance(params, dict) and isinstance(orig, dict) and isinstance(defaults, dict)):
+    global _DECOUPLED_MPL_RCPARAMS
+    params = mpl_mod.rcParams
+    if params is _DECOUPLED_MPL_RCPARAMS:
         return
-    for key in list(params.keys()):
-        val = params[key]
+    orig = mpl_mod.rcParamsOrig
+    defaults = mpl_mod.rcParamsDefault
+    for key, val in list(dict.items(params)):
         if isinstance(val, list) and (val is orig.get(key) or val is defaults.get(key)):
             # dict.__setitem__ avoids re-validating defaults and preserves the original list objects.
             dict.__setitem__(params, key, list(val))
+    _DECOUPLED_MPL_RCPARAMS = params
 
 
 def record_import_warning_filters(do_import: Callable[[], Any]) -> Any:
     """Record warning filters installed while importing a module through the script gate.
 
-    Also decouples list-valued ``matplotlib.rcParams`` when ``matplotlib`` enters
-    ``sys.modules``.
+    A library first imported lazily inside a host helper does not pass through this gate.
+    Also decouples list-valued ``matplotlib.rcParams`` once per ``rcParams`` object
+    after matplotlib is loaded.
     """
     # Hold the pre-import tuples alive so CPython cannot reuse their ids during the import.
     before = list(warnings.filters)
     before_ids = {id(item) for item in before}
-    before_mpl = sys.modules.get("matplotlib")
     try:
         return do_import()
     finally:
         added = [item for item in warnings.filters if id(item) not in before_ids]
         if added:
             _IMPORT_WARNING_FILTERS[:0] = added
-        if before_mpl is None:
-            mpl_mod = sys.modules.get("matplotlib")
-            if mpl_mod is not None:
-                decouple_mpl_rcparams_lists(mpl_mod)
+        mpl_mod = sys.modules.get("matplotlib")
+        if mpl_mod is not None and mpl_mod.rcParams is not _DECOUPLED_MPL_RCPARAMS:
+            decouple_mpl_rcparams_lists(mpl_mod)
 
 
 def evaluate_import(

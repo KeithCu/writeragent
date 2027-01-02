@@ -26,7 +26,6 @@ import hashlib
 import logging
 import math
 import os
-import symtable
 import sys
 import threading
 import time
@@ -35,7 +34,7 @@ import warnings
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterator
     from plugin.scripting.venv.sandbox_request import SandboxRequest
 
 from plugin.contrib.compiled_python_executor._gates import (
@@ -106,8 +105,8 @@ class SessionRecord:
     init_script_hash: str | None = None
     # What the init script left in its state, by name. Its functions can rebind those names later.
     init_state: dict[str, Any] | None = None
-    # Process-global library settings changed by an isolated init script, reapplied only to its workbook's cells.
-    init_library_overrides: _IsolatedLibraryOverrides | None = None
+    # Process-global library settings captured right after an isolated init script ran.
+    init_library_snapshot: _IsolatedLibrarySnapshot | None = None
     seeded_digest: str | None = None
 
 
@@ -189,24 +188,24 @@ class SessionStore:
             rec = self._records.setdefault(key, SessionRecord())
             rec.init_script_hash = script_digest
             rec.init_state = dict(rec.executor.state) if rec.executor is not None else None
-            rec.init_library_overrides = None
+            rec.init_library_snapshot = None
             if key.kind is SessionKind.ISOLATED:
                 self._note_isolated_access_unlocked(key)
 
-    def set_init_library_overrides(
+    def set_init_library_snapshot(
         self,
         init_session_id: str,
-        overrides: _IsolatedLibraryOverrides | None,
+        snapshot: _IsolatedLibrarySnapshot | None,
     ) -> None:
         with self._lock:
             rec = self._records.get(SessionKey.parse(init_session_id))
             if rec is not None:
-                rec.init_library_overrides = overrides
+                rec.init_library_snapshot = snapshot
 
-    def init_library_overrides(self, init_session_id: str) -> _IsolatedLibraryOverrides | None:
+    def init_library_snapshot(self, init_session_id: str) -> _IsolatedLibrarySnapshot | None:
         with self._lock:
             rec = self._records.get(SessionKey.parse(init_session_id))
-            return rec.init_library_overrides if rec is not None else None
+            return rec.init_library_snapshot if rec is not None else None
 
     def restore_init_state(self, init_session_id: str) -> None:
         """Undo what cells rebound with ``global`` in functions of the init script.
@@ -282,7 +281,7 @@ class SessionStore:
             rec.executor = None
             rec.init_script_hash = None
             rec.init_state = None
-            rec.init_library_overrides = None
+            rec.init_library_snapshot = None
             if key.kind is SessionKind.ISOLATED:
                 self._isolated_init_lru.pop(key, None)
             self._maybe_drop_record(key)
@@ -432,7 +431,7 @@ class CellNamespace:
         session_id: str,
         init_session_id: str,
         init_script_hash: str | None,
-    ) -> None:
+    ) -> bool:
         """Copy init bindings into a shared executor once per init digest.
 
         ``send_variables`` is ``state.update``, so seeding on every cell would
@@ -440,12 +439,14 @@ class CellNamespace:
         Init-script edits already drop the cell executor in
         ``SessionStore._clear_init_unlocked``, so a new digest seeds a fresh one.
         Isolated cells have no ``session_id`` and still seed on every run.
+        Returns True when bindings were seeded.
         """
         digest = init_script_hash or ""
         if SESSIONS.seeded_digest(session_id) == digest:
-            return
+            return False
         _seed_executor_from_init(self.executor, init_session_id)
         SESSIONS.set_seeded_digest(session_id, digest)
+        return True
 
     def bind(
         self,
@@ -507,169 +508,6 @@ def apply_auto_imports(code: str) -> tuple[str, int]:
     return "\n".join(prepended_lines) + "\n" + code, len(prepended_lines)
 
 
-_ANONYMOUS_COMP_SCOPES = frozenset({"genexpr", "listcomp", "setcomp", "dictcomp"})
-
-
-def _is_anonymous_scope(table: symtable.SymbolTable) -> bool:
-    name = table.get_name()
-    if name == "lambda":
-        return True
-    return name in _ANONYMOUS_COMP_SCOPES and isinstance(table, symtable.Function) and ".0" in table.get_parameters()
-
-
-def _is_dunder(name: str) -> bool:
-    return name.startswith("__") and name.endswith("__")
-
-
-def _named_lambda(node: ast.AST) -> tuple[str, ast.Lambda] | None:
-    if (
-        isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name)
-        and isinstance(node.value, ast.Lambda)
-    ):
-        return node.targets[0].id, node.value
-    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and isinstance(node.value, ast.Lambda):
-        return node.target.id, node.value
-    return None
-
-
-def _collect_ast_uses(roots: Iterable[ast.AST]) -> tuple[set[str], set[str], list[tuple[str, ast.Lambda]]]:
-    """Collect ``(names, attrs, named_lambdas)`` executed directly by *roots*.
-
-    Function bodies, class bodies, annotations and lambdas bound straight to a name wait until
-    their scope or binding name is entered. Generator expressions and other lambdas count where
-    they are written, because the caller may iterate or invoke them through a builtin or helper.
-    """
-    used: set[str] = set()
-    attrs: set[str] = set()
-    named_lambdas: list[tuple[str, ast.Lambda]] = []
-    pending = list(roots)
-    while pending:
-        node = pending.pop()
-        bound = _named_lambda(node)
-        if bound is not None:
-            name, fn = bound
-            named_lambdas.append((name, fn))
-            pending.extend(fn.args.defaults)
-            pending.extend(default for default in fn.args.kw_defaults if default is not None)
-            continue
-        if isinstance(node, ast.FunctionDef):
-            pending.extend(node.args.defaults)
-            pending.extend(default for default in node.args.kw_defaults if default is not None)
-            continue
-        if isinstance(node, ast.ClassDef):
-            pending.extend(node.bases)
-            pending.extend(kw.value for kw in node.keywords)
-            continue
-        if isinstance(node, ast.AnnAssign):
-            if node.value is not None:
-                pending.append(node.value)
-            continue
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.isidentifier():
-            attrs.add(node.value)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-            used.add(node.id)
-        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            attrs.add(node.attr)
-        pending.extend(ast.iter_child_nodes(node))
-    return used, attrs, named_lambdas
-
-
-def _called_global_stores(code: str, tree: ast.Module) -> set[str]:
-    """Names that class bodies of *code*, and the functions and classes the cell uses, declare ``global`` and store.
-
-    A function or method the cell never uses does not count: its store would make an old ``result`` the value of
-    the cell or hide an auto-import. When in doubt the scan counts the store so a running store is not missed.
-    """
-    def direct_globals(table: symtable.SymbolTable) -> set[str]:
-        return {symbol.get_name() for symbol in table.get_symbols() if symbol.is_declared_global() and symbol.is_assigned()}
-
-    ast_nodes: dict[tuple[str, int], list[ast.FunctionDef | ast.ClassDef]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            ast_nodes.setdefault((node.name, node.lineno), []).append(node)
-
-    def node_body(table: symtable.SymbolTable) -> list[ast.stmt]:
-        matches = ast_nodes.get((table.get_name(), table.get_lineno()))
-        return [stmt for match in (matches or ()) for stmt in match.body]
-
-    used, used_attrs, waiting_lambdas = _collect_ast_uses(tree.body)
-    root = symtable.symtable(code, "<cell>", "exec")
-    stored: set[str] = set()
-    waiting_funcs: list[symtable.SymbolTable] = []
-    waiting_methods: list[tuple[str, set[str], set[str], symtable.SymbolTable]] = []
-    pending_running: list[symtable.SymbolTable] = []
-
-    def absorb_uses(nodes: Iterable[ast.AST]) -> tuple[set[str], set[str]]:
-        names, attrs, lambdas = _collect_ast_uses(nodes)
-        used.update(names)
-        used_attrs.update(attrs)
-        waiting_lambdas.extend(lambdas)
-        return names, attrs
-
-    def enter_class(cls: symtable.Class) -> tuple[set[str], set[str]]:
-        stored.update(direct_globals(cls))
-        own_refs, own_attrs = absorb_uses(node_body(cls))
-        for child in cls.get_children():
-            if isinstance(child, symtable.Class):
-                nested_refs, nested_attrs = enter_class(child)
-                own_refs |= nested_refs
-                own_attrs |= nested_attrs
-            elif _is_anonymous_scope(child):
-                pending_running.append(child)
-            else:
-                waiting_methods.append((cls.get_name(), own_refs, own_attrs, child))
-        return own_refs, own_attrs
-
-    def enter_scope(table: symtable.SymbolTable) -> None:
-        stored.update(direct_globals(table))
-        absorb_uses(node_body(table))
-        for child in table.get_children():
-            if isinstance(child, symtable.Class):
-                enter_class(child)
-            elif _is_anonymous_scope(child):
-                pending_running.append(child)
-            else:
-                waiting_funcs.append(child)
-
-    for child in root.get_children():
-        if isinstance(child, symtable.Class):
-            enter_class(child)
-        elif not _is_anonymous_scope(child):
-            waiting_funcs.append(child)
-
-    while True:
-        while pending_running:
-            enter_scope(pending_running.pop())
-        progressed = False
-        for table in list(waiting_funcs):
-            if table.get_name() in used:
-                waiting_funcs.remove(table)
-                pending_running.append(table)
-                progressed = True
-        for method_entry in list(waiting_methods):
-            cls_name, own_refs, own_attrs, method = method_entry
-            method_name = method.get_name()
-            if (
-                method_name in own_refs
-                or method_name in own_attrs
-                or (cls_name in used and (method_name in used_attrs or _is_dunder(method_name)))
-            ):
-                waiting_methods.remove(method_entry)
-                pending_running.append(method)
-                progressed = True
-        for lambda_entry in list(waiting_lambdas):
-            lambda_name, fn = lambda_entry
-            if lambda_name in used or lambda_name in used_attrs:
-                waiting_lambdas.remove(lambda_entry)
-                absorb_uses([fn.body])
-                progressed = True
-        if not progressed:
-            break
-    return stored
-
-
 def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
     """Module-scope bound names and imported module strings from one parse.
 
@@ -682,7 +520,7 @@ def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 bound.add(child.name)
-                # Bodies run in their own namespace. ``_called_global_stores`` finds what they store through ``global``.
+                # Bodies run in their own namespace; a ``global`` store inside a body is not counted.
                 continue
             if isinstance(child, ast.Lambda):
                 continue
@@ -712,10 +550,7 @@ def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
             visit(child)
 
     try:
-        tree = ast.parse(code_str)
-        visit(tree)
-        if "global" in code_str:
-            bound |= _called_global_stores(code_str, tree)
+        visit(ast.parse(code_str))
     except (SyntaxError, RecursionError, ValueError):
         return None
     return bound, imported
@@ -952,12 +787,12 @@ def _ensure_init_executed(
     deadline: float,
     init_script_hash: str,
     policy: SandboxPolicy,
-) -> dict[str, Any] | None:
-    """Run *init_script* once in the persistent init session. Returns error dict or None."""
+) -> tuple[dict[str, Any] | None, bool]:
+    """Run *init_script* once in the persistent init session. Returns ``(error_dict_or_none, ran)``."""
     script = init_script.strip()
 
     if SESSIONS.init_is_current(init_session_id, init_script_hash, policy):
-        return None
+        return None, False
 
     init_executor, _unused = SESSIONS.get_or_create(init_session_id, policy=policy)
     # Init shares the request deadline with the cell. A full budget for each
@@ -967,16 +802,16 @@ def _ensure_init_executed(
     inject_auto_imports(init_executor, script)
     spent = _arm_alarm(init_executor, deadline, timeout_sec)
     if spent is not None:
-        return spent
+        return spent, True
     result = _run_on_executor(
         init_executor, script, timeout_sec=timeout_sec, deadline=deadline, result_optional=True, filename=_INIT_SCRIPT_FILE
     )
     if result.get("status") != "ok":
         SESSIONS.abort_init(init_session_id)
-        return result
+        return result, True
 
     SESSIONS.commit_init(init_session_id, init_script_hash)
-    return None
+    return None, True
 
 
 def _inject_excel_xl(executor: SandboxExecutor, ranges: tuple[Any, ...] | None = None) -> None:
@@ -1090,29 +925,6 @@ class _IsolatedLibrarySnapshot:
     calendar_firstweekday: int
 
 
-_UNSET = object()
-
-
-@dataclass(frozen=True)
-class _IsolatedLibraryOverrides:
-    """Subset of process-global library settings changed by an isolated init script."""
-
-    pandas_options: dict[str, Any] | None = None
-    mpl_params: dict[str, Any] | None = None
-    numpy_err: dict[str, str] | None = None
-    numpy_printoptions: dict[str, Any] | None = None
-    numpy_bufsize: int | None = None
-    numpy_errcall: Any = _UNSET
-    scipy_special_err: dict[str, str] | None = None
-    sklearn_config: dict[str, Any] | None = None
-    decimal_context: decimal.Context | None = None
-    decimal_default_context: decimal.Context | None = None
-    decimal_basic_context: decimal.Context | None = None
-    decimal_extended_context: decimal.Context | None = None
-    warning_filters: list[Any] | None = None
-    calendar_firstweekday: int | None = None
-
-
 _ISOLATED_LIBRARY_SNAPSHOT: _IsolatedLibrarySnapshot | None = None
 
 
@@ -1173,19 +985,6 @@ def _sklearn_default_config(sklearn_mod: Any) -> dict[str, Any]:
     thread.start()
     thread.join()
     return box[0]
-
-
-def _decimal_context_differs(current: decimal.Context, saved: decimal.Context) -> bool:
-    return (
-        current.prec != saved.prec
-        or current.rounding != saved.rounding
-        or current.Emin != saved.Emin
-        or current.Emax != saved.Emax
-        or current.capitals != saved.capitals
-        or current.clamp != saved.clamp
-        or current.flags != saved.flags
-        or current.traps != saved.traps
-    )
 
 
 def _capture_isolated_library_snapshot() -> _IsolatedLibrarySnapshot:
@@ -1251,207 +1050,8 @@ def _begin_isolated_library_guard() -> _IsolatedLibrarySnapshot:
     return snapshot
 
 
-def _diff_isolated_library_snapshots(
-    pre: _IsolatedLibrarySnapshot,
-    post: _IsolatedLibrarySnapshot,
-) -> _IsolatedLibraryOverrides | None:
-    """Compute the process-global library settings changed between *pre* and *post*."""
-    pandas_options: dict[str, Any] | None = None
-    if post.pandas_options is not None:
-        if pre.pandas_options is None:
-            pandas_options = dict(post.pandas_options)
-        else:
-            changed_pd = {k: v for k, v in post.pandas_options.items() if v is not pre.pandas_options.get(k)}
-            pandas_options = changed_pd or None
-
-    mpl_params: dict[str, Any] | None = None
-    if post.mpl_params is not None:
-        mpl_mod = sys.modules.get("matplotlib")
-        base_mpl = mpl_mod.rcParamsOrig if pre.mpl_params is None and mpl_mod is not None else (pre.mpl_params or {})
-        changed_mpl: dict[str, Any] = {}
-        for key, value in post.mpl_params.items():
-            if key == "backend":
-                continue
-            base_val = base_mpl.get(key)
-            if isinstance(value, list) and isinstance(base_val, list):
-                if value != base_val:
-                    changed_mpl[key] = list(value)
-            elif value is not base_val:
-                changed_mpl[key] = list(value) if isinstance(value, list) else value
-        mpl_params = changed_mpl or None
-
-    numpy_err: dict[str, str] | None = None
-    if post.numpy_err is not None:
-        base_err = _NUMPY_DEFAULT_ERR if pre.numpy_err is None else pre.numpy_err
-        if _dict_differs_by_id(post.numpy_err, base_err):
-            numpy_err = dict(post.numpy_err)
-
-    numpy_printoptions: dict[str, Any] | None = None
-    if post.numpy_printoptions is not None:
-        base_opts = (
-            {k: v for k, v in _NUMPY_DEFAULT_PRINTOPTIONS.items() if k in post.numpy_printoptions}
-            if pre.numpy_printoptions is None
-            else pre.numpy_printoptions
-        )
-        if _dict_differs_by_id(post.numpy_printoptions, base_opts):
-            numpy_printoptions = {
-                k: dict(v) if isinstance(v, dict) else v
-                for k, v in post.numpy_printoptions.items()
-            }
-
-    numpy_bufsize: int | None = None
-    if post.numpy_bufsize is not None:
-        base_buf = _NUMPY_DEFAULT_BUFSIZE if pre.numpy_bufsize is None else pre.numpy_bufsize
-        if post.numpy_bufsize != base_buf:
-            numpy_bufsize = post.numpy_bufsize
-
-    numpy_errcall: Any = _UNSET
-    if post.numpy_errcall is not pre.numpy_errcall:
-        numpy_errcall = post.numpy_errcall
-
-    scipy_special_err: dict[str, str] | None = None
-    if post.scipy_special_err is not None:
-        base_sc = (
-            {k: "raise" if k == "memory" else "ignore" for k in post.scipy_special_err}
-            if pre.scipy_special_err is None
-            else pre.scipy_special_err
-        )
-        if any(post.scipy_special_err.get(k) != v for k, v in base_sc.items()):
-            scipy_special_err = dict(post.scipy_special_err)
-
-    sklearn_config: dict[str, Any] | None = None
-    if post.sklearn_config is not None:
-        sklearn_mod = sys.modules.get("sklearn")
-        base_sk = (
-            _sklearn_default_config(sklearn_mod)
-            if pre.sklearn_config is None and sklearn_mod is not None
-            else (pre.sklearn_config or {})
-        )
-        changed_sk = {k: v for k, v in post.sklearn_config.items() if base_sk.get(k) is not v}
-        sklearn_config = changed_sk or None
-
-    dec_ctx = post.decimal_context.copy() if _decimal_context_differs(post.decimal_context, pre.decimal_context) else None
-    dec_default = (
-        post.decimal_default_context.copy()
-        if _decimal_context_differs(post.decimal_default_context, pre.decimal_default_context)
-        else None
-    )
-    dec_basic = (
-        post.decimal_basic_context.copy()
-        if _decimal_context_differs(post.decimal_basic_context, pre.decimal_basic_context)
-        else None
-    )
-    dec_ext = (
-        post.decimal_extended_context.copy()
-        if _decimal_context_differs(post.decimal_extended_context, pre.decimal_extended_context)
-        else None
-    )
-
-    import_added = import_warning_filters()
-    base_filters = [*import_added, *pre.warning_filters] if import_added else pre.warning_filters
-    warning_filters = (
-        list(post.warning_filters)
-        if len(post.warning_filters) != len(base_filters)
-        or any(cur is not old for cur, old in zip(post.warning_filters, base_filters))
-        else None
-    )
-
-    firstweekday = post.calendar_firstweekday if post.calendar_firstweekday != pre.calendar_firstweekday else None
-
-    if (
-        pandas_options is None
-        and mpl_params is None
-        and numpy_err is None
-        and numpy_printoptions is None
-        and numpy_bufsize is None
-        and numpy_errcall is _UNSET
-        and scipy_special_err is None
-        and sklearn_config is None
-        and dec_ctx is None
-        and dec_default is None
-        and dec_basic is None
-        and dec_ext is None
-        and warning_filters is None
-        and firstweekday is None
-    ):
-        return None
-    return _IsolatedLibraryOverrides(
-        pandas_options=pandas_options,
-        mpl_params=mpl_params,
-        numpy_err=numpy_err,
-        numpy_printoptions=numpy_printoptions,
-        numpy_bufsize=numpy_bufsize,
-        numpy_errcall=numpy_errcall,
-        scipy_special_err=scipy_special_err,
-        sklearn_config=sklearn_config,
-        decimal_context=dec_ctx,
-        decimal_default_context=dec_default,
-        decimal_basic_context=dec_basic,
-        decimal_extended_context=dec_ext,
-        warning_filters=warning_filters,
-        calendar_firstweekday=firstweekday,
-    )
-
-
-def _apply_isolated_library_overrides(overrides: _IsolatedLibraryOverrides) -> None:
-    """Apply an isolated init script's saved library setting overrides for its workbook's cell."""
-    if overrides.pandas_options is not None:
-        pd_mod = sys.modules.get("pandas")
-        if pd_mod is not None:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                for key, value in overrides.pandas_options.items():
-                    if pd_mod.get_option(key) is not value:
-                        pd_mod.set_option(key, value)
-    if overrides.mpl_params is not None:
-        mpl_mod = sys.modules.get("matplotlib")
-        if mpl_mod is not None:
-            current = mpl_mod.rcParams
-            for key, value in overrides.mpl_params.items():
-                if current[key] is not value:
-                    current[key] = list(value) if isinstance(value, list) else value
-    np_mod = sys.modules.get("numpy")
-    if np_mod is not None:
-        if overrides.numpy_err is not None and _dict_differs_by_id(np_mod.geterr(), overrides.numpy_err):
-            np_mod.seterr(**overrides.numpy_err)
-        if overrides.numpy_printoptions is not None and _dict_differs_by_id(np_mod.get_printoptions(), overrides.numpy_printoptions):
-            np_mod.set_printoptions(**overrides.numpy_printoptions)
-        if overrides.numpy_bufsize is not None:
-            np_mod.setbufsize(overrides.numpy_bufsize)
-        if overrides.numpy_errcall is not _UNSET and np_mod.geterrcall() is not overrides.numpy_errcall:
-            np_mod.seterrcall(overrides.numpy_errcall)
-    if overrides.scipy_special_err is not None:
-        scipy_special_mod = sys.modules.get("scipy.special")
-        if scipy_special_mod is not None:
-            current_sc_err = scipy_special_mod.geterr()
-            sc_changes = {k: v for k, v in overrides.scipy_special_err.items() if current_sc_err.get(k) != v}
-            if sc_changes:
-                scipy_special_mod.seterr(**sc_changes)
-    if overrides.sklearn_config is not None:
-        sklearn_mod = sys.modules.get("sklearn")
-        if sklearn_mod is not None:
-            current_config = sklearn_mod.get_config()
-            changes = {k: v for k, v in overrides.sklearn_config.items() if current_config.get(k) is not v}
-            if changes:
-                sklearn_mod.set_config(**changes)
-    if overrides.decimal_context is not None:
-        _restore_decimal_context(decimal.getcontext(), overrides.decimal_context)
-    if overrides.decimal_default_context is not None:
-        _restore_decimal_context(decimal.DefaultContext, overrides.decimal_default_context)
-    if overrides.decimal_basic_context is not None:
-        _restore_decimal_context(decimal.BasicContext, overrides.decimal_basic_context)
-    if overrides.decimal_extended_context is not None:
-        _restore_decimal_context(decimal.ExtendedContext, overrides.decimal_extended_context)
-    if overrides.warning_filters is not None:
-        current_filters = cast("list[Any]", warnings.filters)
-        warnings.resetwarnings()
-        current_filters[:] = overrides.warning_filters
-    if overrides.calendar_firstweekday is not None and calendar.firstweekday() != overrides.calendar_firstweekday:
-        calendar.setfirstweekday(overrides.calendar_firstweekday)
-
-
-def _restore_isolated_library_settings() -> None:
-    """Put process-global library settings back after an isolated cell.
+def _restore_isolated_library_settings(snapshot: _IsolatedLibrarySnapshot | None = None) -> None:
+    """Put process-global library settings back to *snapshot* (or the active isolated guard snapshot).
 
     A third-party library that was not imported when the cell started is reset
     if the cell imported it: pandas options, numpy error/print/buffer/errcall
@@ -1459,7 +1059,8 @@ def _restore_isolated_library_settings() -> None:
     defaults, matplotlib rcParams to the settings loaded at import. Nothing is
     imported just to reset.
     """
-    snapshot = _ISOLATED_LIBRARY_SNAPSHOT
+    if snapshot is None:
+        snapshot = _ISOLATED_LIBRARY_SNAPSHOT
     if snapshot is None or RUNNER.still_running():
         # A timed-out script can still be importing a library on the fallback thread; drain restores once it has ended.
         return
@@ -1574,6 +1175,8 @@ def _sync_custom_tools(executor: SandboxExecutor) -> None:
     cell-owned names are in ``_INIT_STATE_SKIP_KEYS``, so a user ``def`` of the
     same name never replaces them. Cell-owned names such as ``result`` also stay
     out, because init ``custom_tools`` are seeded into every isolated cell.
+    A name the cell deleted or rebound to a non-callable is removed, so a
+    cached named library stops calling it.
     """
     for key in list(executor.custom_tools):
         if not isinstance(key, str) or key in _INIT_STATE_SKIP_KEYS or key.startswith("_"):
@@ -1909,14 +1512,12 @@ def _run_on_executor(
             deadline=deadline,
         )
 
-    # Keep ``result`` in the namespace. Egress uses it when this cell stored
-    # the name. Popping it after every cell would make ``result * 2`` in a
-    # later cell a NameError, and a leftover binding would also be the egress
-    # of a later last-expression cell. Identity misses interned singletons
-    # (``result = 5`` then ``pass``) and in-place ``result += [2]`` (the same
-    # list is stored again). A module-scope Store covers those. Identity still
-    # covers writes the visitor does not see, such as ``except Exception as result``.
-    # On failure, restore the pre-cell value.
+    # Keep ``result`` in the namespace so later cells can read it (e.g. ``result * 2``).
+    # The rewriter marks each executed store to ``result`` in the cell's own state
+    # (``mark_result``), so a skipped branch does not count and a same-object or
+    # in-place store (``result = 5; pass``, ``result += [2]``) does. Identity
+    # change also catches any store whose value object changed. On failure,
+    # restore the pre-cell value.
     prior_result = executor.state.get("result", _RESULT_MISSING)
     try:
         with named_scripts_for(executor):
@@ -2146,8 +1747,7 @@ def _run_request(
             init_sid = None
 
         if init_sid:
-            init_was_current = SESSIONS.init_is_current(init_sid, init_digest, policy)
-            init_err = _ensure_init_executed(
+            init_err, init_ran = _ensure_init_executed(
                 init_sid,
                 req.init_script or "",
                 timeout_sec=req.timeout_sec,
@@ -2158,24 +1758,22 @@ def _run_request(
             if init_err is not None:
                 return init_err
             if pre_snapshot is not None:
-                if init_was_current:
-                    init_overrides = SESSIONS.init_library_overrides(init_sid)
-                    if init_overrides is not None:
-                        _apply_isolated_library_overrides(init_overrides)
+                if init_ran:
+                    SESSIONS.set_init_library_snapshot(init_sid, _capture_isolated_library_snapshot())
                 else:
-                    post_snapshot = _capture_isolated_library_snapshot()
-                    SESSIONS.set_init_library_overrides(
-                        init_sid,
-                        _diff_isolated_library_snapshots(pre_snapshot, post_snapshot),
-                    )
+                    init_snapshot = SESSIONS.init_library_snapshot(init_sid)
+                    if init_snapshot is not None:
+                        _restore_isolated_library_settings(init_snapshot)
 
         if req.session_id:
             executor, created = SESSIONS.get_or_create(
                 req.session_id, policy=policy
             )
             ns = CellNamespace(executor)
-            if init_sid:
-                ns.seed_shared(req.session_id, init_sid, init_digest)
+            if init_sid and ns.seed_shared(req.session_id, init_sid, init_digest):
+                init_snapshot = SESSIONS.init_library_snapshot(init_sid)
+                if init_snapshot is not None:
+                    _restore_isolated_library_settings(init_snapshot)
         else:
             ns = CellNamespace.fresh(policy)
             executor = ns.executor
@@ -2192,10 +1790,6 @@ def _run_request(
 
         # The bind can import a library for the first time, which takes seconds, so the time left is read after it.
         ns.bind(code=req.code, data=req.data, bindings=req.bindings)
-        if not req.session_id:
-            mpl_mod = sys.modules.get("matplotlib")
-            if mpl_mod is not None:
-                decouple_mpl_rcparams_lists(mpl_mod)
         spent = _arm_alarm(executor, deadline, req.timeout_sec)
         if spent is not None:
             if req.session_id:

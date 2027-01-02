@@ -2636,6 +2636,32 @@ def test_isolated_init_settings_do_not_leak_across_workbooks(fresh_sandbox_sessi
     assert wb_b_after_fail["status"] == "ok", wb_b_after_fail
     assert wb_b_after_fail["result"] == baseline["result"]
 
+    # Switching from isolated to shared mode with the same init_session_id must inherit the init settings.
+    import calendar
+    import decimal
+    import numpy as np
+    import pandas as pd
+
+    saved_np_err = dict(np.geterr())
+    saved_dec_ctx = decimal.getcontext().copy()
+    saved_fw = calendar.firstweekday()
+    saved_cols = pd.get_option("display.max_columns")
+    try:
+        shared_a = sandbox_run(
+            probe,
+            session_id="calc:docA",
+            init_session_id=wb_a_kwargs["init_session_id"],
+            init_script=wb_a_kwargs["init_script"],
+            init_script_hash=wb_a_kwargs["init_script_hash"],
+        )
+        assert shared_a["status"] == "ok", shared_a
+        assert shared_a["result"] == first_a["result"]
+    finally:
+        np.seterr(**saved_np_err)
+        decimal.setcontext(saved_dec_ctx)
+        calendar.setfirstweekday(saved_fw)
+        pd.set_option("display.max_columns", saved_cols)
+
 
 def test_isolated_matplotlib_inplace_list_does_not_corrupt_defaults(fresh_sandbox_sessions) -> None:
     """In-place mutation of list-valued rcParams must not corrupt rcParamsOrig or rcParamsDefault."""
@@ -2666,10 +2692,17 @@ def test_isolated_matplotlib_inplace_list_does_not_corrupt_defaults(fresh_sandbo
         "after_rcdefaults": expected,
     }
 
-    # First-import matplotlib path in a fresh interpreter.
+    # First-import matplotlib path via pandas .plot() in a fresh interpreter.
     out = _run_fresh_sandbox_script(
         """
-first = run("import matplotlib as mpl\\nmpl.rcParams['figure.figsize'][0] = 99.0\\nresult = list(mpl.rcParams['figure.figsize'])")
+first = run(
+    "import pandas as pd\\n"
+    "ax = pd.DataFrame({'a': [1, 2]}).plot()\\n"
+    "import matplotlib\\n"
+    "matplotlib.rcParams['figure.figsize'][0] = 99.0\\n"
+    "matplotlib.pyplot.close('all')\\n"
+    "result = list(matplotlib.rcParams['figure.figsize'])"
+)
 second = run(
     "import matplotlib as mpl\\n"
     "before = list(mpl.rcParams['figure.figsize'])\\n"

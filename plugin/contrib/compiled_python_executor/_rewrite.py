@@ -161,13 +161,7 @@ def _body_globals(body: list[ast.stmt]) -> set[str]:
                 continue
             walk(child)
 
-    for stmt in body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            continue
-        if isinstance(stmt, ast.Global):
-            names.update(stmt.names)
-            continue
-        walk(stmt)
+    walk(ast.Module(body=body, type_ignores=[]))
     return names
 
 
@@ -226,8 +220,11 @@ class _Rewriter(ast.NodeTransformer):
         """``if expired(): stop()``: once time is up, raises at every step until the script is gone."""
         return ast.If(self._call("expired", at=at), [ast.Expr(self._call("stop", at=at), **_at(at))], [], **_at(at))
 
+    def _tracking_result(self) -> bool:
+        return (not self._in_class and not self._is_local) or "result" in self._globals
+
     def _stores_result(self, name: str | None) -> bool:
-        return name == "result" and ((not self._in_class and not self._is_local) or "result" in self._globals)
+        return name == "result" and self._tracking_result()
 
     def _mark_result(self, at: ast.AST) -> ast.stmt:
         return ast.Expr(self._call("mark_result", at=at), **_at(at))
@@ -370,7 +367,7 @@ class _Rewriter(ast.NodeTransformer):
 
     def visit_For(self, node: ast.For) -> ast.stmt:
         node.iter = self._iterable(node.iter, node.target)
-        marks = self._stores_result("result") and _binds_result(node.target)
+        marks = self._tracking_result() and _binds_result(node.target)
         node.target = self.visit(node.target)
         prologue = [self._deadline(node), self._mark_result(node)] if marks else [self._deadline(node)]
         node.body = [*prologue, *self._statements(node.body)]
@@ -399,7 +396,7 @@ class _Rewriter(ast.NodeTransformer):
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
         node.value = self.visit(node.value)
         shapes = tuple(_shape(target) for target in node.targets)
-        marks = self._stores_result("result") and any(_binds_result(target) for target in node.targets)
+        marks = self._tracking_result() and any(_binds_result(target) for target in node.targets)
         node.targets = [self.visit(target) for target in node.targets]
         if len(shapes) == 1 and _is_flat_display(node.value, shapes[0]):
             return [node, self._mark_result(node)] if marks else node  # each part is bound as a plain assignment would bind it, so it needs no further check
@@ -503,7 +500,7 @@ class _Rewriter(ast.NodeTransformer):
     # -- statements that bind or catch
 
     def visit_With(self, node: ast.With) -> ast.stmt:
-        marks = self._stores_result("result") and any(_binds_result(item.optional_vars) for item in node.items)
+        marks = self._tracking_result() and any(_binds_result(item.optional_vars) for item in node.items)
         for item in node.items:
             shape = self._constant(_shape(item.optional_vars), node)
             item.context_expr = self._call("managed", self.visit(item.context_expr), shape, at=item.context_expr)
