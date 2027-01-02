@@ -20,6 +20,7 @@ from plugin.writer.locale.grammar_worker import (
     call_grammar_llm,
     detect_languages_for_chunk,
     language_detect_llm_sync,
+    process_grammar_results,
     run_grammar_check,
     run_llm_and_cache_batch,
 )
@@ -1739,3 +1740,126 @@ def test_run_grammar_check_does_not_retag_when_checker_changed() -> None:
 
     mock_put.assert_not_called()
     mock_apply.assert_not_called()
+
+
+def test_closed_document_skips_llm_and_does_not_leak_zombie() -> None:
+    """Closing a document via _teardown skips queued LLM work and leaves no zombie persistence."""
+    from plugin.writer.locale import grammar_persistence as gp
+    from plugin.writer.locale.grammar_work_queue import grammar_inflight_key, grammar_queue, next_enqueue_seq
+
+    doc_id = "closed-doc-worker-test"
+    sentence = "This sentence was queued before close."
+    ident = "llm:test-model"
+    key = grammar_inflight_key(doc_id, "en-US", sentence, True)
+    seq = next_enqueue_seq()
+    item = _item(
+        sentence,
+        doc_id=doc_id,
+        seq=seq,
+        inflight_key=key,
+        grammar_bcp47="en-US",
+        provider="llm",
+        checker_identity=ident,
+    )
+    mock_client = MagicMock()
+
+    gp.grammar_registry.clear_all()
+    try:
+        dp = gp.get_persistence(doc_id)
+        assert dp is not None
+        grammar_queue.note_inflight_generation(key, seq, ident)
+        dp._teardown()
+
+        with (
+            patch("plugin.writer.locale.grammar_settings.provider", return_value="llm"),
+            patch("plugin.writer.locale.grammar_settings.checker_identity", return_value=ident),
+            patch("plugin.writer.locale.grammar_settings.detect_language_mode", return_value="off"),
+            patch("plugin.framework.config.get_config", return_value=0),
+            patch("plugin.framework.config.get_api_config", return_value={}),
+            patch("plugin.framework.client.llm_client.LlmClient", return_value=mock_client),
+            patch("plugin.writer.locale.grammar_worker.get_grammar_status", return_value=MagicMock()),
+        ):
+            run_llm_and_cache_batch([item], grammar_queue_instance=grammar_queue)
+
+        mock_client.chat_completion_sync.assert_not_called()
+        assert doc_id not in gp.grammar_registry.doc_persistence_instances
+        with grammar_queue._lock:
+            assert key not in grammar_queue._latest_seq
+    finally:
+        grammar_queue.forget_document(doc_id)
+        gp.grammar_registry.clear_all()
+
+
+def test_document_closed_during_llm_call_drops_result_and_leaks_no_zombie() -> None:
+    """Closing a document mid-LLM drops the result, skips L1/L2 writes, and leaves no zombie."""
+    from plugin.writer.locale import grammar_persistence as gp
+    from plugin.writer.locale.grammar_proofread_cache import cache_get_sentence
+    from plugin.writer.locale.grammar_work_queue import grammar_inflight_key, grammar_queue, next_enqueue_seq
+
+    doc_id = "closed-during-llm-test"
+    sentence = "A cat sat on the mat."
+    ident = "llm:test-model"
+    key = grammar_inflight_key(doc_id, "en-US", sentence, True)
+    seq = next_enqueue_seq()
+    item = _item(
+        sentence,
+        doc_id=doc_id,
+        seq=seq,
+        inflight_key=key,
+        grammar_bcp47="en-US",
+        provider="llm",
+        checker_identity=ident,
+    )
+    mock_client = MagicMock()
+    mock_client.stopped.return_value = False
+
+    gp.grammar_registry.clear_all()
+    try:
+        dp = gp.get_persistence(doc_id)
+        assert dp is not None
+        grammar_queue.note_inflight_generation(key, seq, ident)
+
+        def _chat_and_close(*_args: Any, **_kwargs: Any) -> str:
+            dp._teardown()
+            return '{"errors": []}'
+
+        mock_client.chat_completion_sync.side_effect = _chat_and_close
+
+        with (
+            patch("plugin.writer.locale.grammar_settings.provider", return_value="llm"),
+            patch("plugin.writer.locale.grammar_settings.checker_identity", return_value=ident),
+            patch("plugin.writer.locale.grammar_settings.detect_language_mode", return_value="off"),
+            patch("plugin.framework.config.get_config", return_value=0),
+            patch("plugin.framework.config.get_api_config", return_value={}),
+            patch("plugin.framework.llm_lanes.grammar_llm_request_gate"),
+            patch("plugin.framework.client.llm_client.LlmClient", return_value=mock_client),
+            patch("plugin.writer.locale.grammar_worker.get_grammar_status", return_value=MagicMock()),
+        ):
+            run_llm_and_cache_batch([item], grammar_queue_instance=grammar_queue)
+
+        assert mock_client.chat_completion_sync.call_count == 1
+        assert doc_id not in gp.grammar_registry.doc_persistence_instances
+        assert cache_get_sentence("en-US", sentence, checker_identity=ident) is None
+        prefix = f"{doc_id}|"
+        with grammar_queue._lock:
+            assert not any(k.startswith(prefix) for k in grammar_queue._latest_seq)
+    finally:
+        grammar_queue.forget_document(doc_id)
+        gp.grammar_registry.clear_all()
+
+
+def test_process_grammar_results_skips_ignore_lookup_when_superseded() -> None:
+    """IgnoreSet.for_document is not called when every item in the chunk is already superseded."""
+    gq = GrammarWorkQueue()
+    gq.inflight_superseded = MagicMock(return_value=True)  # type: ignore[method-assign]
+    item = _item("Stale sentence.", doc_id="closed-doc-ignore", seq=1, inflight_key="k1")
+    ec = _ec(gq=gq)
+
+    with (
+        patch("plugin.writer.locale.grammar_worker.IgnoreSet.for_document") as mock_ignore,
+        patch("plugin.writer.locale.grammar_worker.get_grammar_status", return_value=MagicMock()),
+    ):
+        kept = process_grammar_results([(item, item.text)], [[]], "en-US", "en-US", 10, ec)
+
+    assert kept == []
+    mock_ignore.assert_not_called()

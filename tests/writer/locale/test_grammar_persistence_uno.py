@@ -6,7 +6,12 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from typing import Any
+import zipfile
+import uno
+from com.sun.star.beans import PropertyValue
 from plugin.testing_runner import native_test
 from tests.testing_utils import with_native_doc
 
@@ -59,5 +64,54 @@ def test_apply_language_change_retags_only_matching_paragraph(ctx: Any, doc: Any
         p1_cursor.goRight(len("This is a duplicate sentence."), True)
         loc1 = p1_cursor.getPropertyValue("CharLocale")
         assert not (loc1.Language == "fr" and loc1.Country == "FR")
+    finally:
+        gp.grammar_registry.clear_all()
+
+
+@native_test
+@with_native_doc("writer")
+def test_store_to_url_keeps_clean_source_doc_unmodified(ctx: Any, doc: Any) -> None:
+    """Saving a copy via storeToURL (.odt and .docx) writes grammar cache without dirtying the clean source."""
+    from plugin.writer.locale import grammar_persistence as gp
+    from plugin.writer.locale.grammar_proofread_locale import GRAMMAR_DOC_CACHE_UDPROP
+
+    doc_id = "test-copy-clean-doc"
+    gp.grammar_registry.clear_all()
+    try:
+        text = doc.getText()
+        cursor = text.createTextCursor()
+        text.insertString(cursor, "A clean sentence for save a copy.", False)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_path = os.path.join(tmpdir, "source.odt")
+            copy_odt = os.path.join(tmpdir, "copy.odt")
+            copy_docx = os.path.join(tmpdir, "copy.docx")
+
+            doc.storeAsURL(uno.systemPathToFileUrl(orig_path), ())
+            assert doc.isModified() is False
+
+            dp = gp.get_persistence(doc_id, model=doc)
+            assert dp is not None
+            dp.ensure_identity("llm:test-model")
+            dp.put("fp_copy_test", "en-US", [])
+
+            doc.storeToURL(uno.systemPathToFileUrl(copy_odt), ())
+            assert doc.isModified() is False
+
+            docx_filter = PropertyValue()
+            docx_filter.Name = "FilterName"
+            docx_filter.Value = "MS Word 2007 XML"
+            doc.storeToURL(uno.systemPathToFileUrl(copy_docx), (docx_filter,))
+            assert doc.isModified() is False
+
+            with zipfile.ZipFile(copy_odt) as zf:
+                meta_xml = zf.read("meta.xml").decode("utf-8")
+            assert GRAMMAR_DOC_CACHE_UDPROP in meta_xml
+            assert "fp_copy_test" in meta_xml
+
+            with zipfile.ZipFile(copy_docx) as zf:
+                custom_xml = zf.read("docProps/custom.xml").decode("utf-8")
+            assert GRAMMAR_DOC_CACHE_UDPROP in custom_xml
+            assert "fp_copy_test" in custom_xml
     finally:
         gp.grammar_registry.clear_all()

@@ -195,7 +195,7 @@ def process_grammar_results(
     """Normalize errors, write sentence cache, emit done status, and return kept items."""
     summary = _BatchResultSummary()
     doc_id = chunk[0][0].doc_id
-    ignore_set = IgnoreSet.for_document(doc_id) if doc_id else None
+    ignore_set: IgnoreSet | None = None
     current_ident: str | None = None
     checker_skipped = False
     kept_items: list[GrammarWorkItem] = []
@@ -206,6 +206,8 @@ def process_grammar_results(
         if dropped:
             checker_skipped = True
             continue
+        if ignore_set is None and doc_id:
+            ignore_set = IgnoreSet.for_document(doc_id)
         checker_ident = _item_cache_identity(item)
         active_errors = grammar_proofread_cache.store_sentence_result(
             ec.ctx,

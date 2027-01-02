@@ -13,19 +13,24 @@ A different checker identity is new work and supersedes the older generation.
 The duplicate stays on the queue and the cache gate drops it once that result
 is stored.
 
-**Supersede map** (``_latest_seq`` and ``_generation_identity``) -- the one source of truth for staleness.
+**Staleness: closed documents and supersede map** (``_latest_seq`` and ``_generation_identity``)
 
-    ``enqueue`` records the newest ``enqueue_seq`` for an incomplete key, and
-    the first ``enqueue_seq`` for a complete key under the same checker, under
-    ``_lock`` (pruned by ``forget_document``). ``_generation_identity`` holds
-    the ``checker_identity`` of the work that owns each ``_latest_seq`` entry.
-    A complete sentence whose checker identity changed is new work and
-    supersedes the older generation. A worker drops an item when
-    ``inflight_superseded`` says a newer seq exists: once before the LLM call
-    and again before writing the cache, which catches an incomplete draft
-    superseded during the HTTP round-trip. In-place locale retargets record
-    their new key via ``note_inflight_generation`` and still supersede an
-    older generation of that key.
+    ``inflight_superseded`` checks ``grammar_registry.closed_doc_ids`` first,
+    then ``_latest_seq``. The closed-document check is required because
+    ``forget_document`` deletes the stamps for a closed document, and a missing
+    stamp reads as current. ``enqueue`` records the newest ``enqueue_seq`` for
+    an incomplete key, and the first ``enqueue_seq`` for a complete key under
+    the same checker, under ``_lock``. ``_generation_identity`` holds the
+    ``checker_identity`` of the work that owns each ``_latest_seq`` entry. A
+    complete sentence whose checker identity changed is new work and supersedes
+    the older generation. Recheck calls ``supersede_document``, which advances
+    ``_latest_seq`` and clears ``_generation_identity`` without an enqueue so
+    queued and in-flight work is dropped while the next enqueue runs. A worker
+    drops an item when ``inflight_superseded`` returns True: once before the LLM
+    call and again before writing the cache, which catches an incomplete draft
+    superseded (or a document closed) during the HTTP round-trip. In-place
+    locale retargets record their new key via ``note_inflight_generation`` and
+    still supersede an older generation of that key.
 
 **Batching / debounce policy** (the ``completes`` / ``partials`` dicts in ``_drain_loop``)
 
@@ -113,6 +118,10 @@ def grammar_inflight_key(a_document_identifier: str, loc_key: str, sent_text: st
 _ENQUEUE_SEQ_COUNTER = itertools.count(1)
 
 
+def _doc_id_from_key(inflight_key: str) -> str:
+    return inflight_key.split("|", 1)[0]
+
+
 def next_enqueue_seq() -> int:
     """Monotonic generation stamp for ``GrammarWorkItem.enqueue_seq`` (supersede / stale detection)."""
     return next(_ENQUEUE_SEQ_COUNTER)
@@ -129,10 +138,11 @@ def enqueue_misses(
     paragraph_text: str,
 ) -> None:
     """Enqueue uncached sentences for background processing."""
+    if not uncached_spans or grammar_persistence.grammar_registry.is_document_closed(a_doc_id):
+        return
     count = len(uncached_spans)
-    if count:
-        label = f"{count} sentence" if count == 1 else f"{count} sentences"
-        get_grammar_status().start(label, result="queued", routine=True)
+    label = f"{count} sentence" if count == 1 else f"{count} sentences"
+    get_grammar_status().start(label, result="queued", routine=True)
     for sent_start, sent_end, sent_text in uncached_spans:
         seq = next_enqueue_seq()
         complete_sentence = looks_complete_sentence(sent_text)
@@ -181,7 +191,9 @@ class GrammarWorkQueue:
         self._stopping: bool = False
 
     def inflight_superseded(self, inflight_key: str, enqueue_seq: int) -> bool:
-        """True if a newer grammar enqueue has been recorded for this key (e.g. user kept typing)."""
+        """True if the document is closed or a newer enqueue exists for this key."""
+        if grammar_persistence.grammar_registry.is_document_closed(_doc_id_from_key(inflight_key)):
+            return True
         with self._lock:
             latest = self._latest_seq.get(inflight_key)
             return latest is not None and enqueue_seq < latest
@@ -214,7 +226,7 @@ class GrammarWorkQueue:
         return dict(groups)
 
     def note_inflight_generation(self, inflight_key: str, enqueue_seq: int, checker_identity: str) -> bool:
-        """Record a retargeted generation. True when this seq is already stale.
+        """Record a retargeted generation. True when the document is closed or this seq is stale.
 
         In-place locale changes do not ``enqueue`` (the worker keeps the item).
         The new key has to land in ``_latest_seq`` so an older generation of
@@ -222,6 +234,8 @@ class GrammarWorkQueue:
         later enqueue of the same complete sentence under the same checker
         keeps this seq.
         """
+        if grammar_persistence.grammar_registry.is_document_closed(_doc_id_from_key(inflight_key)):
+            return True
         return self._record_generation(inflight_key, enqueue_seq, checker_identity) is not None
 
     def _record_generation(self, inflight_key: str, enqueue_seq: int, checker_identity: str) -> int | None:
@@ -265,6 +279,22 @@ class GrammarWorkQueue:
             for key in [k for k in self._latest_seq if k.startswith(prefix)]:
                 del self._latest_seq[key]
                 del self._generation_identity[key]
+
+    def supersede_document(self, doc_id: str) -> None:
+        """Advance every recorded generation for ``doc_id`` so in-flight work is dropped.
+
+        Unlike ``forget_document``, the document stays open: bumping
+        ``_latest_seq`` and clearing ``_generation_identity`` makes queued and
+        in-flight requests stale while letting the next enqueue for the same
+        complete sentence run (used by Recheck).
+        """
+        if not doc_id:
+            return
+        prefix = f"{doc_id}|"
+        with self._lock:
+            for key in [k for k in self._latest_seq if k.startswith(prefix)]:
+                self._latest_seq[key] = next_enqueue_seq()
+                self._generation_identity.pop(key, None)
 
     def enqueue(self, item: GrammarWorkItem) -> None:
         """Add a work item; starts the drain worker on first call.
@@ -368,6 +398,14 @@ class GrammarWorkQueue:
                 keys=tuple(x.inflight_key for x in batch),
             )
             groups = self.filter_stale_and_group(batch)
+            if not groups:
+                # Close out the sidebar "queued" line when a document closes before
+                # its items start a worker status cycle; leaves an active sibling cycle alone.
+                if any(grammar_persistence.grammar_registry.is_document_closed(x.doc_id) for x in batch):
+                    status = get_grammar_status()
+                    status.begin_status_cycle()
+                    status.end_status_cycle()
+                return
             for (doc_id, locale, _prov, _ident), group_items in groups.items():
                 grammar_obs(
                     "queue_execute_batch",

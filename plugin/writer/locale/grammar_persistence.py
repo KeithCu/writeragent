@@ -18,12 +18,13 @@ blobs have no locale; those rows load under a legacy bucket and adopt the first
 locale that reads them. Other locales miss. Unknown schema versions are cleared.
 
 Harper documents get no L2 rows on save, only the document's ignored rules, and no
-property at all when there are none (see ``_ROWS_NOT_SAVED``).
+property at all when there are none (see ``ROWS_NOT_SAVED``).
 """
 
 from __future__ import annotations
 
 import collections
+import contextlib
 import json
 import logging
 import threading
@@ -63,7 +64,7 @@ _LEGACY_LOCALE = ""
 # Checkers whose sentence rows stay out of the saved document. Harper runs on this
 # computer, so checking the text again costs no request and no money, while saved
 # rows (suggested words, rule texts) would reach everyone who gets the file.
-_ROWS_NOT_SAVED = frozenset({"harper"})
+ROWS_NOT_SAVED = frozenset({"harper"})
 
 # Storage key mapping for error objects to reduce JSON footprint.
 _ERROR_KEY_MAP = {
@@ -148,6 +149,7 @@ class GrammarRegistry:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.doc_persistence_instances: dict[str, "DocumentPersistence"] = {}
+        self.closed_doc_ids: set[str] = set()
         self.sentence_cache: collections.OrderedDict[str, SentenceCacheEntry] = collections.OrderedDict()
         self.ignored_rules: set[str] = set()
         self.doc_locales: dict[str, set[str]] = {}
@@ -178,12 +180,26 @@ class GrammarRegistry:
         with self.lock:
             return set(self.doc_locales.get(doc_id, ()))
 
+    def is_document_closed(self, doc_id: str) -> bool:
+        """True while *doc_id* is torn down.
+
+        LibreOffice allocates ids monotonically and does not reuse them for a
+        new document (``linguistic/source/gciterator.cxx``: ``NextDocId`` and
+        ``GetOrCreateDocId``). One model keeps its id across views, so the next
+        bind for a reopened model removes it from ``closed_doc_ids``.
+        """
+        if not doc_id:
+            return False
+        with self.lock:
+            return doc_id in self.closed_doc_ids
+
     def remove_persistence_if(self, doc_id: str, instance: "DocumentPersistence") -> bool:
         with self.lock:
             removed = self.doc_persistence_instances.get(doc_id) is instance
             if removed:
                 self.doc_persistence_instances.pop(doc_id, None)
                 self.doc_locales.pop(doc_id, None)
+                self.closed_doc_ids.add(doc_id)
         if removed:
             # Outside self.lock: enqueue() holds the queue lock while taking self.lock.
             # Lazy: grammar_work_queue imports grammar_persistence at top level (cycle).
@@ -198,6 +214,7 @@ class GrammarRegistry:
             self.ignored_rules.clear()
             self.doc_locales.clear()
             self.lang_detect_cache.clear()
+            self.closed_doc_ids.clear()
             snap = list(self.doc_persistence_instances.values())
             self.doc_persistence_instances.clear()
 
@@ -243,7 +260,9 @@ class _GrammarDocumentEventListener(BaseDocumentEventListener):
         # storeToURL ("Save a Copy") fires OnCopyTo, not OnSaveTo, so the copy
         # would otherwise be written without the grammar cache.
         if name in ("OnPrepareSave", "OnSave", "OnSaveAs", "OnSaveTo", "OnCopyTo"):
-            self._outer._persist_to_udprops()
+            # Writing or removing udprops marks the model modified; storeToURL does
+            # not clear that flag, so a clean source document must stay clean.
+            self._outer._persist_to_udprops(preserve_unmodified=True)
         elif name == "OnUnload":
             self._outer._teardown()
 
@@ -257,6 +276,11 @@ class DocumentPersistence:
     _lock: threading.Lock
     _doc_id: str
     _teardown_done: bool
+
+    @property
+    def doc_id(self) -> str:
+        """LibreOffice ``aDocumentIdentifier`` owning this persistence instance."""
+        return self._doc_id
 
     @property
     def _short_id(self) -> str:
@@ -282,14 +306,23 @@ class DocumentPersistence:
         else:
             log.debug("[grammar] DocumentPersistence: no model for doc_id=%s (in-memory only until resolved)", doc_id[:32])
 
-    def mark_accessed(self, fp: str, locale: str) -> None:
-        """Record that this fingerprint was used this session (udprop save filter).
+    def put_if_absent(self, fp: str, locale: str, errors: list[dict[str, Any]]) -> None:
+        """Record access for ``(fp, locale)`` and store ``errors`` when absent from L2.
 
-        ``locale`` selects the L2 bucket. A legacy v2/v3 row is adopted to that
-        locale so a one-language document still round-trips on save.
+        Adopts a single legacy v2/v3 row before checking presence so a
+        one-language document keeps its own row. Cross-document L1 hits have no
+        L2 entry in the second document yet, so storing them lets the next save
+        persist the result.
         """
+        if self._teardown_done:
+            return
         with self._lock:
             self._adopt_legacy_locked(fp, locale)
+            by_locale = self._entries.setdefault(fp, {})
+            if locale not in by_locale:
+                if locale:
+                    by_locale.pop(_LEGACY_LOCALE, None)
+                by_locale[locale] = [dict(e) for e in errors]
             self._session_accessed.add((locale, fp))
 
     def _bind_model(self, model: Any) -> None:
@@ -524,7 +557,7 @@ class DocumentPersistence:
             self._blob_identity = identity
             return previous
 
-    def _persist_to_udprops(self) -> None:
+    def _persist_to_udprops(self, *, preserve_unmodified: bool = False) -> None:
         # _persist_to_udprops only serializes _session_accessed keys.
         # LibreOffice calls proofreading for the entire document on open, which populates
         # _session_accessed for active sentences and naturally trims old/deleted sentences
@@ -559,7 +592,7 @@ class DocumentPersistence:
                     return
                 model_id = self._session_identity or self._blob_identity or current
                 ignored_rules_list = list(self._ignored_rules)
-                save_rows = model_id not in _ROWS_NOT_SAVED
+                save_rows = model_id not in ROWS_NOT_SAVED
                 locales_out: dict[str, dict[str, Any]] = {}
                 for locale, fp in self._session_accessed if save_rows else ():
                     # A legacy row without a CharLocale is not written back: it would be read under every locale.
@@ -577,10 +610,12 @@ class DocumentPersistence:
                     else:
                         bucket["bad"][fp] = list(errs)
 
+            guard = udprops.keep_unmodified(model) if preserve_unmodified else contextlib.nullcontext()
             if not save_rows and not ignored_rules_list:
                 # Nothing to keep. Removing the property also cleans a document
                 # that already carries rows from an earlier save.
-                udprops.remove_document_property(model, GRAMMAR_DOC_CACHE_UDPROP)
+                with guard:
+                    udprops.remove_document_property(model, GRAMMAR_DOC_CACHE_UDPROP)
                 return
 
             for bucket in locales_out.values():
@@ -599,7 +634,8 @@ class DocumentPersistence:
             if len(payload) > GRAMMAR_CACHE_MAX_CHARS:
                 log.warning("[grammar] DocumentPersistence: cache JSON too large (%s chars), skip write", len(payload))
                 return
-            udprops.set_document_property(model, GRAMMAR_DOC_CACHE_UDPROP, payload)
+            with guard:
+                udprops.set_document_property(model, GRAMMAR_DOC_CACHE_UDPROP, payload)
             log.debug(
                 "[grammar] DocumentPersistence: saved %s sentences (%s chars) to udprop (doc_id=%s, v=%s, model=%s)",
                 n_saved,
@@ -712,10 +748,19 @@ class DocumentPersistence:
 
 
 def get_persistence(doc_id: str | None, *, model: Any = None) -> DocumentPersistence | None:
-    """Return per-document persistence for grammar sentence cache; an empty doc_id means memory tier only."""
+    """Return per-document persistence for grammar sentence cache; empty or closed doc_id returns None.
+
+    Passing *model* comes from the bind path for an open document, so it reopens
+    a document id that ``OnUnload`` closed when LibreOffice shows the same model
+    in a new frame (e.g. an embedded object).
+    """
     if not doc_id:
         return None
     with grammar_registry.lock:
+        if doc_id in grammar_registry.closed_doc_ids:
+            if model is None:
+                return None
+            grammar_registry.closed_doc_ids.discard(doc_id)
         existing = grammar_registry.doc_persistence_instances.get(doc_id)
         if existing is None:
             # No model here: binding registers UNO listeners, so it runs after the lock.

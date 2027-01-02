@@ -20,6 +20,7 @@ from plugin.writer.locale import grammar_settings
 from .grammar_ignore_rules import IgnoreSet
 from .grammar_persistence import (
     DocumentPersistence,
+    ROWS_NOT_SAVED,
     SentenceCacheEntry,
     get_persistence,
     grammar_registry,
@@ -34,6 +35,7 @@ from .grammar_proofread_locale import (
     sentence_identity_fp,
 )
 from .grammar_proofread_text import normalize_errors_for_text
+from .grammar_work_queue import grammar_queue
 
 log = logging.getLogger("writeragent.grammar")
 
@@ -100,12 +102,13 @@ def dump_l1_sentence_cache() -> None:
 
 def recheck_active_document_grammar(ctx: Any) -> None:
     """Dump caches for the active document and ask Writer to walk it again."""
-    dump_l1_sentence_cache()
     model = get_active_document(ctx)
-    if model is not None:
-        p = persistence_for_model(model)
-        if p is not None:
-            p.clear_and_persist()
+    p = persistence_for_model(model) if model is not None else None
+    if p is not None:
+        grammar_queue.supersede_document(p.doc_id)
+    dump_l1_sentence_cache()
+    if p is not None:
+        p.clear_and_persist()
 
     grammar_registry.broadcast_proofread_again()
 
@@ -175,8 +178,10 @@ def cache_get_sentence(
         _align_persistence_identity(p, ident)
 
     if result is not None:
-        if p:
-            p.mark_accessed(fp, locale_key)
+        # Checkers in ROWS_NOT_SAVED (e.g. Harper) stay out of saved documents;
+        # copying an L1 hit into L2 would also leak memory-only give-up rows.
+        if p and ident not in ROWS_NOT_SAVED:
+            p.put_if_absent(fp, locale_key, result)
         return result
 
     if p:
@@ -206,7 +211,7 @@ def cache_put_sentence(
 
     if doc_id:
         p = get_persistence(doc_id)
-        # get_persistence returns None only for an empty id; narrows the type.
+        # get_persistence returns None for an empty or closed id; a closed document keeps no L2 rows.
         if p is not None:
             _align_persistence_identity(p, ident)
             p.put(entry.fingerprint, locale_key, entry.errors)
