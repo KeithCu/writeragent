@@ -14,6 +14,8 @@ import re
 import tempfile
 import zipfile
 
+from plugin.calc.conditional import _formula_to_native
+from plugin.calc.formula_dialect import make_cell_address
 from plugin.doc.compound_undo import undo_titles
 from plugin.framework.uno_context import create_property_value, get_desktop, lo_version_below
 from plugin.testing_runner import native_test
@@ -1187,3 +1189,34 @@ def test_conditional_formatting_add_after_partial_clear_covers_cleared_cells_uno
     finally:
         TestingFactory.close_doc(loaded)
         os.unlink(path)
+
+
+@native_test
+def test_formula_to_native_quotes_apostrophe_sheet_names_uno(ctx):
+    grammar_raw = calc_formula_grammar_access(ctx, False).getPropertyValue("Grammar")
+    grammar_before = 0 if grammar_raw is None else int(grammar_raw)
+    desktop = get_desktop(ctx)
+    try:
+        for code, expected in (
+            (0, "$'Bob''s'.A1>1"),
+            (1, "'Bob''s'!A1>1"),
+            (2, "'Bob''s'!RC>1"),
+        ):
+            upd = calc_formula_grammar_access(ctx, True)
+            upd.setPropertyValue("Grammar", code)
+            upd.commitChanges()
+            doc = desktop.loadComponentFromURL(
+                "private:factory/scalc", "_blank", 0, (create_property_value("Hidden", True),)
+            )
+            try:
+                sheets = doc.getSheets()
+                sheets.getByIndex(0).setName("Bob's")
+                sheets.insertNewByName("Sheet2", 1)
+                got = _formula_to_native(doc, "$'Bob''s'.A1>1", make_cell_address(1, 0, 0))
+                assert got == expected, (code, got, expected)
+            finally:
+                TestingFactory.close_doc(doc)
+    finally:
+        restore = calc_formula_grammar_access(ctx, True)
+        restore.setPropertyValue("Grammar", grammar_before)
+        restore.commitChanges()

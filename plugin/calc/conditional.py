@@ -32,7 +32,7 @@ from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcConditionalBase
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import range_args
 from plugin.calc.cells import opt_color
-from plugin.calc.formula_dialect import make_cell_address, to_api
+from plugin.calc.formula_dialect import make_cell_address, make_formula_parser, to_api
 from plugin.calc.manipulator import check_editable
 from plugin.doc.visual_helpers import clear_complex_color, color_param
 
@@ -334,17 +334,12 @@ def _formula_to_native(doc: Any, text: str, addr: Any) -> str:
 
     ``ScConditionEntryObj::setPropertyValue`` uses ``GetDocument().GetGrammar()``
     (``sc/source/ui/unoobj/condformatuno.cxx:716-718``), unlike the range
-    ``ConditionalFormat`` setter which compiles API grammar. The printer leaves
-    ``FormulaConvention`` unset so it follows the document (Calc A1, Excel A1,
-    or Excel R1C1).
+    ``ConditionalFormat`` setter which compiles API grammar.
     """
     if not text:
         return text
-    api = doc.createInstance("com.sun.star.sheet.FormulaParser")
-    api.CompileEnglish = True
-    api.FormulaConvention = 0  # com.sun.star.sheet.AddressConvention.CONV_OOO
-    native = doc.createInstance("com.sun.star.sheet.FormulaParser")
-    native.CompileEnglish = False
+    api = make_formula_parser(doc, english=True)
+    native = make_formula_parser(doc, english=False)
     tokens = api.parseFormula(text, addr)
     return str(native.printFormula(tokens, addr))
 
