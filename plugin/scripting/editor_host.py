@@ -505,6 +505,7 @@ class PersistentEditor:
         with self._save_lock:
             for key in [k for k in self._save_tokens if k[0] == session_id]:
                 self._save_tokens.pop(key, None)
+            state._clear_pending()
         if self.focused_id == session_id:
             self.focused_id = next(iter(self.sessions), None)
         if not self.sessions:
@@ -953,6 +954,7 @@ class PersistentEditor:
         raw_script_name = msg.get("script_name")
         if isinstance(raw_script_name, str):
             save_kwargs["script_name"] = raw_script_name
+        request_id = msg.get("request")
         captured = state
         token_key = (captured.session_id, action)
         token = object()
@@ -962,24 +964,27 @@ class PersistentEditor:
             prev_token = self._save_tokens.get(token_key)
             self._save_tokens[token_key] = token
 
+        def _reply_payload(payload: dict[str, Any]) -> dict[str, Any]:
+            out = {**payload, "action": action}
+            if request_id is not None:
+                out["reply_to"] = request_id
+            return out
+
         def _send_save(payload: dict[str, Any], *, restore_token: object = None) -> None:
             with self._save_lock:
                 # A deferred Run delivers on a later UI turn. A newer save of
                 # the same (session_id, action) replaces this token so a stale result is dropped.
-                # The shell compares the buffer with what the Run sent and reports dirty or clean,
-                # so the host leaves the dirty flag alone on a Run reply.
+                # The shell compares the live buffer with what was saved or run and sends dirty=false
+                # only when nothing was typed since; clearing dirty here would hide text typed after Save.
                 if self._save_superseded(token_key, token):
                     return
                 if restore_token is not None:
                     self._save_tokens[token_key] = restore_token
                 else:
                     self._save_tokens.pop(token_key, None)
-                saved = bool(payload.get("type") == "saved" or payload.get("ok"))
-                if saved and action != "run":
-                    captured.dirty = False
             # self.send() runs outside _save_lock so a write timeout can terminate the child without
             # deadlocking the pipe reader, which also needs _save_lock in _on_save.
-            self.send({**payload, "action": action}, session=captured)
+            self.send(_reply_payload(payload), session=captured)
 
         def _handle_save() -> None:
             with self._save_lock:
@@ -1053,7 +1058,7 @@ class PersistentEditor:
                         # The saved reply already released this save's token and told the shell a load follows,
                         # so send the error directly; it is the only frame that unlocks the shell.
                         log.exception("Editor load after save failed")
-                        self.send({**error_frame(str(e), e), "action": action}, session=captured)
+                        self.send(_reply_payload(error_frame(str(e), e)), session=captured)
             except Exception as e:
                 log.exception("Editor save handler failed")
                 if action != "run":
@@ -1074,7 +1079,7 @@ class PersistentEditor:
                         self._save_tokens.pop(token_key, None)
                 captured._clear_pending()
             self._report_marshal_failure(
-                lambda payload: self.send({**payload, "action": action}, session=captured),
+                lambda payload: self.send(_reply_payload(payload), session=captured),
                 isinstance(exc, TimeoutError),
                 (_("Saving the script timed out."), _("Saving the script failed.")),
                 "save handler",
