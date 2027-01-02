@@ -44,7 +44,7 @@ class _FakePara:
             self.written[name] = value
 
 
-def _run_restore(paras, hosts, content, *, stamped, first_host_kept, recording=False):
+def _run_restore(paras, hosts, content, *, stamped, first_host_kept, recording=False, list_records=None):
     model = MagicMock()
     model.getPropertyValue.return_value = recording  # RecordChanges
     # conftest's uno mock swallows uno.invoke, so forward calls straight to the fake paragraph.
@@ -59,6 +59,7 @@ def _run_restore(paras, hosts, content, *, stamped, first_host_kept, recording=F
             content,
             stamped=stamped,
             first_host_kept=first_host_kept,
+            list_records=list_records,
         )
 
 
@@ -788,3 +789,140 @@ def test_restore_host_para_props_pairs_surviving_lines_when_count_changes():
     )
     assert r0.written == {}
     assert r1.written == {}
+
+
+def test_restore_host_para_props_pairs_list_items_when_count_changes():
+    """With list_records, leading list items pair by position and extra items skip break props."""
+    from plugin.writer import html_import_styles
+
+    page_before = SimpleNamespace(value="PAGE_BEFORE")
+
+    # 1. Growing 3 -> 4 keeps each position's spacing and gives the added item the adjacent host's spacing.
+    hosts = (
+        host_para_props.HostPara("Text body", {"ParaTopMargin": 200}, "One"),
+        host_para_props.HostPara("Text body", {"ParaTopMargin": 400}, "Two"),
+        host_para_props.HostPara("Text body", {"ParaTopMargin": 600}, "Three"),
+    )
+    grow_html = "<ol><li>One</li><li>Two</li><li>Three</li><li>Four</li></ol>"
+    grow_records = html_import_styles.extract_block_lo_styles(grow_html, track_lists=True).records
+    grow = [_FakePara("Text body", name) for name in ("One", "Two", "Three", "Four")]
+    _run_restore(
+        grow,
+        hosts,
+        grow_html,
+        stamped={"ParaTopMargin": 200},
+        first_host_kept=True,
+        list_records=grow_records,
+    )
+    assert [p.direct.get("ParaTopMargin") for p in grow] == [200, 400, 600, 600]
+
+    # 2. Shrinking 3 -> 2 keeps positions 0 and 1.
+    shrink_html = "<ol><li>One</li><li>Two</li></ol>"
+    shrink_records = html_import_styles.extract_block_lo_styles(shrink_html, track_lists=True).records
+    shrink = [_FakePara("Text body", name) for name in ("One", "Two")]
+    _run_restore(
+        shrink,
+        hosts,
+        shrink_html,
+        stamped={"ParaTopMargin": 200},
+        first_host_kept=True,
+        list_records=shrink_records,
+    )
+    assert [p.direct.get("ParaTopMargin") for p in shrink] == [200, 400]
+
+    # 3. Extra items never copy BreakType, PageDescName, or PageNumberOffset.
+    break_hosts = (
+        host_para_props.HostPara(
+            "Text body",
+            {
+                "ParaTopMargin": 300,
+                "BreakType": page_before,
+                "PageDescName": "Landscape",
+                "PageNumberOffset": 2,
+            },
+            "Only",
+        ),
+    )
+    two_html = "<ol><li>Only</li><li>Extra</li></ol>"
+    two_records = html_import_styles.extract_block_lo_styles(two_html, track_lists=True).records
+    b0, b1 = _FakePara("Text body", "Only"), _FakePara("Text body", "Extra")
+    _run_restore(
+        [b0, b1],
+        break_hosts,
+        two_html,
+        stamped={"ParaTopMargin": 300},
+        first_host_kept=True,
+        list_records=two_records,
+    )
+    assert b0.direct == {
+        "ParaTopMargin": 300,
+        "BreakType": page_before,
+        "PageDescName": "Landscape",
+        "PageNumberOffset": 2,
+    }
+    assert b1.direct == {"ParaTopMargin": 300}
+
+    # 4. A trailing non-list paragraph stays unmapped and does not receive the list's spacing.
+    trail_html = "<ol><li>One</li><li>Two</li><li>Three</li><li>Four</li></ol><p>Plain</p>"
+    trail_records = html_import_styles.extract_block_lo_styles(trail_html, track_lists=True).records
+    trail = [_FakePara("Text body", name) for name in ("One", "Two", "Three", "Four", "Plain")]
+    _run_restore(
+        trail,
+        hosts,
+        trail_html,
+        stamped={"ParaTopMargin": 200},
+        first_host_kept=True,
+        list_records=trail_records,
+    )
+    assert [p.direct.get("ParaTopMargin") for p in trail] == [200, 400, 600, 600, None]
+    assert trail[-1].written == {}
+
+    # 5. A non-paragraph (table) stops list pairing so it and later elements stay unmapped.
+    class _FakeTable(_FakePara):
+        def supportsService(self, svc: str) -> bool:
+            return False
+
+    after_tbl = _FakePara("Text body", "After")
+    tbl = _FakeTable("Text body", "")
+    tbl_elems = [_FakePara("Text body", "One"), tbl, after_tbl, _FakePara("Text body", "Extra")]
+    _run_restore(
+        tbl_elems,
+        hosts,
+        grow_html,
+        stamped={"ParaTopMargin": 200},
+        first_host_kept=True,
+        list_records=grow_records,
+    )
+    assert tbl_elems[0].direct.get("ParaTopMargin") == 200
+    assert tbl.written == {}
+    assert after_tbl.written == {}
+    assert tbl_elems[3].written == {}
+
+    # 6. Without list_records (e.g. Track Changes on), only slot 0 maps on count mismatch.
+    off = [_FakePara("Text body", name) for name in ("One", "Two", "Three", "Four")]
+    _run_restore(
+        off,
+        hosts,
+        grow_html,
+        stamped={"ParaTopMargin": 200},
+        first_host_kept=True,
+    )
+    assert [p.direct.get("ParaTopMargin") for p in off] == [200, None, None, None]
+
+    # 7. Explicit data-lo-para margin on an added item wins over the adjacent host's spacing.
+    explicit_html = (
+        '<ol><li>One</li><li>Two</li><li>Three</li>'
+        '<li data-lo-para="margin-top:5mm">Four</li></ol>'
+    )
+    explicit_records = html_import_styles.extract_block_lo_styles(explicit_html, track_lists=True).records
+    exp = [_FakePara("Text body", name) for name in ("One", "Two", "Three", "Four")]
+    exp[-1].direct["ParaTopMargin"] = 500
+    _run_restore(
+        exp,
+        hosts,
+        explicit_html,
+        stamped={"ParaTopMargin": 200},
+        first_host_kept=True,
+        list_records=explicit_records,
+    )
+    assert [p.direct.get("ParaTopMargin") for p in exp] == [200, 400, 600, 500]

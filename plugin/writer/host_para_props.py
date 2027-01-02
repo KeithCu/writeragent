@@ -261,6 +261,7 @@ def restore_host_para_props(
     *,
     stamped: Mapping[str, Any],
     first_host_kept: bool,
+    list_records: Sequence[html_import_styles.BlockRecord] | None = None,
 ) -> None:
     """Restore saved direct paragraph properties onto *new_elems* and clear stamped values.
 
@@ -268,10 +269,14 @@ def restore_host_para_props(
     write. A ``None`` host leaves its element as imported: a table, or a slot the caller
     restores itself. Callers pass the bounded imported elements in *new_elems* and leave out
     a partial write's rejoined tail. When the import made exactly ``len(hosts)`` elements,
-    element *k* takes ``hosts[k]``. Otherwise, when *first_host_kept* is true, element 0
-    takes ``hosts[0]`` and every later element is unmapped: no old paragraph's properties
-    come back to it, and any *stamped* values it did not ask for are cleared so it shows its
-    paragraph style's own values. When *first_host_kept* is false (such as ``full_document``
+    element *k* takes ``hosts[k]``. Otherwise, when *first_host_kept* is true and
+    *list_records* is None, element 0 takes ``hosts[0]`` and every later element is unmapped:
+    no old paragraph's properties come back to it, and any *stamped* values it did not ask
+    for are cleared so it shows its paragraph style's own values. When *first_host_kept* is
+    true and *list_records* is provided (an untracked rewrite of a single same-kind list),
+    leading list-item paragraphs pair by position, extra list-item paragraphs take the last
+    paired host without its break or page-style properties, and elements after that list
+    stay unmapped. When *first_host_kept* is false (such as ``full_document``
     or header/footer rewrites, which clear the region first) and the counts differ, old and
     new paragraphs are paired by text so a surviving line keeps its direct layout. Exact
     text matches first; a changed block then matches without digits so a page-number field
@@ -306,8 +311,14 @@ def restore_host_para_props(
     Its top and bottom margins do count, because ``apply_block_lo_styles`` writes them itself.
     """
     elems = list(new_elems)
-    pairs = _host_pairs(elems, hosts, first_host_kept=first_host_kept)
-    block_records = html_import_styles.extract_block_lo_styles(content).records
+    pairs = _host_pairs(
+        elems, hosts, first_host_kept=first_host_kept, list_records=list_records
+    )
+    block_records = (
+        list_records
+        if list_records is not None
+        else html_import_styles.extract_block_lo_styles(content).records
+    )
     # Read before the block below turns recording off.
     recording = record_changes.is_recording_changes(model)
     # Layout waits until this batch of paragraph writes ends (SwXTextDocument::lockControllers, unotxdoc.cxx).
@@ -406,41 +417,61 @@ def _match_para_text(text: str) -> str:
     return ""
 
 
+def _without_breaks(host: HostPara) -> HostPara:
+    return host._replace(
+        props={name: value for name, value in host.props.items() if name not in BREAK_CHECK_PROPS}
+    )
+
+
 def _host_pairs(
     elems: Sequence[Any],
     hosts: Sequence[HostPara | None],
     *,
     first_host_kept: bool,
+    list_records: Sequence[html_import_styles.BlockRecord] | None = None,
 ) -> list[tuple[Any, HostPara | None]]:
     """Pair each imported element with the host whose properties restore should apply.
 
     Equal counts pair by position. When the counts differ and *first_host_kept* is
-    true, only element 0 takes ``hosts[0]`` and later elements stay unmapped. When
-    *first_host_kept* is false, surviving lines pair by text. After a text pair,
-    the first new paragraph keeps the old first paragraph's break and page style.
+    true, only element 0 takes ``hosts[0]`` and later elements stay unmapped unless
+    *list_records* marks a rewritten list, in which case leading list-item paragraphs
+    pair by position and extra list items take the last paired host without break or
+    page-style properties. When *first_host_kept* is false, surviving lines pair by
+    text. After a text pair, the first new paragraph keeps the old first paragraph's
+    break and page style.
     """
     if len(elems) == len(hosts):
         return list(zip(elems, hosts))
     if first_host_kept:
         # No paragraph style is named "", so an unmapped element only loses the stamp.
         unmapped = HostPara("", {})
-        return [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
+        if list_records is None:
+            return [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
+        pairs: list[tuple[Any, HostPara | None]] = []
+        para_idx = -1
+        in_list = True
+        prev_host: HostPara | None = None
+        for el in elems:
+            if in_list and supports_service(el, "com.sun.star.text.Paragraph"):
+                para_idx += 1
+                if para_idx < len(list_records) and list_records[para_idx].in_list:
+                    if para_idx < len(hosts):
+                        host = hosts[para_idx]
+                        prev_host = host
+                    else:
+                        host = _without_breaks(prev_host) if prev_host is not None else unmapped
+                    pairs.append((el, host))
+                    continue
+            in_list = False
+            pairs.append((el, unmapped))
+        return pairs
     pairs = pair_hosts_by_text(elems, hosts)
     # The first new paragraph keeps the old first paragraph's break and page style.
     first = hosts[0] if hosts else None
     if first is not None:
         for new_idx, (elem, host) in enumerate(pairs):
             if new_idx > 0 and host is first:
-                pairs[new_idx] = (
-                    elem,
-                    first._replace(
-                        props={
-                            name: value
-                            for name, value in first.props.items()
-                            if name not in BREAK_CHECK_PROPS
-                        }
-                    ),
-                )
+                pairs[new_idx] = (elem, _without_breaks(first))
                 break
     return pairs
 

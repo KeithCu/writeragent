@@ -12,6 +12,7 @@ from typing import Any
 
 import uno
 from com.sun.star.awt import Size  # type: ignore
+from com.sun.star.style.BreakType import PAGE_BEFORE  # type: ignore
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH  # type: ignore
 
 from plugin.doc.text_helpers import iter_annotations, iter_elements, iter_portions
@@ -1002,6 +1003,81 @@ def test_cell_list_subitems_keep_level_on_write_back_uno(ctx: Any, doc: Any) -> 
     )
     assert wrote.get("status") == "ok", wrote
     assert _cell_list_rows(doc) == [("A", 0, "1."), ("B", 0, "2.")], _cell_list_rows(doc)
+
+
+@native_test(nightly=True)
+@with_native_doc("writer")
+def test_list_item_spacing_kept_when_item_count_changes_uno(ctx: Any, doc: Any) -> None:
+    """Rewriting a spaced list with a different length keeps top margin on every item when untracked."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+
+    def _seed(items: tuple[str, ...], *, tc: bool = False) -> str:
+        reset_body(doc, ctx)
+        ApplyDocumentContent().execute(
+            tool_ctx,
+            target="full_document",
+            content="<ol>" + "".join(f"<li>{item}</li>" for item in items) + "</ol>",
+        )
+        for para in body_paragraphs(doc.getText()):
+            para.setPropertyValue("ParaTopMargin", 300)
+        doc.setPropertyValue("RecordChanges", tc)
+        html = GetDocumentContent().execute(tool_ctx, scope="full").get("content") or ""
+        return html[html.find("<ol>") : html.rfind("</ol>") + 5]
+
+    old_ol = _seed(("First", "Second", "Third"))
+    res = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="search",
+        old_content=old_ol,
+        content="<ol><li>First</li><li>Second</li><li>Third</li><li>Fourth</li></ol>",
+    )
+    assert res["status"] == "ok", res
+    assert [
+        (p.getString(), p.getPropertyValue("ParaTopMargin")) for p in body_paragraphs(doc.getText())
+    ] == [("First", 300), ("Second", 300), ("Third", 300), ("Fourth", 300)]
+    doc.getUndoManager().undo()
+    assert len(body_paragraphs(doc.getText())) == 3
+
+    # Trailing non-list paragraph does not inherit the list's spacing.
+    res = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="search",
+        old_content=old_ol,
+        content="<ol><li>First</li><li>Second</li><li>Third</li><li>Fourth</li></ol><p>Plain</p>",
+    )
+    assert res["status"] == "ok", res
+    assert [
+        (p.getString(), p.getPropertyValue("ParaTopMargin")) for p in body_paragraphs(doc.getText())
+    ] == [("First", 300), ("Second", 300), ("Third", 300), ("Fourth", 300), ("Plain", 0)]
+
+    # Track Changes on keeps existing behavior (only item 0 restores its margin on count change).
+    old_ol_tc = _seed(("First", "Second", "Third"), tc=True)
+    res_tc = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="search",
+        old_content=old_ol_tc,
+        content="<ol><li>First</li><li>Second</li><li>Third</li><li>Fourth</li></ol>",
+    )
+    assert res_tc["status"] == "ok", res_tc
+    assert [
+        (p.getString(), p.getPropertyValue("ParaTopMargin"))
+        for p in body_paragraphs(doc.getText())[:4]
+    ] == [("First", 300), ("Second", 0), ("Third", 0), ("Fourth", 0)]
+
+    # A page break on the first item stays on item 0 and is not copied onto the added item.
+    old_one = _seed(("Only",))
+    body_paragraphs(doc.getText())[0].setPropertyValue("BreakType", PAGE_BEFORE)
+    res_brk = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="search",
+        old_content=old_one,
+        content="<ol><li>Only</li><li>Extra</li></ol>",
+    )
+    assert res_brk["status"] == "ok", res_brk
+    assert [
+        (p.getString(), p.getPropertyValue("ParaTopMargin"), p.getPropertyValue("BreakType").value)
+        for p in body_paragraphs(doc.getText())
+    ] == [("Only", 300, "PAGE_BEFORE"), ("Extra", 300, "NONE")]
 
 
 @native_test

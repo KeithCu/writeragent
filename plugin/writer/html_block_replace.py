@@ -554,7 +554,9 @@ def _replace_whole_paragraphs(
     the first paragraph keeps its layout, it gets its saved direct
     paragraph properties back, and each later paragraph gets back the properties
     of the old paragraph at the same position under the rules of
-    ``restore_host_para_props``. The leftover synthetic paragraph is dropped
+    ``restore_host_para_props`` (for an untracked rewrite of a pure same-kind
+    list whose count changed, leading list items pair by position and extra
+    items copy the last paired host without break or page-style properties). The leftover synthetic paragraph is dropped
     untracked because that break is our own new insertion.
     """
     text_obj = rng.getText()
@@ -711,6 +713,11 @@ def _replace_whole_paragraphs(
             content,
             stamped=whole_stamped,
             first_host_kept=True,
+            list_records=(
+                layout.extracted.records
+                if not recording and layout.rejoin_list and all_list_items
+                else None
+            ),
         )
     if layout.rejoin_list:
         if new_elems is None:

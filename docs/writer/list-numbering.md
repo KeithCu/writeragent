@@ -91,7 +91,13 @@ project does not turn it on for these tests.
     token, so write-back shifts later items that have no level token by the first
     item's kept level minus the nesting the parsed record already gives that first
     item when the written list is the only same-kind list (`first_block_layout`),
-    including when the item count changes. A level token on the first written
+    including when the item count changes. With Track Changes off, an untracked
+    rewrite of a pure same-kind list whose item count changes also pairs leading
+    list-item paragraphs by position in `restore_host_para_props` and copies the
+    last paired item's non-break direct paragraph properties onto added list
+    items (so spacing stays uniform without copying page breaks or page styles,
+    and without affecting non-list paragraphs after the list or tracked edits).
+    A level token on the first written
     item means the content states its levels, so a later item no deeper than
     that first item without a token is level 0 and is not shifted; deeper items
     without a token are still shifted.
