@@ -1669,6 +1669,13 @@ class DrawBridge:
 
                 if (idx := uno_index_of((pages.getByIndex(i) for i in range(count)), page)) >= 0:
                     return idx
+                # In Impress Notes view the controller's page is the notes page, not the slide
+                # (SdUnoDrawView::getCurrentPage, sd/source/ui/unoidl/SdUnoDrawView.cxx), so match it
+                # against each slide's notes page. Only Notes view can match, and Draw pages have no getNotesPage.
+                if _draw_view_mode_name(self.doc.getCurrentController()) == "NOTES":
+                    notes_pages = (pages.getByIndex(i).getNotesPage() for i in range(count))
+                    if (idx := uno_index_of(notes_pages, page)) >= 0:
+                        return idx
         except Exception as exc:
             # get_active_page on a closed document raises disposal. Re-raise that; other
             # failures log and fall through to the default index.

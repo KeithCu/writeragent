@@ -361,6 +361,30 @@ def test_get_active_page_index_matches_via_uno_same():
         assert bridge.get_active_page_index() == 1
 
 
+def _notes_view_doc(current_notes_idx: int) -> Any:
+    notes_pages = [object(), object(), object()]
+    slides = [SimpleNamespace(getNotesPage=lambda n=n: n) for n in notes_pages]
+    pages = MagicMock()
+    pages.getCount.return_value = len(slides)
+    pages.getByIndex.side_effect = lambda i: slides[i]
+
+    props = {"DrawViewMode": SimpleNamespace(value="NOTES")}
+    ctrl = MagicMock()
+    ctrl.getCurrentPage.return_value = notes_pages[current_notes_idx]
+    ctrl.getPropertyValue.side_effect = props.__getitem__
+
+    doc = MagicMock()
+    doc.supportsService.return_value = False
+    doc.getDrawPages.return_value = pages
+    doc.getCurrentController.return_value = ctrl
+    return doc
+
+
+def test_get_active_page_index_matches_notes_page_in_notes_view():
+    doc = _notes_view_doc(current_notes_idx=2)
+    assert DrawBridge(doc).get_active_page_index() == 2
+
+
 class _MoveShape:
     def __init__(self, text: str) -> None:
         self._text = text
