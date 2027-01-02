@@ -187,10 +187,6 @@ def _apply_latex_to_writer(
             if msg is not None:
                 return False, msg
             raise
-        except Exception as exc:
-            log.exception("insert_writer_math_formula failed")
-            # Same reporting as replace: the caller shows this and can reopen the dialog.
-            return False, resolve_exception_message(exc)
         save({"last_latex_input": latex, "last_latex_display_block": display_block})
         msg = _("Formula inserted.")
     return True, msg
