@@ -22,6 +22,7 @@ from tests.edit_checks.generic_faults import (
     GENERIC_FAULTS_BY_NAME,
     FaultOutcome,
     GenericFault,
+    can_attempt_fault,
     run_generic_fault,
 )
 from tests.edit_checks.writer import (
@@ -85,6 +86,16 @@ def _default_doc_opener(ctx: Any, doc_type: str) -> AbstractContextManager[Any]:
         ctx,
         doc_type=doc_type,
         hidden=(doc_type != "calc"),
+        reuse=False if doc_type == "writer" else None,
+    )
+
+
+def _smoke_doc_opener(ctx: Any, doc_type: str) -> AbstractContextManager[Any]:
+    # Writer stays off the shared pool so a style edit cannot leak into a later suite.
+    # Calc uses the default hidden pool: the smoke actions undo without needing a view.
+    return TestingFactory.native_doc(
+        ctx,
+        doc_type=doc_type,
         reuse=False if doc_type == "writer" else None,
     )
 
@@ -298,6 +309,121 @@ def run_fault_matrix(
                     )
                     outcomes.append(outcome)
     return outcomes
+
+
+def _smoke_fault_status(
+    outcome: FaultOutcome,
+    fault: GenericFault,
+    baseline_failed: frozenset[CheckName],
+) -> tuple[str, str]:
+    """Re-score *outcome* after the clean baseline is known.
+
+    A fault run before the clean pass can credit a check that already fails without the fault.
+    """
+    if outcome.status == "inapplicable":
+        return "inapplicable", outcome.reason
+    effective = fault.caught_by - baseline_failed
+    if not effective:
+        failed_list = ", ".join(sorted(fault.caught_by))
+        return "inapplicable", f"already fails {failed_list} without a fault"
+    got = outcome.got - baseline_failed
+    if got & effective:
+        return "caught", ""
+    return "missed", f"expected {sorted(effective)}, got {sorted(got)}"
+
+
+def run_generic_faults_smoke(
+    ctx: Any,
+    suites: Sequence[AppSuite[Any, Any]] | None = None,
+    *,
+    faults: Sequence[GenericFault] = GENERIC_FAULTS,
+    seed: int = DEFAULT_SEED,
+    doc_opener: Callable[[Any, str], AbstractContextManager[Any]] = _smoke_doc_opener,
+) -> list[str]:
+    """Run one applicable action per generic fault on each registered app.
+
+    The clean run waits until a fault is applicable, and the unedited save baseline is taken
+    only when a save fault needs it. Every fault kind is still required on every app.
+    """
+    problems: list[str] = []
+    for suite in suites if suites is not None else registered_suites():
+        with doc_opener(ctx, suite.doc_type) as doc:
+            prepare = suite.make_preparer(ctx, doc)
+            prepare()
+            base_open = suite.app.snapshot(doc)
+            base_view = suite.app.prepare_view(ctx, doc, base_open) if suite.app.prepare_view is not None else base_open
+            base_saved: dict[str, Any] | None = None
+            needs_rebuild = False
+            baseline_failed_by_action: dict[str, frozenset[CheckName]] = {}
+            baseline_checked_save: set[str] = set()
+
+            for fault in faults:
+                fault_needs_save = "save" in fault.caught_by
+                ran_applicable = False
+                # Prefer an action whose clean baseline is already known, but stop at the first
+                # applicable catch: wrong_place's can_attempt walk is expensive on Writer.
+                ordered = sorted(
+                    suite.actions,
+                    key=lambda action: 0 if action.name in baseline_failed_by_action else 1,
+                )
+                for action in ordered:
+                    if not can_attempt_fault(action, base_view, fault, seed):
+                        continue
+                    if fault_needs_save and base_saved is None:
+                        if needs_rebuild:
+                            prepare()
+                            needs_rebuild = False
+                        base_saved = suite.app.save_snapshots(ctx, doc)
+
+                    cached = baseline_failed_by_action.get(action.name)
+                    outcome, needs_rebuild = run_fault_step(
+                        ctx,
+                        doc,
+                        suite.app,
+                        action,
+                        fault,
+                        seed=seed,
+                        initial_saved=base_saved,
+                        base_open=base_open,
+                        prepare=prepare,
+                        needs_rebuild=needs_rebuild,
+                        baseline_failed=cached if cached is not None else frozenset(),
+                    )
+                    if outcome.status == "inapplicable":
+                        continue
+
+                    need_clean = cached is None or (
+                        fault_needs_save and action.name not in baseline_checked_save
+                    )
+                    if need_clean:
+                        clean_failures, needs_rebuild = run_clean_action(
+                            ctx,
+                            doc,
+                            suite.app,
+                            action,
+                            seed=seed,
+                            initial_saved=base_saved,
+                            base_open=base_open,
+                            prepare=prepare,
+                            needs_rebuild=needs_rebuild,
+                            check_save=fault_needs_save,
+                        )
+                        cached = (cached or frozenset()) | frozenset(f.check for f in clean_failures)
+                        baseline_failed_by_action[action.name] = cached
+                        if fault_needs_save:
+                            baseline_checked_save.add(action.name)
+                        status, reason = _smoke_fault_status(outcome, fault, cached)
+                    else:
+                        status, reason = outcome.status, outcome.reason
+                    if status == "inapplicable":
+                        continue
+                    ran_applicable = True
+                    if status != "caught":
+                        problems.append(f"{suite.doc_type} / {action.name} / {fault.name}: {reason}")
+                    break
+                if not ran_applicable:
+                    problems.append(f"{suite.doc_type} / {fault.name}: no applicable action found")
+    return problems
 
 
 def run_clean_checks(

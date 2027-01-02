@@ -23,7 +23,15 @@ from tests.edit_checks.generic_faults import (
     perturb_neighbour,
     run_generic_fault,
 )
-from tests.edit_checks.runner import AppSuite, format_fault_report, main as runner_main, run_clean_checks, run_fault_matrix
+from tests.edit_checks.runner import (
+    AppSuite,
+    format_fault_report,
+    main as runner_main,
+    run_clean_action,
+    run_clean_checks,
+    run_fault_matrix,
+    run_generic_faults_smoke,
+)
 from tests.edit_checks.writer import WRITER_APP, sample_writer_snapshot
 
 
@@ -475,6 +483,76 @@ def test_fault_matrix_excludes_checks_that_already_fail_clean() -> None:
         assert outcomes_broken[name].status == "inapplicable", f"{name}: {outcomes_broken[name]}"
         assert "already fails" in outcomes_broken[name].reason
     assert outcomes_broken["lost_on_saving"].status == "caught"
+
+
+def test_generic_faults_smoke_requires_every_fault_and_skips_unused_cleans() -> None:
+    """Smoke still demands every fault kind, and does not clean an action whose fault is inapplicable."""
+    app = _make_fake_app()
+    actions = _make_actions()
+    set_value = actions[1]
+    batch_append = actions[0]
+    refused = actions[5]
+    set_again = Action("set_again", "set_value", "items", set_value.make)
+
+    @contextlib.contextmanager
+    def opener(_ctx: Any, _doc_type: str) -> Iterator[_FakeDoc]:
+        yield _FakeDoc(_initial_state())
+
+    suite = AppSuite(
+        doc_type="fake",
+        app=app,
+        actions=(set_value, set_again, batch_append),
+        make_preparer=lambda _ctx, d: d.reset,
+        sample_snapshot=_initial_state,
+    )
+    cleaned: list[str] = []
+
+    def tracking_clean(*args: Any, **kwargs: Any) -> Any:
+        cleaned.append(args[3].name)
+        return run_clean_action(*args, **kwargs)
+
+    with (
+        patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=_fake_execute_tool),
+        patch("tests.edit_checks.runner.run_clean_action", side_effect=tracking_clean),
+    ):
+        problems = run_generic_faults_smoke(object(), [suite], doc_opener=opener)
+    assert problems == []
+    assert "set_again" not in cleaned
+
+    save_calls: list[int] = []
+    orig_save = app.save_snapshots
+
+    def tracking_save(ctx: Any, doc: _FakeDoc) -> dict[str, dict[str, Any]]:
+        save_calls.append(1)
+        return orig_save(ctx, doc)
+
+    save_suite = AppSuite(
+        doc_type="fake",
+        app=replace(app, save_snapshots=tracking_save),
+        actions=(batch_append,),
+        make_preparer=lambda _ctx, d: d.reset,
+        sample_snapshot=_initial_state,
+    )
+    with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=_fake_execute_tool):
+        assert run_generic_faults_smoke(
+            object(),
+            [save_suite],
+            faults=[GENERIC_FAULTS_BY_NAME["nothing_done"]],
+            doc_opener=opener,
+        ) == []
+    assert save_calls == []
+
+    refused_suite = AppSuite(
+        doc_type="fake",
+        app=app,
+        actions=(refused,),
+        make_preparer=lambda _ctx, d: d.reset,
+        sample_snapshot=_initial_state,
+    )
+    with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=_fake_execute_tool):
+        missing = run_generic_faults_smoke(object(), [refused_suite], doc_opener=opener)
+    for fault in GENERIC_FAULTS:
+        assert any(fault.name in problem for problem in missing)
 
 
 def test_target_keys_prevent_false_wrong_place_and_half_done_and_support_style_with_content() -> None:
