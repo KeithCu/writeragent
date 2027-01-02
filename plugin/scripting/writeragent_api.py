@@ -142,8 +142,10 @@ def _raise_keyed_failure(res: Any, name: str, list_call: Callable[[], Any]) -> N
     absence via list_call before raising KeyError; otherwise they raise the
     original tool failure.
     """
-    # REFS_WOULD_BREAK proves the item exists (e.g. case-mismatched sheet key);
-    # USER_STOPPED must propagate immediately without a follow-up list RPC.
+    # These codes never mean a missing key, so they skip the list call.
+    # REFS_WOULD_BREAK proves the item exists (e.g. case-mismatched sheet key).
+    # After USER_STOPPED an in-process list call can still succeed without the
+    # name, which would turn Stop into a KeyError that except KeyError handles.
     if isinstance(res, dict) and res.get("code") in ("REFS_WOULD_BREAK", "USER_STOPPED"):
         raise _tool_failure(res)
     try:
