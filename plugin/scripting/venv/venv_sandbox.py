@@ -1050,16 +1050,24 @@ _NUMPY_DEFAULT_PRINTOPTIONS: dict[str, Any] = {
     "legacy": False,
     "override_repr": None,
 }
+_NUMPY_DEFAULT_BUFSIZE = 8192
+
+
 @dataclass(frozen=True)
 class _IsolatedLibrarySnapshot:
     pandas_options: dict[str, Any] | None
     mpl_params: dict[str, Any] | None
     numpy_err: dict[str, str] | None
     numpy_printoptions: dict[str, Any] | None
+    numpy_bufsize: int | None
+    numpy_errcall: Any
+    scipy_special_err: dict[str, str] | None
     sklearn_config: dict[str, Any] | None
     decimal_live_context: decimal.Context
     decimal_context: decimal.Context
     decimal_default_context: decimal.Context
+    decimal_basic_context: decimal.Context
+    decimal_extended_context: decimal.Context
     warning_filters: list[Any]
     calendar_firstweekday: int
 
@@ -1142,6 +1150,8 @@ def _begin_isolated_library_guard() -> None:
         mpl_params = {k: list(v) if isinstance(v, list) else v for k, v in mpl_mod.rcParams.copy().items()}
     numpy_err = None
     numpy_printoptions = None
+    numpy_bufsize = None
+    numpy_errcall = None
     np_mod = sys.modules.get("numpy")
     if np_mod is not None:
         numpy_err = dict(np_mod.geterr())
@@ -1149,6 +1159,12 @@ def _begin_isolated_library_guard() -> None:
             k: dict(v) if isinstance(v, dict) else v
             for k, v in np_mod.get_printoptions().items()
         }
+        numpy_bufsize = np_mod.getbufsize()
+        numpy_errcall = np_mod.geterrcall()
+    scipy_special_err = None
+    scipy_special_mod = sys.modules.get("scipy.special")
+    if scipy_special_mod is not None:
+        scipy_special_err = dict(scipy_special_mod.geterr())
     sklearn_config = None
     sklearn_mod = sys.modules.get("sklearn")
     if sklearn_mod is not None:
@@ -1159,10 +1175,15 @@ def _begin_isolated_library_guard() -> None:
         mpl_params=mpl_params,
         numpy_err=numpy_err,
         numpy_printoptions=numpy_printoptions,
+        numpy_bufsize=numpy_bufsize,
+        numpy_errcall=numpy_errcall,
+        scipy_special_err=scipy_special_err,
         sklearn_config=sklearn_config,
         decimal_live_context=live_decimal_ctx,
         decimal_context=live_decimal_ctx.copy(),
         decimal_default_context=decimal.DefaultContext.copy(),
+        decimal_basic_context=decimal.BasicContext.copy(),
+        decimal_extended_context=decimal.ExtendedContext.copy(),
         warning_filters=list(warnings.filters),
         calendar_firstweekday=calendar.firstweekday(),
     )
@@ -1172,9 +1193,10 @@ def _restore_isolated_library_settings() -> None:
     """Put process-global library settings back after an isolated cell.
 
     A third-party library that was not imported when the cell started is reset
-    if the cell imported it: pandas options, numpy error/print settings, and
-    scikit-learn config to their defaults, matplotlib rcParams to the settings
-    loaded at import. Nothing is imported just to reset.
+    if the cell imported it: pandas options, numpy error/print/buffer/errcall
+    settings, scipy.special error settings, and scikit-learn config to their
+    defaults, matplotlib rcParams to the settings loaded at import. Nothing is
+    imported just to reset.
     """
     snapshot = _ISOLATED_LIBRARY_SNAPSHOT
     if snapshot is None or RUNNER.still_running():
@@ -1216,6 +1238,23 @@ def _restore_isolated_library_settings() -> None:
             target_opts = snapshot.numpy_printoptions
         if _dict_differs_by_id(current_opts, target_opts):
             np_mod.set_printoptions(**target_opts)
+        target_bufsize = _NUMPY_DEFAULT_BUFSIZE if snapshot.numpy_bufsize is None else snapshot.numpy_bufsize
+        np_mod.setbufsize(target_bufsize)
+        # Compare by identity so a custom error handler with a raising __ne__ cannot fail restore.
+        if np_mod.geterrcall() is not snapshot.numpy_errcall:
+            np_mod.seterrcall(snapshot.numpy_errcall)
+    scipy_special_mod = sys.modules.get("scipy.special")
+    if scipy_special_mod is not None:
+        current_sc_err = scipy_special_mod.geterr()
+        if snapshot.scipy_special_err is None:
+            # Defaults are "ignore" for every category except "memory"; a fresh thread cannot
+            # supply them because the settings are per thread only from scipy 1.16.
+            target_sc_err = {k: "raise" if k == "memory" else "ignore" for k in current_sc_err}
+        else:
+            target_sc_err = snapshot.scipy_special_err
+        sc_changes = {k: v for k, v in target_sc_err.items() if current_sc_err.get(k) != v}
+        if sc_changes:
+            scipy_special_mod.seterr(**sc_changes)
     sklearn_mod = sys.modules.get("sklearn")
     if sklearn_mod is not None:
         current_config = sklearn_mod.get_config()
@@ -1233,6 +1272,8 @@ def _restore_isolated_library_settings() -> None:
     decimal.setcontext(snapshot.decimal_live_context)
     _restore_decimal_context(snapshot.decimal_live_context, snapshot.decimal_context)
     _restore_decimal_context(decimal.DefaultContext, snapshot.decimal_default_context)
+    _restore_decimal_context(decimal.BasicContext, snapshot.decimal_basic_context)
+    _restore_decimal_context(decimal.ExtendedContext, snapshot.decimal_extended_context)
     saved_filters = snapshot.warning_filters
     import_added = import_warning_filters()
     target_filters = [*import_added, *saved_filters] if import_added else saved_filters
