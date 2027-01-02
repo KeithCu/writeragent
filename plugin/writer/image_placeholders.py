@@ -404,13 +404,15 @@ def carries_frame_object(carried_ids: frozenset[str], name: str) -> bool:
 def dispose_rebuilt_frames(text_range: Any, prepared: str) -> None:
     """Dispose frames in *text_range* whose wrappers remain in *prepared* so HTML import replaces them.
 
-    ``keep_placeholder_images`` has already swapped unchanged frame wrappers for markers in
-    *prepared*, so any wrapper still present in *prepared* was edited and will be rebuilt by
-    the HTML import. Disposing the matching live object first keeps an edited text box or
-    floating formula from landing beside the original on ranges where LibreOffice's delete
-    leaves the anchor intact (``IsSelectFrameAnchoredAtPara`` and
-    ``IsDestroyFrameAnchoredAtChar``, ``sw/source/core/undo/undobj.cxx``). Call only when
-    Track Changes is off.
+    ``keep_placeholder_images`` has already swapped uniquely matched unchanged frame wrappers
+    for markers in *prepared*, so any wrapper still present in *prepared* was either edited
+    or has an id shared by several objects in the range and will be rebuilt by the HTML
+    import. Disposing the matching live object first keeps an edited text box or floating
+    formula from landing beside the original on ranges where LibreOffice's delete leaves the
+    anchor intact (``IsSelectFrameAnchoredAtPara`` and ``IsDestroyFrameAnchoredAtChar``,
+    ``sw/source/core/undo/undobj.cxx``). Call only when Track Changes is off: ``dispose()`` is
+    not a tracked deletion, so Reject All would drop the rebuilt frame with the inserted text
+    and leave no original behind.
     """
     rebuilt = carried_frame_ids(prepared)
     if not rebuilt:

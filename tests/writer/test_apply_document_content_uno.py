@@ -4566,12 +4566,12 @@ def test_search_rewrite_with_edited_frame_or_math_imports_edit_uno(ctx, doc):
         frames.getByIndex(i).getText().getString()
         for i in range(frames.getCount())
     ]
-    assert any("FINAL" in t for t in frame_texts), frame_texts
+    assert frame_texts == ["FINAL"], frame_texts
     formulas = [
         read_starmath(doc.getEmbeddedObjects().getByName(n))
         for n in doc.getEmbeddedObjects().getElementNames()
     ]
-    assert any("2" in f for f in formulas), formulas
+    assert len(formulas) == 1 and "2" in formulas[0], formulas
 
 
 @native_test

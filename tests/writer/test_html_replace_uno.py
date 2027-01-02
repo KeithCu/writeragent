@@ -1169,7 +1169,7 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
     assert _dp_names() == ["KeepBox", "OtherBox"], _dp_names()
     assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box CHANGED"
 
-    # 6d. Same partial-body edit with AT_CHARACTER frame at paragraph start, and via target="selection".
+    # 6d. Same partial-body edit: AT_CHARACTER frame at paragraph start via search, and AT_PARAGRAPH via selection.
     _seed(body, ("Intro", "Solo", "Tail"), "frame", anchor_para=1)
     doc.getTextFrames().getByName("KeepBox").AnchorType = AT_CHARACTER
     read = get_tool.execute(tctx, scope="full")
@@ -1201,6 +1201,29 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
     assert _dp_names() == ["KeepBox"], _dp_names()
     assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box text"
     assert body.getString() == "Intro\nSolo\nTail"
+
+    # 6e. Track Changes on: rejecting a partial-body edited text box restores the original frame.
+    for target in ("search", "selection"):
+        _seed(body, ("Intro", "Solo", "Tail"), "frame", anchor_para=1)
+        read = get_tool.execute(tctx, scope="full")
+        assert read.get("status") == "ok", read
+        para_html = re.sub(r"<p\b[^>]*>Intro</p>\s*", "", read["content"])
+        para_html = re.sub(r"\s*<p\b[^>]*>Tail</p>", "", para_html).strip()
+        edited_para_html = para_html.replace("Box text", "Box CHANGED")
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            if target == "selection":
+                doc.getCurrentController().select(find_first(doc, "Solo"))
+                res = apply_tool.execute(tctx, target="selection", content=edited_para_html)
+            else:
+                res = apply_tool.execute(tctx, target="search", old_content="Solo", content=edited_para_html)
+            assert res.get("status") == "ok", (target, res)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        reject_all_changes(doc, ctx)
+        assert _dp_names() == ["KeepBox"], (target, _dp_names())
+        assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box text", target
+        assert body.getString() == "Intro\nSolo\nTail", (target, repr(body.getString()))
 
     # 7. Whole body holding a TextSection and AT_PARAGRAPH frame replaced with HTML returns ok (no crash).
     _seed(body, ("Aa", "Bb", "Cc"), "frame", anchor_para=0)
