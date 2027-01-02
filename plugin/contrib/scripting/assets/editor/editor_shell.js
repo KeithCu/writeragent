@@ -293,6 +293,15 @@
     updateDataBindingEnabled();
   }
 
+  function nextRequest() {
+    saveRequestSeq += 1;
+    return saveRequestSeq;
+  }
+
+  function releasesSaveLock(msg) {
+    return msg.action !== "run" && (msg.reply_to === undefined || msg.reply_to === null || lockedSaveRequest === null || msg.reply_to === lockedSaveRequest);
+  }
+
   function lockForRequestedSave(requestId) {
     if (requestedSave) {
       setSavePendingLoad(true, requestId);
@@ -370,7 +379,7 @@
                   setRunButtonRunning(false);
                 }
                 // A Run never takes the requested-Save lock, so only the Save's own reply or the load releases it.
-                if (msg.action !== "run" && (msg.reply_to === undefined || msg.reply_to === null || lockedSaveRequest === null || msg.reply_to === lockedSaveRequest)) {
+                if (releasesSaveLock(msg)) {
                   setSavePendingLoad(false);
                 }
                 var dataInput = getDataBindingInput();
@@ -411,7 +420,7 @@
                   setRunButtonRunning(false);
                 }
                 // A Run never takes the requested-Save lock, so only the Save's own reply, an untagged error, or the load releases it.
-                if (msg.action !== "run" && (msg.reply_to === undefined || msg.reply_to === null || lockedSaveRequest === null || msg.reply_to === lockedSaveRequest)) {
+                if (releasesSaveLock(msg)) {
                   setSavePendingLoad(false);
                 }
                 setStatus(formatErrorMessage(msg), "error");
@@ -467,7 +476,8 @@
     },
     setSavePendingLoad: setSavePendingLoad,
     lockForRequestedSave: lockForRequestedSave,
-    forgetRunSnapshot: forgetRunSnapshot
+    forgetRunSnapshot: forgetRunSnapshot,
+    nextRequest: nextRequest
   };
 
   function captureSnapshot(code, request) {
@@ -516,13 +526,12 @@
     }
     var code = getEditorCode();
     if (window.pywebview && window.pywebview.api) {
+      var req = nextRequest();
       if (currentMode === "run_script" && window.pywebview.api.notify_save_script) {
         forgetRunSnapshot();
-        saveRequestSeq += 1;
-        var plainReq = saveRequestSeq;
-        lastSaveSnapshot = captureSnapshot(code, plainReq);
-        window.pywebview.api.notify_save_script(code, sessionId, currentMode, sessionTarget, window.waShownScript(), plainReq);
-        lockForRequestedSave(plainReq);
+        lastSaveSnapshot = captureSnapshot(code, req);
+        window.pywebview.api.notify_save_script(code, sessionId, currentMode, sessionTarget, window.waShownScript(), req);
+        lockForRequestedSave(req);
         setStatus(t("saving", "Saving…"), "");
         return;
       }
@@ -536,8 +545,6 @@
       // =PY($A$1). Same rule as cell_editor_ui._save.
       var dataBinding = (followCodeRef || !saveAsPlain) ? (input ? input.value.trim() : "") : "";
       forgetRunSnapshot();
-      saveRequestSeq += 1;
-      var req = saveRequestSeq;
       lastSaveSnapshot = captureSnapshot(code, req);
       window.pywebview.api.notify_save(code, saveAsPlain, dataBinding, "cell_save", sessionId, currentMode, sessionTarget, null, req);
       lockForRequestedSave(req);

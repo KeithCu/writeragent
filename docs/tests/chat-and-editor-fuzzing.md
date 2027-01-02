@@ -109,6 +109,7 @@ Many failures were false alarms: the check was too strict, or the pretend person
 These take a lot of bad luck, so they were left alone:
 
 - Text typed in the split second in which LibreOffice opens another script is lost.
+- A window that was just saved can get the unsaved question when LibreOffice opens another script before the window has seen that Save's answer.
 - When two scripts are opened quickly while LibreOffice is busy, and the first question is answered Save and the second Don't save, the window can end on the first script instead of the second.
 - Save right after Delete, while LibreOffice is busy, brings the script back, and the window shows another one.
 - Close, while a save and the next opening are both waiting, can leave a window that no longer belongs to LibreOffice.

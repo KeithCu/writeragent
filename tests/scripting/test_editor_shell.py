@@ -1813,3 +1813,48 @@ def test_editor_shell_notify_dirty_carries_increasing_seq() -> None:
     )
     dirty_events = [m for m in out["sent"] if isinstance(m, dict) and "seq" in m]
     assert dirty_events == [{"dirty": True, "seq": 1}, {"dirty": False, "seq": 2}, {"dirty": True, "seq": 3}]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_shell_save_error_does_not_collide_with_save_as_request_id() -> None:
+    out = _run_shell_scenario(
+        """
+        backend.focus = () => {};
+        win.pywebview.api.notify_dirty = (dirty) => sent.push({type: "dirty", dirty});
+        win.pywebview.api.notify_save_script = (code, _sid, _mode, _target, name, req) => {
+          sent.push({type: "shell_save", name, req});
+        };
+        win.pywebview.api.save_script = (name, code, origin, requested, _sid, request) => {
+          lastReq = request;
+          sent.push({type: "save_script", name, code, request});
+        };
+        await deliver({type: "load", mode: "run_script", code: "", selected_script_name: "", session_id: "s1"});
+        await deliver({type: "scripts_list", session_id: "s1", sections: [], selected_script_name: ""});
+        type("mine");
+        el("btn-save").click();
+        el("btn-save-as").click();
+        el("new-script-name-input").value = "X";
+        el("btn-new-script-create").click();
+        const shellReq = sent.find((m) => m.type === "shell_save").req;
+        await deliver({type: "error", session_id: "s1", action: "save", reply_to: shellReq, message: "No script is selected."});
+        sent.push({type: "after_error", shown: win.waShownScript()});
+        await deliver({
+          type: "scripts_list",
+          session_id: "s1",
+          reply_to: lastReq,
+          sections: [{"id": "user", "title": "My Scripts", "scripts": {"X": "mine"}}],
+          selected_script_name: "X",
+          status_ok_text: "Saved",
+        });
+        sent.push({type: "after_list", value: win.editor.getValue(), shown: win.waShownScript(), dirty: win.waEditorUi.isDirty()});
+        """,
+        include_scripts_manager=True,
+    )
+    dicts = [m for m in out["sent"] if isinstance(m, dict)]
+    shell_save = next(m for m in dicts if m.get("type") == "shell_save")
+    save_as = next(m for m in dicts if m.get("type") == "save_script")
+    after_error = next(m for m in dicts if m.get("type") == "after_error")
+    after_list = next(m for m in dicts if m.get("type") == "after_list")
+    assert shell_save["req"] != save_as["request"]
+    assert after_error == {"type": "after_error", "shown": "X"}
+    assert after_list == {"type": "after_list", "value": "mine", "shown": "X", "dirty": False}
