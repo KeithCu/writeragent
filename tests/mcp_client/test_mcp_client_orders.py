@@ -466,9 +466,9 @@ def test_planted_unknown_session_only_404() -> None:
     # Seed 7 uses sessions, answers unknown ids with 400, and restarts.
     with planted(
         mcp_client.McpServerConnection,
-        "_request_locked",
-        "if e.status not in (400, 404) or not self._session_id:",
-        "if e.status != 404 or not self._session_id:",
+        "_is_stale_session",
+        "return exc.status in (400, 404) and bool(self._session_id)",
+        "return exc.status == 404 and bool(self._session_id)",
     ):
         with pytest.raises(OrderFailure, match="returned HTTP 400 for tools/list"):
             _run_client_orders([7], respect_env=False)
@@ -478,9 +478,9 @@ def test_planted_resend_after_dropped_connection(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(sys.modules[__name__], "_FAULTS", ("hangup_after",))
     with planted(
         mcp_client.McpServerConnection,
-        "_request_locked",
-        "if e.status not in (400, 404) or not self._session_id:",
-        "if not isinstance(e.__cause__, ConnectionError) and (e.status not in (400, 404) or not self._session_id):",
+        "_is_stale_session",
+        "return exc.status in (400, 404) and bool(self._session_id)",
+        "return isinstance(exc.__cause__, ConnectionError) or (exc.status in (400, 404) and bool(self._session_id))",
     ):
         with pytest.raises(OrderFailure, match="ran 2 times|ran but error code"):
             _run_client_orders(list(range(8)), respect_env=False)

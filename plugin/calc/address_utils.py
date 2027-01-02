@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 from plugin.framework.deal_shim import DEAL_MAX_CELL_REF, DEAL_MAX_COL_INDEX, DEAL_MAX_COL_LETTERS, DEAL_MAX_ROW_INDEX, ascii_bounded, deal, inverse_ensure
+from plugin.framework.errors import CalcError
 
 # Calc grid limits (0-based: col 0..16383 is A..XFD, row 0..1048575 is 1..1048576).
 # These are physical Calc sheet limits, not the reduced bounds in deal_shim.
@@ -523,3 +524,17 @@ def axis_range_bounds(address: str) -> tuple[tuple[int, int], tuple[int, int]] |
     if 0 <= r0 <= MAX_ROW and 0 <= r1 <= MAX_ROW:
         return (0, r0), (MAX_COL, r1)
     return None
+
+
+def check_sheet_bounds(start_col: int, start_row: int, rows: int, cols: int) -> None:
+    """Refuse a rectangle whose bottom-right cell is past Calc's last column or row."""
+    if start_col + cols - 1 > MAX_COL:
+        raise CalcError(
+            f"{cols} column(s) starting at column {index_to_column(start_col)} passes Calc's last column ({index_to_column(MAX_COL)}).",
+            code="INVALID_PARAM",
+        )
+    if start_row + rows - 1 > MAX_ROW:
+        raise CalcError(
+            f"{rows} row(s) starting at row {start_row + 1} passes Calc's last row ({MAX_ROW + 1}).",
+            code="INVALID_PARAM",
+        )

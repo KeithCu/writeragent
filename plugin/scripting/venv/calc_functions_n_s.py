@@ -77,6 +77,7 @@ from .calc_functions_util import (
     parse_number_text,
     pearson_covar,
     text_to_serial,
+    time_part,
     parse_weekend,
     propagate_errors,
     py_str,
@@ -159,6 +160,7 @@ __all__ = [
     "searching",
     "sec",
     "sech",
+    "second",
     "sequence",
     "seriessum",
     "skew",
@@ -984,6 +986,12 @@ def rsq(data_y: Any, data_x: Any) -> float | str:
     # Pearson's r, squared (ScRSQ -> ScPearson, interpr3.cxx).
     r = pearson(data_y, data_x)
     return r if isinstance(r, str) else r * r
+
+
+@propagate_errors
+def second(serial: Any) -> float:
+    """SECOND of a time serial, or of text Calc reads as a time or number."""
+    return time_part(serial, "second")
 
 
 @propagate_errors

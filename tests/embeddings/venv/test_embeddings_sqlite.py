@@ -588,3 +588,89 @@ def test_diff_chunk_rows_detects_change_and_delete(tmp_path):
     assert to_delete == [
         {"doc_url": "file:///a.odt", "para_index": 2, "char_start": 0, "char_end": 4}
     ]
+
+
+def test_delete_chunk_ids_skips_vec_when_with_vec_false_and_import_fails(tmp_path, monkeypatch):
+    """When with_vec=False and sqlite-vec cannot load, chunk rows are still deleted."""
+    db_path = tmp_path / "corpus.db"
+    conn = embeddings_sqlite.connect_corpus_db(db_path)
+    try:
+        embeddings_sqlite.ensure_schema(conn, dim=2, with_fts=False, with_vec=True, model="m1")
+        cid = embeddings_sqlite.upsert_chunk_with_vector(
+            conn,
+            {
+                "doc_url": "file:///a.odt",
+                "para_index": 0,
+                "char_start": 0,
+                "char_end": 5,
+                "content_hash": "h0",
+                "text": "alpha",
+                "file_mtime": 1.0,
+            },
+            [1.0, 0.0],
+            model="m1",
+            with_fts=False,
+            with_vec=True,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    def _boom():
+        raise ImportError("sqlite-vec is not installed")
+
+    monkeypatch.setattr(embeddings_sqlite, "_import_sqlite_vec", _boom)
+    conn = embeddings_sqlite.connect_corpus_db(db_path)
+    try:
+        embeddings_sqlite.delete_chunk_ids(conn, [cid], with_fts=False, with_vec=False)
+        conn.commit()
+        assert embeddings_sqlite.corpus_chunk_count(conn) == 0
+    finally:
+        conn.close()
+
+
+def test_delete_chunk_ids_cleans_existing_vec_rows_even_when_with_vec_false(tmp_path):
+    """Deleting chunks with with_vec=False still removes matching rows from existing vec tables."""
+    db_path = tmp_path / "corpus.db"
+    conn = embeddings_sqlite.connect_corpus_db(db_path)
+    try:
+        embeddings_sqlite.ensure_schema(conn, dim=2, with_fts=False, with_vec=True, model="m1")
+        ids_to_delete: list[int] = []
+        for idx, (text, vec) in enumerate(
+            [
+                ("del0", [1.0, 0.0]),
+                ("del1", [0.99, 0.01]),
+                ("del2", [0.98, 0.02]),
+                ("live0", [0.9, 0.1]),
+                ("live1", [0.8, 0.2]),
+                ("live2", [0.7, 0.3]),
+            ]
+        ):
+            cid = embeddings_sqlite.upsert_chunk_with_vector(
+                conn,
+                {
+                    "doc_url": "file:///a.odt",
+                    "para_index": idx,
+                    "char_start": 0,
+                    "char_end": len(text),
+                    "content_hash": f"h{idx}",
+                    "text": text,
+                    "file_mtime": 1.0,
+                },
+                vec,
+                model="m1",
+                with_fts=False,
+                with_vec=True,
+            )
+            if text.startswith("del"):
+                ids_to_delete.append(cid)
+        conn.commit()
+
+        embeddings_sqlite.delete_chunk_ids(conn, ids_to_delete, with_fts=False, with_vec=False)
+        conn.commit()
+
+        hits = embeddings_sqlite.vec0_search(conn, [1.0, 0.0], k=3, model="m1")
+    finally:
+        conn.close()
+
+    assert [h["snippet"] for h in hits] == ["live0", "live1", "live2"]

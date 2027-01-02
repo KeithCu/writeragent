@@ -513,7 +513,7 @@ def llama_index_ingest(
     try:
         meta = CorpusMeta.load(meta_path)
         dim = meta.dim if (meta.is_valid and meta.dim > 0) else None
-        ensure_schema(conn, dim=dim, with_fts=build_fts, with_vec=build_vectors and dim is not None)
+        ensure_schema(conn, dim=dim, with_fts=build_fts, with_vec=build_vectors and dim is not None, model=model_name)
 
         if delete_keys:
             delete_paragraph_keys(conn, delete_keys, with_fts=build_fts, with_vec=build_vectors)
