@@ -10,6 +10,8 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 
 def test_get_tool_json_schema_normalizes_nullable_scalars():
     """Verify smolagents get_tool_json_schema normalizes optional parameters to ['type', 'null']."""
@@ -117,3 +119,36 @@ def test_tool_call_observation_json_for_dict_and_list():
     out_none = run_call("c4", "n")
     assert out_none.observation == "None"
     assert out_none.output is None
+
+
+@pytest.mark.parametrize(
+    ("raw_args", "expected"),
+    [
+        ('{"answer": "line 1\nline 2"}', {"answer": "line 1\nline 2"}),
+        ('{"answer": "a\tb\rc"}', {"answer": "a\tb\rc"}),
+        ('{"answer": "line 1\nline 2', '{"answer": "line 1\nline 2'),
+        ('{"answer": "line 1\nline 2"', '{"answer": "line 1\nline 2"'),
+        ('{"answer": "ok",}', '{"answer": "ok",}'),
+    ],
+)
+def test_parse_json_if_needed_control_chars_and_cutoff(raw_args: str, expected: dict[str, str] | str):
+    from plugin.contrib.smolagents.models import parse_json_if_needed
+
+    assert parse_json_if_needed(raw_args) == expected
+
+
+def test_parse_tool_calls_and_text_helper_accept_literal_newline():
+    from plugin.contrib.smolagents.models import ChatMessage, MessageRole, Model, get_tool_call_from_text
+
+    tc = get_tool_call_from_text(
+        '{"name": "final_answer", "arguments": "{\\"answer\\": \\"line 1\nline 2\\"}"}',
+        "name",
+        "arguments",
+    )
+    assert tc.function.arguments == {"answer": "line 1\nline 2"}
+
+    msg = ChatMessage(role=MessageRole.ASSISTANT, content=None, tool_calls=[tc])
+    tc.function.arguments = '{"answer": "a\nb"}'
+    parsed = Model().parse_tool_calls(msg)
+    assert parsed.tool_calls is not None
+    assert parsed.tool_calls[0].function.arguments == {"answer": "a\nb"}
