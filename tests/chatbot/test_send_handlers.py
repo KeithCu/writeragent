@@ -1784,6 +1784,7 @@ def test_agent_backend_worker_does_not_call_get_document_type():
 
 class _RecordingSession:
     def __init__(self):
+        self.session_id = None
         self.messages = [{"role": "system", "content": "s"}]
         self.stored = []
 
@@ -2968,3 +2969,52 @@ def test_ok_mode_null_result_does_not_print_none():
 
     panel.session.add_assistant_message.assert_not_called()
     assert "None" not in "".join(panel.responses)
+
+
+def test_send_handlers_mark_untitled_doc_modified_except_librarian():
+    from plugin.chatbot.chat_sidebar_mode import LIBRARIAN_HISTORY_SESSION_ID
+
+    def _untitled_doc():
+        doc = MagicMock()
+        doc.getURL.return_value = ""
+        doc.isModified.return_value = False
+        return doc
+
+    # Direct image send marks an untitled doc modified.
+    panel = DummyChatbotPanel()
+    panel.session = MagicMock(session_id="doc-1")
+    panel._execute_direct_image_effect = MagicMock()
+    img_doc = _untitled_doc()
+    panel._do_send_direct_image("draw a cat", img_doc)
+    img_doc.setModified.assert_called_once_with(True)
+
+    # External agent backend marks an untitled doc modified once the user row is stored.
+    panel = DummyChatbotPanel()
+    panel.session = MagicMock(session_id="doc-2")
+    panel._run_unified_worker_drain_loop = MagicMock()
+    adapter = MagicMock()
+    adapter.is_available.return_value = True
+    agent_doc = _untitled_doc()
+    with (
+        patch("plugin.chatbot.send_handlers.get_backend", return_value=adapter),
+        patch("plugin.chatbot.send_handlers.get_config", return_value="codex"),
+    ):
+        panel._execute_agent_backend_effect("hello", agent_doc, "writer")
+    agent_doc.setModified.assert_called_once_with(True)
+
+    # Document-scoped specialized mode marks an untitled doc modified.
+    panel = DummyChatbotPanel()
+    panel.session = MagicMock(session_id="doc-3_web")
+    panel._execute_web_research_effect = MagicMock()
+    web_doc = _untitled_doc()
+    panel._run_specialized("topic", web_doc, mode="web_research")
+    web_doc.setModified.assert_called_once_with(True)
+
+    # Profile-global Librarian mode must leave an untitled doc unmodified.
+    panel = DummyChatbotPanel()
+    panel.session = MagicMock(session_id=LIBRARIAN_HISTORY_SESSION_ID)
+    panel._librarian_suggested_user_name_fetched = True
+    panel._execute_web_research_effect = MagicMock()
+    lib_doc = _untitled_doc()
+    panel._run_specialized("about me", lib_doc, mode="librarian")
+    lib_doc.setModified.assert_not_called()

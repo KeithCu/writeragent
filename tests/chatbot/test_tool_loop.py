@@ -1359,6 +1359,45 @@ def test_next_tool_caps_group_after_mcp_call_sets_approval() -> None:
     assert len(started) == 1
 
 
+def test_do_send_chat_with_tools_marks_untitled_doc_modified():
+    panel, session = setup_mock_panel()
+    panel.model_selector = None
+    session.session_id = "doc-chat-1"
+    session.refresh_document_context = MagicMock()
+    session.document_context = ""
+    session.add_user_message = MagicMock()
+    mixin = ToolCallingMixin()
+    mixin._panel = panel
+    mixin._start_tool_calling_async = MagicMock()
+
+    fake_config = {
+        "max_tokens": 100,
+        "chat_max_tool_rounds": 3,
+        "model": "gpt-4",
+    }
+    fake_client = MagicMock()
+    fake_client.endpoint.return_value = "https://example.invalid"
+
+    untitled = MagicMock()
+    untitled.getURL.return_value = ""
+    untitled.isModified.return_value = False
+    saved = MagicMock()
+    saved.getURL.return_value = "file:///tmp/existing.odt"
+    saved.isModified.return_value = False
+
+    with (
+        patch("plugin.chatbot.tool_loop.get_api_config", return_value=fake_config),
+        patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
+        patch("plugin.chatbot.tool_loop._ensure_llm_client", return_value=fake_client),
+        patch("plugin.chatbot.tool_loop.model_fetcher.has_native_vision", return_value=False),
+    ):
+        mixin._do_send_chat_with_tools("hi", untitled, "writer")
+        mixin._do_send_chat_with_tools("hi", saved, "writer")
+
+    untitled.setModified.assert_called_once_with(True)
+    saved.setModified.assert_not_called()
+
+
 def test_ensure_llm_client_isolates_consecutive_sends_after_stop() -> None:
     """Stop + immediate send 2 must isolate transport, config, and cancellation scope."""
     from plugin.chatbot.tool_loop import _ensure_llm_client

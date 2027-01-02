@@ -82,6 +82,7 @@ from plugin.chatbot.tool_loop_actions import (
     current_turn,
     finalize_sidebar_assistant_response,
     is_web_research_call,
+    mark_untitled_document_modified,
     note_stop_partial,
     openai_tool_schemas,
     persist_assistant_on_turn,
@@ -693,6 +694,7 @@ class ToolCallingMixin:
                 self._panel,
                 user_transcript_text=user_transcript_text,
             )
+            mark_untitled_document_modified(model, turn_session)
 
         log.info("_do_send: using chat model")
 

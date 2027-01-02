@@ -40,6 +40,7 @@ from plugin.chatbot.tool_loop_actions import (
     clear_pending_audio_wav,
     drop_turn,
     finalize_sidebar_assistant_response,
+    mark_untitled_document_modified,
     send_outcome_is_error,
     send_outcome_terminal_display,
 )
@@ -1619,6 +1620,7 @@ class SendButtonListener(BaseActionListener):
             assign_send_outcome(self, "error")
             return
         self.session.add_user_message(query_text)
+        mark_untitled_document_modified(model, self.session)
         self._append_response(query_text, role="user")
         self._tool_calling._do_send_chat_with_tools(
             query_text, model, doc_type_label, skip_append_user=True
