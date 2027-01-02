@@ -110,6 +110,9 @@ def _accept_message(line: str) -> dict[str, Any] | None:
     so stray stdout does not stop the reader or hang a prompt. A response whose id is not a
     JSON-RPC id type is ignored the same way. Strict ``json.loads`` is used because
     ``safe_json_loads`` would repair a log line into an object.
+    A log prefix may itself contain ``{``. After a failed load the scan advances to the next
+    ``{`` in the remaining text, unless the parse failed at the end of that text: the object
+    was truncated, so a nested object is not the message.
     """
     payload = line.lstrip()
     msg: Any = None
@@ -119,12 +122,16 @@ def _accept_message(line: str) -> dict[str, Any] | None:
             msg = json.loads(payload)
             parsed = True
             break
-        except (ValueError, RecursionError):
-            idx = line.find("{")
-            sliced = line[idx:] if idx > 0 else payload
-            if idx <= 0 or sliced == payload:
+        except json.JSONDecodeError as exc:
+            # The text ran out: a truncated object, so a nested object is not the message.
+            if exc.pos >= len(payload):
                 break
-            payload = sliced
+            idx = payload.find("{", 1)
+            if idx < 0:
+                break
+            payload = payload[idx:]
+        except (ValueError, RecursionError):
+            break
     if not parsed:
         log.debug("Non-JSON output: %s", payload[:200])
         return None
