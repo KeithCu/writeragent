@@ -1051,6 +1051,8 @@ _NUMPY_DEFAULT_PRINTOPTIONS: dict[str, Any] = {
     "override_repr": None,
 }
 _NUMPY_DEFAULT_BUFSIZE = 8192
+
+
 @dataclass(frozen=True)
 class _IsolatedLibrarySnapshot:
     pandas_options: dict[str, Any] | None
@@ -1118,14 +1120,15 @@ def _restore_decimal_context(target: decimal.Context, saved: decimal.Context) ->
     target.traps.update(saved.traps)
 
 
-def _read_thread_default_dict(reader: Callable[[], dict[str, Any]], thread_name: str) -> dict[str, Any]:
-    """Read thread-local library defaults (including env overrides) from a fresh thread."""
+def _sklearn_default_config(sklearn_mod: Any) -> dict[str, Any]:
+    """Read sklearn's real defaults (including SKLEARN_* env vars) from a fresh thread."""
     box: list[dict[str, Any]] = []
 
     def read() -> None:
-        box.append(dict(reader()))
+        box.append(dict(sklearn_mod.get_config()))
 
-    thread = threading.Thread(target=read, name=thread_name)  # nosemgrep: raw-uno-thread-ban
+    # sklearn stores active config per thread, so a new thread sees the import-time defaults.
+    thread = threading.Thread(target=read, name="sklearn-default-config")  # nosemgrep: raw-uno-thread-ban
     thread.start()
     thread.join()
     return box[0]
@@ -1156,7 +1159,7 @@ def _begin_isolated_library_guard() -> None:
             k: dict(v) if isinstance(v, dict) else v
             for k, v in np_mod.get_printoptions().items()
         }
-        numpy_bufsize = int(np_mod.getbufsize())
+        numpy_bufsize = np_mod.getbufsize()
         numpy_errcall = np_mod.geterrcall()
     scipy_special_err = None
     scipy_special_mod = sys.modules.get("scipy.special")
@@ -1236,19 +1239,19 @@ def _restore_isolated_library_settings() -> None:
         if _dict_differs_by_id(current_opts, target_opts):
             np_mod.set_printoptions(**target_opts)
         target_bufsize = _NUMPY_DEFAULT_BUFSIZE if snapshot.numpy_bufsize is None else snapshot.numpy_bufsize
-        if np_mod.getbufsize() != target_bufsize:
-            np_mod.setbufsize(target_bufsize)
+        np_mod.setbufsize(target_bufsize)
         # Compare by identity so a custom error handler with a raising __ne__ cannot fail restore.
         if np_mod.geterrcall() is not snapshot.numpy_errcall:
             np_mod.seterrcall(snapshot.numpy_errcall)
     scipy_special_mod = sys.modules.get("scipy.special")
     if scipy_special_mod is not None:
         current_sc_err = scipy_special_mod.geterr()
-        target_sc_err = (
-            _read_thread_default_dict(scipy_special_mod.geterr, "scipy-special-default-err")
-            if snapshot.scipy_special_err is None
-            else snapshot.scipy_special_err
-        )
+        if snapshot.scipy_special_err is None:
+            # Defaults are "ignore" for every category except "memory"; a fresh thread cannot
+            # supply them because the settings are per thread only from scipy 1.16.
+            target_sc_err = {k: "raise" if k == "memory" else "ignore" for k in current_sc_err}
+        else:
+            target_sc_err = snapshot.scipy_special_err
         sc_changes = {k: v for k, v in target_sc_err.items() if current_sc_err.get(k) != v}
         if sc_changes:
             scipy_special_mod.seterr(**sc_changes)
@@ -1256,7 +1259,7 @@ def _restore_isolated_library_settings() -> None:
     if sklearn_mod is not None:
         current_config = sklearn_mod.get_config()
         target_config = (
-            _read_thread_default_dict(sklearn_mod.get_config, "sklearn-default-config")
+            _sklearn_default_config(sklearn_mod)
             if snapshot.sklearn_config is None
             else snapshot.sklearn_config
         )

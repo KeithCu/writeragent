@@ -3233,7 +3233,7 @@ def test_isolated_first_numpy_and_sklearn_import_restore_defaults() -> None:
     pytest.importorskip("sklearn")
     out = _run_fresh_sandbox_script(
         """
-np_first = run("import numpy as np\\nnp.seterr(all='raise')\\nnp.set_printoptions(precision=2)\\nnp.setbufsize(4096)\\nnp.seterrcall(lambda e, f: None)\\nresult = [np.geterr()['divide'], np.get_printoptions()['precision'], np.getbufsize(), np.geterrcall() is not None]")
+np_first = run("pd = st = plt = 0\\nimport numpy as np\\nnp.seterr(all='raise')\\nnp.set_printoptions(precision=2)\\nnp.setbufsize(4096)\\nnp.seterrcall(lambda e, f: None)\\nresult = [np.geterr()['divide'], np.get_printoptions()['precision'], np.getbufsize(), np.geterrcall() is not None]")
 np_second = run("import numpy as np\\nresult = [np.geterr()['divide'], np.get_printoptions()['precision'], np.getbufsize(), np.geterrcall() is not None]")
 sk_first = run("import sklearn\\nsklearn.set_config(transform_output='pandas')\\nresult = sklearn.get_config()['transform_output']")
 sk_second = run("import sklearn\\nresult = sklearn.get_config()['transform_output']")
@@ -3255,7 +3255,7 @@ def test_isolated_first_scipy_special_import_restores_defaults() -> None:
     pytest.importorskip("scipy")
     out = _run_fresh_sandbox_script(
         """
-first = run("import scipy.special as sc\\nsc.seterr(singular='raise')\\nresult = sc.geterr()['singular']")
+first = run("import scipy.stats as st\\nimport scipy.special as sc\\nsc.seterr(singular='raise')\\nresult = sc.geterr()['singular']")
 second = run("import scipy.special as sc\\nresult = sc.geterr()['singular']")
 print(json.dumps({"first": first, "second": second}))
 """
