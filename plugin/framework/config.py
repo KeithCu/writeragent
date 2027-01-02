@@ -44,9 +44,10 @@ Concurrency: ``save`` holds ``_config_write_lock`` (an ``RLock``) across the
 JSON read, merge, validate, and file write, and never across OS keystore
 calls. Patches containing secret keys take ``_secret_write_lock`` first,
 validate the patch against a snapshot before any keystore write or delete,
-resolve keystore writes/deletes outside ``_config_write_lock``, and then
+resolve keystore writes (deferring deletes) outside ``_config_write_lock``,
 commit under ``_config_write_lock`` (``_secret_write_lock`` ->
-``_config_write_lock``). ``update_config_mapping`` holds
+``_config_write_lock``), and run deferred keystore deletes after the commit
+succeeds. ``update_config_mapping`` holds
 ``_config_write_lock`` across read, mutate, and commit, and forbids secret
 keys; ``migrate_secrets_to_keystore`` holds ``_secret_write_lock`` across
 commit and orphan deletes. Values for ``api_keys_by_endpoint``,
@@ -423,17 +424,27 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
     if not os.path.exists(config_file_path):
         return {}
 
-    current_time = time.time()
+    current_time = time.monotonic()
+    # Writes and validation (fail_on_unrepairable=True) skip the TTL fast path
+    # so they always stat the live file rather than merging onto a stale cache.
+    # mtime_last_checked == 0.0 means "never checked" (or expired by callers
+    # such as migrate_secrets_to_keystore); checking > 0.0 keeps that distinct
+    # when time.monotonic() is still under 2.0 s shortly after boot.
     # Check the timestamp before reading data so a concurrent reload that stores
     # data before advancing mtime_last_checked cannot be observed out of order.
-    if (current_time - _cache.mtime_last_checked) < 2.0:
+    if not fail_on_unrepairable and _cache.mtime_last_checked > 0.0 and (current_time - _cache.mtime_last_checked) < 2.0:
         cached = _cache.data
         if cached is not None:
             return cached
 
     with _config_write_lock:
-        current_time = time.time()
-        if _cache.data is not None and (current_time - _cache.mtime_last_checked) < 2.0:
+        current_time = time.monotonic()
+        if (
+            not fail_on_unrepairable
+            and _cache.data is not None
+            and _cache.mtime_last_checked > 0.0
+            and (current_time - _cache.mtime_last_checked) < 2.0
+        ):
             return _cache.data
 
         stat_id, current_mtime = _config_stat_info(config_file_path)
@@ -682,9 +693,14 @@ def is_secret_patch_key(key: str) -> bool:
     )
 
 
-def _resolve_secret_patch(snapshot: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
-    """Resolve secret writes against the OS keystore outside ``_config_write_lock``."""
+def _resolve_secret_patch(snapshot: dict[str, Any], patch: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Resolve secret writes against the OS keystore outside ``_config_write_lock``.
+
+    Returns ``(resolved_patch, pending_deletes)``; callers delete
+    ``pending_deletes`` only after ``_commit_patch`` writes ``writeragent.json``.
+    """
     resolved: dict[str, Any] = {}
+    pending_deletes: list[str] = []
     for k, v in patch.items():
         if k == "api_keys_by_endpoint" and isinstance(v, dict):
             cur = snapshot.get(k)
@@ -695,15 +711,20 @@ def _resolve_secret_patch(snapshot: dict[str, Any], patch: dict[str, Any]) -> di
                 if secret is _DROP_SLOT:
                     slots[slot_key] = _DROP_SLOT
                 else:
-                    slots[slot_key] = _secret_to_store(api_key_secret_name(slot_key), cur_map.get(slot_key), secret)
+                    slots[slot_key] = _secret_to_store(
+                        api_key_secret_name(slot_key),
+                        cur_map.get(slot_key),
+                        secret,
+                        pending_deletes=pending_deletes,
+                    )
             resolved[k] = slots
         elif _config_schema.is_secret_config_key(k):
-            resolved[k] = _secret_to_store(k, snapshot.get(k), v)
+            resolved[k] = _secret_to_store(k, snapshot.get(k), v, pending_deletes=pending_deletes)
         elif k in _config_schema.SECRET_ENTRY_FIELDS and isinstance(v, dict):
-            resolved[k] = _merge_secret_entries(k, snapshot.get(k), v)
+            resolved[k] = _merge_secret_entries(k, snapshot.get(k), v, pending_deletes=pending_deletes)
         else:
             resolved[k] = v
-    return resolved
+    return resolved, pending_deletes
 
 
 def _merge_patch(loaded: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -770,7 +791,11 @@ def _commit_save(path: str, patch: dict[str, Any]) -> list[tuple[str, Any, Any]]
         # a refused save leaves both the keystore and writeragent.json unchanged.
         # Secret values themselves never fail validation.
         _config_schema.validate(_merge_patch(snapshot, patch))
-        return _commit_patch(path, _resolve_secret_patch(snapshot, patch))
+        resolved, pending_deletes = _resolve_secret_patch(snapshot, patch)
+        effective = _commit_patch(path, resolved)
+        for name in pending_deletes:
+            keystore.delete_secret(name)
+        return effective
 
 
 def _deliver_config_changed(effective: list[tuple[str, Any, Any]], *, event_key: str | None) -> None:
@@ -806,15 +831,25 @@ def api_key_secret_name(slot: str) -> str:
     return f"api_key:{slot}"
 
 
-def _secret_to_store(name: str, current: Any, new: Any) -> str:
-    """Route a secret write through the OS keystore, returning the JSON value to store."""
+def _secret_to_store(
+    name: str,
+    current: Any,
+    new: Any,
+    *,
+    pending_deletes: list[str],
+) -> str:
+    """Route a secret write through the OS keystore, returning the JSON value to store.
+
+    Clears append *name* to *pending_deletes* so callers delete the OS item
+    only after ``_commit_patch`` writes ``writeragent.json``.
+    """
     text = "" if new is None else str(new)
     if keystore.is_ref(text):
         return text
     if keystore.is_ref(current):
         # Settings shows the ref itself when the secret cannot be read, so blank is always an explicit clear.
         if not text:
-            keystore.delete_secret(name)
+            pending_deletes.append(name)
             return ""
         # An equal value keeps the existing ref so save() sees no change and skips
         # OS writes, file writes, config:changed emits, and tunnel restarts.
@@ -846,7 +881,13 @@ def resolve_entry_secret(key: str, entry_name: str, field: str, raw: Any) -> str
     return _resolve_secret(_entry_secret_name(key, entry_name, field), raw)
 
 
-def _merge_secret_entries(key: str, current: Any, new: dict[str, Any]) -> dict[str, Any]:
+def _merge_secret_entries(
+    key: str,
+    current: Any,
+    new: dict[str, Any],
+    *,
+    pending_deletes: list[str],
+) -> dict[str, Any]:
     """Route secret fields inside dict-of-dicts config entries through the OS keystore."""
     fields = _config_schema.SECRET_ENTRY_FIELDS.get(key, ())
     cur_map = current if isinstance(current, dict) else {}
@@ -863,14 +904,20 @@ def _merge_secret_entries(key: str, current: Any, new: dict[str, Any]) -> dict[s
             if field not in updated and field not in old_entry:
                 continue
             secret_name = _entry_secret_name(key, str(name), field)
-            stored = _secret_to_store(secret_name, old_entry.get(field), updated.get(field))
+            stored = _secret_to_store(
+                secret_name,
+                old_entry.get(field),
+                updated.get(field),
+                pending_deletes=pending_deletes,
+            )
             if stored:
                 updated[field] = stored
                 written_secret_names.add(secret_name)
             else:
                 updated.pop(field, None)
         out[name] = updated
-    # Deleting before the file write follows _secret_to_store's own blank-delete.
+    # Defer deleting removed entries' secrets until after _commit_patch writes
+    # writeragent.json, so a failed write never leaves a dangling keystore ref.
     for old_name, old_entry in cur_map.items():
         if old_name in new or not isinstance(old_entry, dict):
             continue
@@ -878,7 +925,7 @@ def _merge_secret_entries(key: str, current: Any, new: dict[str, Any]) -> dict[s
             if keystore.is_ref(old_entry.get(field)):
                 secret_name = _entry_secret_name(key, str(old_name), field)
                 if secret_name not in written_secret_names:
-                    keystore.delete_secret(secret_name)
+                    pending_deletes.append(secret_name)
     return out
 
 
@@ -992,6 +1039,8 @@ def update_config_mapping(key: str, mutate: Callable[[Any], Any], *, event_key: 
     if is_secret_patch_key(key):
         raise ConfigError(f"update_config_mapping does not support secret key {key!r}", code="CONFIG_ERROR")
     with _config_write_lock:
+        # Stat the live file before reading so an external edit within the 2 s TTL is not overwritten.
+        _load(get_config_file_path(), fail_on_unrepairable=True)
         current = get_config(key)
         data = dict(current) if isinstance(current, dict) else {}
         result = mutate(data)
@@ -1101,13 +1150,17 @@ def _normalized_api_key_slot_patch(slots: dict[str, Any]) -> tuple[dict[str, Any
             if val and not keystore.is_ref(val) and slot not in patch:
                 patch[slot] = val
             continue
-        secret = keystore.get_secret(api_key_secret_name(slot)) if keystore.is_ref(val) else val
-        if secret is None and keystore.is_locked(api_key_secret_name(slot)):
-            continue  # Locked orphan: keep it for a later Settings OK.
+        name = api_key_secret_name(slot)
+        if keystore.is_ref(val):
+            secret = keystore.get_secret(name)
+            if secret is None and not keystore.is_confirmed_missing(name):
+                continue  # Locked, failed read, or backend cannot tell locked from missing.
+        else:
+            secret = val
         if secret and not slots.get(norm) and norm not in patch:
             patch[norm] = secret
         if keystore.is_ref(val):
-            orphans.append(api_key_secret_name(slot))
+            orphans.append(name)
         patch[slot] = _DROP_SLOT
     return patch, orphans
 
@@ -1118,6 +1171,10 @@ def migrate_secrets_to_keystore() -> None:
         return
     effective: list[tuple[str, Any, Any]] = []
     with _secret_write_lock:
+        # Expire the TTL cache so migration reads the live file rather than
+        # building a patch from a 2 s-old snapshot without failing on corrupt JSON.
+        with _config_write_lock:
+            _cache.mtime_last_checked = 0.0
         patch: dict[str, Any] = {}
         orphans: list[str] = []
         slots = get_config("api_keys_by_endpoint")

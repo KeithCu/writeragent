@@ -457,7 +457,7 @@ class TestConfigSyncFileIO:
         _cache.mtime_last_checked = 0.0
 
         real_parse = config_mod.parse_config_json_text
-        real_time = config_mod.time.time
+        real_time = config_mod.time.monotonic
         in_parse = threading.Event()
         allow_finish = threading.Event()
         reader_checked = threading.Event()
@@ -493,7 +493,7 @@ class TestConfigSyncFileIO:
         t2 = threading.Thread(target=run_reader)
         with (
             patch("plugin.framework.config.parse_config_json_text", side_effect=paused_parse),
-            patch("plugin.framework.config.time.time", side_effect=tracked_time),
+            patch("plugin.framework.config.time.monotonic", side_effect=tracked_time),
         ):
             t1.start()
             try:
@@ -2680,3 +2680,222 @@ def test_load_renames_plaintext_mixed_case_api_key_slot(tmp_path):
 
         assert api_key_slot_value("https://api.anthropic.com") == "sk-plain-mixed"
         assert get_config("api_keys_by_endpoint") == {"https://api.anthropic.com": "sk-plain-mixed"}
+
+
+def test_save_within_ttl_preserves_external_edit_and_rejects_corrupt_file(tmp_path):
+    """save() and validate_patch() must skip the 2 s TTL cache so writes never clobber edits or corrupt JSON."""
+    from plugin.framework.config import reset_config_for_tests, validate_patch
+
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        cfg_file.write_text(
+            json.dumps({"endpoint": "https://api.example.com/a", "text_model": "model-a"}),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+        assert get_config("text_model") == "model-a"
+
+        # Case A: external edit within 2 s (different size so stat_id changes) is preserved by save().
+        cfg_file.write_text(
+            json.dumps({"endpoint": "https://api.example.com/b", "text_model": "model-b-external"}),
+            encoding="utf-8",
+        )
+        save({"temperature": 0.5})
+        persisted = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert persisted["endpoint"] == "https://api.example.com/b"
+        assert persisted["text_model"] == "model-b-external"
+        assert persisted["temperature"] == 0.5
+
+        # Case B: corrupting the file within 2 s makes save() and validate_patch() raise ConfigError without overwriting.
+        corrupt = "{corrupt broken json!!!"
+        cfg_file.write_text(corrupt, encoding="utf-8")
+        with patch("plugin.framework.config._try_repair_config_dict", return_value=None):
+            with pytest.raises(ConfigError):
+                validate_patch({"temperature": 0.7})
+            with pytest.raises(ConfigError):
+                save({"temperature": 0.7})
+        assert cfg_file.read_text(encoding="utf-8") == corrupt
+
+
+def test_load_ttl_uses_monotonic_clock_not_wall_clock(tmp_path):
+    """A backward wall-clock jump must not pin the 2 s config cache."""
+    from plugin.framework.config import reset_config_for_tests
+
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    mono = [100.0]
+    wall = [1000.0]
+    with (
+        patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)),
+        patch("plugin.framework.config.time.monotonic", side_effect=lambda: mono[0]),
+        patch("plugin.framework.config.time.time", side_effect=lambda: wall[0]),
+    ):
+        cfg_file.write_text(json.dumps({"text_model": "first"}), encoding="utf-8")
+        reset_config_for_tests()
+        assert get_config("text_model") == "first"
+
+        cfg_file.write_text(json.dumps({"text_model": "second-after-jump"}), encoding="utf-8")
+        # Wall clock jumps backwards by an hour while monotonic advances past 2 s.
+        wall[0] = -2600.0
+        mono[0] = 103.0
+        assert get_config("text_model") == "second-after-jump"
+
+
+@pytest.mark.parametrize("reason", ["keystore_error", "cannot_confirm_missing"])
+def test_migrate_keeps_legacy_ref_when_missing_not_confirmed(fake_keystore, reason):
+    """migrate_secrets_to_keystore() must keep legacy refs and keyring items on KeystoreError or libsecret < 0.19.0."""
+    from plugin.framework import keystore
+    from plugin.framework.config import migrate_secrets_to_keystore
+
+    legacy = "https://openrouter.ai/api/v1"
+    legacy_name = f"api_key:{legacy}"
+    ref = keystore.new_ref()
+    fake_keystore.store[legacy_name] = "sk-old"
+    save({"api_keys_by_endpoint": {legacy: ref}})
+    keystore.reset_for_tests(fake_keystore)
+
+    if reason == "keystore_error":
+        fake_keystore.fail_get = True
+    else:
+        fake_keystore.store.pop(legacy_name)
+        fake_keystore.can_confirm_missing = False
+
+    migrate_secrets_to_keystore()
+
+    assert get_config("api_keys_by_endpoint")[legacy] == ref
+    assert fake_keystore.delete_calls == 0
+    if reason == "keystore_error":
+        assert fake_keystore.store[legacy_name] == "sk-old"
+
+
+def test_migrate_drops_legacy_ref_when_confirmed_missing(fake_keystore):
+    """A genuinely missing legacy item on a confirming backend is still cleaned up."""
+    from plugin.framework import keystore
+    from plugin.framework.config import migrate_secrets_to_keystore
+
+    legacy = "https://openrouter.ai/api/v1"
+    save({"api_keys_by_endpoint": {legacy: keystore.new_ref()}})
+    keystore.reset_for_tests(fake_keystore)
+
+    migrate_secrets_to_keystore()
+
+    assert legacy not in get_config("api_keys_by_endpoint")
+
+
+def test_removing_secret_entry_keeps_keystore_item_when_config_write_fails(fake_keystore):
+    """Removing a keyed secret entry must not delete its OS keystore item before writeragent.json is written."""
+    from pathlib import Path
+
+    from plugin.framework.config import get_config_file_path
+
+    save({"mcp_client.servers": {"srv1": {"url": "http://localhost:8000/mcp", "token": "tok-srv1"}}})
+    ref = get_config("mcp_client.servers")["srv1"]["token"]
+    secret_name = "mcp_client.servers:srv1.token"
+    assert fake_keystore.store[secret_name] == "tok-srv1"
+
+    with (
+        patch("plugin.framework.config._write_config_file", side_effect=OSError("disk full")),
+        pytest.raises(ConfigError),
+    ):
+        save({"mcp_client.servers": {}})
+
+    assert fake_keystore.store[secret_name] == "tok-srv1"
+    assert fake_keystore.delete_calls == 0
+    persisted = parse_config_json_text(Path(get_config_file_path()).read_text(encoding="utf-8"))
+    assert persisted["mcp_client.servers"]["srv1"]["token"] == ref
+
+
+@pytest.mark.parametrize("kind", ["server_token", "api_key", "password"])
+def test_clearing_secret_keeps_keystore_item_when_config_write_fails(fake_keystore, kind):
+    """Clearing any keystore-backed secret must not delete the OS item before writeragent.json is written."""
+    from pathlib import Path
+
+    from plugin.framework.config import get_config_file_path
+
+    url = "https://api.example.com"
+    if kind == "server_token":
+        init = {"mcp_client.servers": {"srv1": {"url": "http://localhost:8000/mcp", "token": "tok-srv1"}}}
+        clear = {"mcp_client.servers": {"srv1": {"url": "http://localhost:8000/mcp", "token": ""}}}
+        secret_name = "mcp_client.servers:srv1.token"
+        secret_val = "tok-srv1"
+    elif kind == "api_key":
+        init = {"api_keys_by_endpoint": {url: "sk-1"}}
+        clear = {"api_keys_by_endpoint": {url: ""}}
+        secret_name = f"api_key:{url}"
+        secret_val = "sk-1"
+    else:
+        init = {"mcp.tunnel_provider_token": "tok-tun"}
+        clear = {"mcp.tunnel_provider_token": ""}
+        secret_name = "mcp.tunnel_provider_token"
+        secret_val = "tok-tun"
+
+    save(init)
+    cfg_path = Path(get_config_file_path())
+    file_before = cfg_path.read_text(encoding="utf-8")
+    assert fake_keystore.store[secret_name] == secret_val
+
+    with (
+        patch("plugin.framework.config._write_config_file", side_effect=OSError("disk full")),
+        pytest.raises(ConfigError),
+    ):
+        save(clear)
+
+    assert fake_keystore.store[secret_name] == secret_val
+    assert fake_keystore.delete_calls == 0
+    assert cfg_path.read_text(encoding="utf-8") == file_before
+
+
+def test_migrate_within_ttl_preserves_external_server_and_keyring_item(fake_keystore, tmp_path):
+    """migrate_secrets_to_keystore() must expire the 2 s TTL cache so external entries survive."""
+    from plugin.framework import keystore
+    from plugin.framework.config import migrate_secrets_to_keystore, reset_config_for_tests
+
+    url = "http://localhost:8000/mcp"
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        cfg_file.write_text(
+            json.dumps({"mcp_client.servers": {"s1": {"url": url, "token": "plain1"}}}),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+        assert get_config("mcp_client.servers")["s1"]["token"] == "plain1"
+
+        fake_keystore.store["mcp_client.servers:s2.token"] = "tok2"
+        ref2 = keystore.new_ref()
+        cfg_file.write_text(
+            json.dumps({
+                "mcp_client.servers": {
+                    "s1": {"url": url, "token": "plain1"},
+                    "s2": {"url": url, "token": ref2},
+                },
+            }),
+            encoding="utf-8",
+        )
+        migrate_secrets_to_keystore()
+
+        persisted = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert sorted(persisted["mcp_client.servers"]) == ["s1", "s2"]
+        assert persisted["mcp_client.servers"]["s2"]["token"] == ref2
+        assert fake_keystore.store["mcp_client.servers:s1.token"] == "plain1"
+        assert fake_keystore.store["mcp_client.servers:s2.token"] == "tok2"
+
+
+def test_update_config_mapping_within_ttl_preserves_external_entry(tmp_path):
+    """update_config_mapping() must stat the live file before mutating so external entries survive."""
+    from plugin.framework.config import reset_config_for_tests
+
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        cfg_file.write_text(json.dumps({"audio_support_map": {"a": True}}), encoding="utf-8")
+        reset_config_for_tests()
+        assert get_config("audio_support_map") == {"a": True}
+
+        cfg_file.write_text(
+            json.dumps({"audio_support_map": {"a": True, "external-provider": True}}),
+            encoding="utf-8",
+        )
+        update_config_mapping("audio_support_map", lambda m: m.update(mine=True))
+
+        persisted = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert persisted["audio_support_map"] == {"a": True, "external-provider": True, "mine": True}

@@ -132,7 +132,30 @@ def test_libsecret_without_search_still_reads(monkeypatch):
 
     monkeypatch.setattr(keystore.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLib())
     backend = keystore._LibSecret()
+    assert backend.can_confirm_missing is False
     assert backend.get("missing") is None
+
+
+def test_libsecret_search_error_raises_but_startup_probe_succeeds(monkeypatch):
+    from unittest.mock import MagicMock
+
+    def _failing_search(_sch, _table, _flags, _cancel, err):
+        gerr = keystore._GError(1, 1, b"Timeout was reached")
+        _failing_search.keep = gerr  # keep alive until _g_error_free runs
+        err._obj.contents = gerr
+        return None
+
+    class _FakeLib:
+        def __getattr__(self, item: str):
+            if item == "secret_password_searchv_sync":
+                return _failing_search
+            return MagicMock(return_value=0)
+
+    monkeypatch.setattr(keystore.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLib())
+    backend = keystore._LibSecret()
+    assert backend.can_confirm_missing is True
+    with pytest.raises(keystore.KeystoreError, match="Timeout was reached"):
+        backend.get("api_key:https://openrouter.ai/api/v1")
 
 
 def test_locked_read_does_not_hide_a_key_saved_meanwhile(fake_keystore):
@@ -767,3 +790,29 @@ def test_one_lock_missing_item_does_not_clear_latch(fake_keystore):
     assert keystore.get_secret("missing") is None
     assert fake_keystore.get_calls == before + 1
     assert keystore.is_locked("a") is True
+
+
+def test_is_confirmed_missing_distinguishes_absent_from_error_locked_and_unconfirmable(fake_keystore):
+    assert keystore.is_confirmed_missing("missing") is False
+    assert keystore.get_secret("missing") is None
+    assert keystore.is_confirmed_missing("missing") is True
+
+    fake_keystore.fail_get = True
+    assert keystore.get_secret("errored") is None
+    assert keystore.is_confirmed_missing("errored") is False
+    fake_keystore.fail_get = False
+
+    fake_keystore.store["locked"] = "sk-locked"
+    fake_keystore.locked = True
+    assert keystore.get_secret("locked") is None
+    assert keystore.is_confirmed_missing("locked") is False
+    fake_keystore.locked = False
+
+    # set_secret clears _failed_reads, and delete_secret leaves a confirmed-missing cache entry.
+    assert keystore.set_secret("errored", "sk-recovered") is True
+    assert keystore.is_confirmed_missing("errored") is False
+    keystore.delete_secret("errored")
+    assert keystore.is_confirmed_missing("errored") is True
+
+    fake_keystore.can_confirm_missing = False
+    assert keystore.is_confirmed_missing("missing") is False
