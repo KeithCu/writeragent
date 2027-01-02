@@ -485,6 +485,39 @@ def test_fault_matrix_excludes_checks_that_already_fail_clean() -> None:
     assert outcomes_broken["lost_on_saving"].status == "caught"
 
 
+def test_smoke_rescoring_skips_checks_that_already_fail_clean() -> None:
+    """Smoke must not credit a fault whose catching check already fails on the clean run."""
+    app = _make_fake_app()
+
+    @contextlib.contextmanager
+    def opener(_ctx: Any, _doc_type: str) -> Iterator[_FakeDoc]:
+        yield _FakeDoc(_initial_state())
+
+    def two_step_exec(doc: _FakeDoc, ctx: Any, tool_name: str, args: dict[str, Any], **kw: Any) -> dict[str, Any]:
+        res = _fake_execute_tool(doc, ctx, tool_name, args, **kw)
+        if res.get("status") == "ok":
+            doc.um.push("stray-second-step", doc.state)
+        return res
+
+    set_value = _make_actions()[1]
+    suite = AppSuite(
+        doc_type="fake",
+        app=app,
+        actions=(set_value,),
+        make_preparer=lambda _ctx, d: d.reset,
+        sample_snapshot=_initial_state,
+        known_failures={("set_value", "undo"): "leaves two undo steps"},
+    )
+    with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=two_step_exec):
+        problems = run_generic_faults_smoke(
+            object(),
+            [suite],
+            faults=[GENERIC_FAULTS_BY_NAME["extra_undo_step"]],
+            doc_opener=opener,
+        )
+    assert problems == ["fake / extra_undo_step: no applicable action found"]
+
+
 def test_generic_faults_smoke_requires_every_fault_and_skips_unused_cleans() -> None:
     """Smoke still demands every fault kind, and does not clean an action whose fault is inapplicable."""
     app = _make_fake_app()

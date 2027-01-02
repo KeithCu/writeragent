@@ -24,6 +24,7 @@ from tests.edit_checks.generic_faults import (
     GenericFault,
     can_attempt_fault,
     run_generic_fault,
+    score_fault_status,
 )
 from tests.edit_checks.writer import (
     REFUSED_CALL,
@@ -91,7 +92,7 @@ def _default_doc_opener(ctx: Any, doc_type: str) -> AbstractContextManager[Any]:
 
 
 def _smoke_doc_opener(ctx: Any, doc_type: str) -> AbstractContextManager[Any]:
-    # Writer stays off the shared pool so a style edit cannot leak into a later suite.
+    # Writer stays off the shared pool for the same reason as _default_doc_opener.
     # Calc uses the default hidden pool: the smoke actions undo without needing a view.
     return TestingFactory.native_doc(
         ctx,
@@ -194,6 +195,7 @@ def run_fault_step(
         effective_saved = None
     else:
         effective_saved = initial_saved
+    end_snapshot: list[Any] = []
     outcome = run_generic_fault(
         ctx,
         doc,
@@ -203,8 +205,14 @@ def run_fault_step(
         seed=seed,
         initial_saved=effective_saved,
         baseline_failed=baseline_failed,
+        # Setup calls change *doc*, and a rebuild need not restore everything (Calc keeps column
+        # widths and row heights). Otherwise *doc* still matches *base_open*.
+        initial_snapshot=None if setup_calls or needs_rebuild else base_open,
+        end_snapshot=end_snapshot,
     )
-    return outcome, bool(setup_calls) or _needs_doc_rebuild(doc, app, base_open, outcome.failures)
+    return outcome, bool(setup_calls) or _needs_doc_rebuild(
+        doc, app, base_open, outcome.failures, end_snapshot
+    )
 
 
 def run_fault_matrix(
@@ -251,6 +259,9 @@ def run_fault_matrix(
                         with doc_opener(ctx, suite.doc_type) as fault_doc:
                             fault_prepare = _prepare_for_action(suite, ctx, fault_doc, action.name)
                             fault_prepare()
+                            # check_edits requires initial_snapshot to match this document, which is
+                            # not the clean-run document opened above.
+                            fault_base = suite.app.snapshot(fault_doc)
                             outcome, _fault_rebuild = run_fault_step(
                                 ctx,
                                 fault_doc,
@@ -259,7 +270,7 @@ def run_fault_matrix(
                                 fault,
                                 seed=seed,
                                 initial_saved=base_saved,
-                                base_open=base_open,
+                                base_open=fault_base,
                                 prepare=fault_prepare,
                                 needs_rebuild=False,
                                 baseline_failed=baseline_failed,
@@ -309,27 +320,6 @@ def run_fault_matrix(
                     )
                     outcomes.append(outcome)
     return outcomes
-
-
-def _smoke_fault_status(
-    outcome: FaultOutcome,
-    fault: GenericFault,
-    baseline_failed: frozenset[CheckName],
-) -> tuple[str, str]:
-    """Re-score *outcome* after the clean baseline is known.
-
-    A fault run before the clean pass can credit a check that already fails without the fault.
-    """
-    if outcome.status == "inapplicable":
-        return "inapplicable", outcome.reason
-    effective = fault.caught_by - baseline_failed
-    if not effective:
-        failed_list = ", ".join(sorted(fault.caught_by))
-        return "inapplicable", f"already fails {failed_list} without a fault"
-    got = outcome.got - baseline_failed
-    if got & effective:
-        return "caught", ""
-    return "missed", f"expected {sorted(effective)}, got {sorted(got)}"
 
 
 def run_generic_faults_smoke(
@@ -412,7 +402,9 @@ def run_generic_faults_smoke(
                         baseline_failed_by_action[action.name] = cached
                         if fault_needs_save:
                             baseline_checked_save.add(action.name)
-                        status, reason = _smoke_fault_status(outcome, fault, cached)
+                        status, reason = score_fault_status(
+                            outcome.status, outcome.reason, outcome.got, fault, cached
+                        )
                     else:
                         status, reason = outcome.status, outcome.reason
                     if status == "inapplicable":

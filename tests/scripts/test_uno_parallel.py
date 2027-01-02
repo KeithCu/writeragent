@@ -869,3 +869,36 @@ def test_report_worker_results_lists_unfinished_files_and_timed_out_tests(
     assert up.report_worker_results([res_wd], label="test-bot") == 1
     err_wd = capsys.readouterr().err
     assert "timed out test(s): tests/writer/test_wd_uno.py::test_slow" in err_wd
+
+
+def test_report_worker_results_finished_suite_after_timeout_is_not_unfinished(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A suite that times out once and then finishes is not listed as unfinished."""
+    log_path = tmp_path / "worker-1.log"
+    log_path.write_text(
+        textwrap.dedent(
+            """\
+            SUITE start edit_checks.test_edit_checks_uno
+            TEST call edit_checks.test_edit_checks_uno.test_a
+            TIMEOUT edit_checks.test_edit_checks_uno.test_a after 180s: stopping soffice
+            TEST end edit_checks.test_edit_checks_uno.test_a FAIL timeout
+            TEST call edit_checks.test_edit_checks_uno.test_b
+            TEST end edit_checks.test_edit_checks_uno.test_b OK
+            SUITE end edit_checks.test_edit_checks_uno passed=1 failed=1
+            """
+        ),
+        encoding="utf-8",
+    )
+    files = ["tests/edit_checks/test_edit_checks_uno.py"]
+    res = up.WorkerResult(
+        index=1,
+        files=files,
+        returncode=124,
+        log_path=log_path,
+        timeout_label="900s",
+    )
+    assert up.report_worker_results([res], label="test-bot") == 124
+    err = capsys.readouterr().err
+    assert "timed out test(s): tests/edit_checks/test_edit_checks_uno.py::test_a" in err
+    assert "unfinished file(s):" not in err

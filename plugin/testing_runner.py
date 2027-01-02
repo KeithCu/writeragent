@@ -2257,12 +2257,14 @@ def run_module_suite(
                 record_test_end(qual, "FAIL")
                 remaining = selected[idx + 1 :]
                 # A suite with @setup keeps office-bound state, so remaining tests stay skipped.
-                # Otherwise recycle now and run the rest; the timeout stays a failure.
+                # The first timeout in a suite with no @setup recycles now and runs the rest;
+                # a second timeout stops the suite. The timeout stays a failure.
                 if (
                     e.killed
                     and remaining
                     and setup_func is None
                     and _office.soffice_proc is not None
+                    and _office.suite_live is None
                 ):
                     live_ctx, new_keeper = _recycle_harness_office(live_ctx, "timeout")
                     _office.suite_live = (live_ctx, new_keeper)

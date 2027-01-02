@@ -407,36 +407,50 @@ def _inapplicable(app: App[Any, Any], action: Action[Any, Any], fault: GenericFa
     )
 
 
+def score_fault_status(
+    status: FaultStatus,
+    reason: str,
+    got: frozenset[CheckName],
+    fault: GenericFault,
+    baseline_failed: frozenset[CheckName],
+) -> tuple[FaultStatus, str]:
+    """Score a fault run against checks that already fail without the fault.
+
+    Checks in *baseline_failed* are not credited as catches. When every check in
+    ``fault.caught_by`` is already in *baseline_failed*, the result is inapplicable.
+    """
+    if status == "inapplicable":
+        return "inapplicable", reason
+    effective = fault.caught_by - baseline_failed
+    if not effective:
+        failed_list = ", ".join(sorted(fault.caught_by))
+        return "inapplicable", f"already fails {failed_list} without a fault"
+    got_live = got - baseline_failed
+    if got_live & effective:
+        return "caught", ""
+    return "missed", f"expected {sorted(effective)}, got {sorted(got_live)}"
+
+
 def _classify_outcome(
     app: App[Any, Any],
     action: Action[Any, Any],
     fault: GenericFault,
     failures: list[Failure],
     inapplicable_reason: str | None,
-    effective_expected: frozenset[CheckName],
+    baseline_failed: frozenset[CheckName],
 ) -> FaultOutcome:
     if inapplicable_reason is not None:
         return _inapplicable(app, action, fault, inapplicable_reason)
     got = frozenset(f.check for f in failures)
-    if got & effective_expected:
-        return FaultOutcome(
-            app=app.doc_type,
-            action=action.name,
-            fault=fault.name,
-            status="caught",
-            expected=effective_expected,
-            got=got,
-            failures=tuple(failures),
-        )
-    detail = f"expected {sorted(effective_expected)}, got {sorted(got)}"
+    status, reason = score_fault_status("missed", "", got, fault, baseline_failed)
     return FaultOutcome(
         app=app.doc_type,
         action=action.name,
         fault=fault.name,
-        status="missed",
-        expected=effective_expected,
+        status=status,
+        expected=fault.caught_by - baseline_failed,
         got=got,
-        reason=detail,
+        reason=reason,
         failures=tuple(failures),
     )
 
@@ -468,14 +482,17 @@ def run_generic_fault(
     seed: int = 0,
     initial_saved: dict[str, Any] | None = None,
     baseline_failed: frozenset[CheckName] = frozenset(),
+    initial_snapshot: Any = None,
+    end_snapshot: list[Any] | None = None,
 ) -> FaultOutcome:
     """Run *action* through :func:`check_edits` with generic *fault* injected.
 
     Checks in *baseline_failed* already failed when *action* ran without a fault and are not
     credited as catches. When every check in ``fault.caught_by`` is already in *baseline_failed*,
-    the outcome is ``inapplicable``.
+    the outcome is ``inapplicable``. Pass ``initial_snapshot`` only when it matches *doc*'s
+    current state. When ``end_snapshot`` is passed, it is forwarded to :func:`check_edits`.
     """
-    before = app.snapshot(doc)
+    before = app.snapshot(doc) if initial_snapshot is None else initial_snapshot
     view = app.prepare_view(ctx, doc, before) if app.prepare_view is not None else before
     call = action.make(view, edit_rng(seed, action.name))
     if call is None:
@@ -483,10 +500,13 @@ def run_generic_fault(
     if call.expect_refused:
         return _inapplicable(app, action, fault, "refused action")
 
+    early_status, early_reason = score_fault_status(
+        "missed", "", frozenset(), fault, baseline_failed
+    )
+    if early_status == "inapplicable":
+        return _inapplicable(app, action, fault, early_reason)
+
     effective_expected = fault.caught_by - baseline_failed
-    if not effective_expected:
-        failed_list = ", ".join(sorted(fault.caught_by))
-        return _inapplicable(app, action, fault, f"already fails {failed_list} without a fault")
 
     real_exec = TestingFactory.execute_tool
     check_save = "save" in effective_expected
@@ -611,7 +631,7 @@ def run_generic_fault(
 
     elif fault.name == "too_much":
         orig_snapshot = app.snapshot
-        snap_before: Any = None
+        snap_before: Any = before
         armed_after = False
         perturbed_once = False
 
@@ -739,6 +759,8 @@ def run_generic_fault(
             seed=seed,
             initial_saved=initial_saved,
             check_save=check_save,
+            initial_snapshot=before,
+            end_snapshot=end_snapshot,
         )
 
-    return _classify_outcome(app, action, fault, failures, inapplicable_reason, effective_expected)
+    return _classify_outcome(app, action, fault, failures, inapplicable_reason, baseline_failed)
