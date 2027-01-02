@@ -2058,9 +2058,10 @@ def test_page_insert_break_respects_protected_section_on_all_paths():
     lock = EditLock("PROTECTED_SECTION", "LockedSec", "Section 'LockedSec' is protected.")
     tool = PageInsertBreak()
 
-    def _run_anchored(before_text=None, after_text=None, table_behind=None):
+    def _run_anchored(before_text=None, after_text=None, table_behind=None, document_index=None):
         cursor = MagicMock()
         cursor.gotoNextParagraph.return_value = True
+        cursor.getPropertyValue.return_value = document_index
         text = MagicMock()
         text.createTextCursorByRange.return_value = cursor
         found = MagicMock()
@@ -2083,6 +2084,12 @@ def test_page_insert_break_respects_protected_section_on_all_paths():
     mock_lock.assert_called_once_with(mock_lock.call_args.args[0], cursor)
     mock_apply.assert_not_called()
 
+    # An index paragraph skips edit_lock so breaking before a TOC still succeeds.
+    res_toc, mock_lock_toc, mock_apply_toc, _cursor_toc = _run_anchored(after_text="Intro", document_index=object())
+    assert res_toc["status"] == "ok"
+    mock_lock_toc.assert_not_called()
+    mock_apply_toc.assert_called_once()
+
     tbl = MagicMock()
     cell = MagicMock()
     tbl.getCellByName.return_value = cell
@@ -2093,6 +2100,7 @@ def test_page_insert_break_respects_protected_section_on_all_paths():
     mock_apply.assert_not_called()
 
     sel_cursor = MagicMock()
+    sel_cursor.getPropertyValue.return_value = None
     sel_text = MagicMock()
     sel_text.createTextCursorByRange.return_value = sel_cursor
     rng = MagicMock()

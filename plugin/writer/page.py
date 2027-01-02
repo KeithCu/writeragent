@@ -2031,6 +2031,20 @@ def _table_behind(doc: Any, text: Any, position: Any) -> Any | None:
     return None
 
 
+def _break_paragraph_lock(doc: Any, cursor: Any) -> EditLock | None:
+    """Protection lock for a paragraph that receives a page break, skipping indexes.
+
+    Every index is protected by default (``SwTOXBase``, ``sw/source/core/tox/tox.cxx:554``,
+    ``m_bProtected( true )``), so ``edit_lock`` would refuse breaking on a table of contents'
+    first paragraph. LibreOffice preserves a break on the index's first paragraph across
+    updates (``SwTOXBaseSection::Update``, ``sw/source/core/doc/doctxm.cxx``,
+    "Task 70995 - save and restore PageDesc and Break Attributes").
+    """
+    if cursor.getPropertyValue("DocumentIndex") is not None:
+        return None
+    return edit_lock(doc, cursor)
+
+
 def _apply_page_break(doc: Any, para: Any, page_style: str | None, restart: int | None) -> None:
     """On *para*, a paragraph cursor or a text table, set BreakType, then PageDescName, then PageNumberOffset in one undo step.
 
@@ -2143,6 +2157,9 @@ class PageInsertBreak(ToolWriterPageBase):
         if not before_text and not _in_text_table(cursor):
             table = _table_behind(doc, text, cursor)
             if table is not None:
+                # Pass no cells=: a break on the table does not edit cell text, so only
+                # enclosing sections and host cells should block it. The first cell is the
+                # anchor because TextTable has no getStart/getEnd for section_lock.
                 if (
                     lock := edit_lock(
                         doc,
@@ -2164,7 +2181,7 @@ class PageInsertBreak(ToolWriterPageBase):
             )
         if _in_text_table(cursor):
             return self._table_cell_break_error()
-        if (lock := edit_lock(doc, cursor)) is not None:
+        if (lock := _break_paragraph_lock(doc, cursor)) is not None:
             return lock.error()
         _apply_page_break(doc, cursor, page_style, restart)
         success_text = "Page break inserted %s the anchor." % ("before" if before_text else "after")
@@ -2216,7 +2233,7 @@ class PageInsertBreak(ToolWriterPageBase):
         cursor = rng.getText().createTextCursorByRange(rng.getStart())
         if _in_text_table(cursor):
             return self._table_cell_break_error()
-        if (lock := edit_lock(ctx.doc, cursor)) is not None:
+        if (lock := _break_paragraph_lock(ctx.doc, cursor)) is not None:
             return lock.error()
         _apply_page_break(ctx.doc, cursor, page_style, restart)
         return _page_break_ok("Page break inserted.", page_style, restart)

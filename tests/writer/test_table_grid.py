@@ -823,56 +823,54 @@ def test_merge_block_cell_names_expands_horizontal_and_vertical_merges() -> None
 
 
 def test_prepare_formulas_for_table_delete_warns_restores_and_skips_nested_child() -> None:
-    """Whole-table delete saves referring native formulas for Undo, warns, and skips formulas in deleted child tables."""
+    """Whole-table delete saves referring native formulas (including refs to nested children) once, warns, and skips formulas inside deleted tables."""
+
+    def _formula_table(name: str, initial: str) -> tuple[FakeTable, list[str]]:
+        state = [initial]
+        cell = SimpleNamespace(
+            CellName="A1",
+            getType=lambda: SimpleNamespace(value="FORMULA"),
+            getFormula=lambda: state[0],
+            setFormula=lambda v: state.__setitem__(0, v),
+            getPropertyValue=lambda prop: 1 if prop == "RowSpan" else False,
+        )
+        tbl = FakeTable(1, 1, name=name)
+        tbl.getCellByName = lambda _n: cell
+        return tbl, state
+
     src = FakeTable(2, 1, name="Src")
-    sum_formula = ["sum <Src.A1:A2>"]
-    sum_cell = SimpleNamespace(
-        CellName="A1",
-        getType=lambda: SimpleNamespace(value="FORMULA"),
-        getFormula=lambda: sum_formula[0],
-        setFormula=lambda v: sum_formula.__setitem__(0, v),
-        getPropertyValue=lambda prop: 1 if prop == "RowSpan" else False,
+    summary, sum_formula = _formula_table("Sum", "sum <Src.A1:A2>")
+    ref_child, ref_child_formula = _formula_table("RefChild", "sum <Child.A1:A1>")
+    ref_both, ref_both_formula = _formula_table("RefBoth", "sum <Src.A1:A2> + sum <Child.A1:A1>")
+    child, _child_formula = _formula_table("Child", "sum <Src.A1:A2>")
+
+    doc, fields, undo_actions = _make_band_delete_doc(
+        {"Src": src, "Sum": summary, "RefChild": ref_child, "RefBoth": ref_both, "Child": child}, []
     )
-    summary = FakeTable(1, 1, name="Sum")
-    summary.getCellByName = lambda _n: sum_cell
-
-    child_cell_obj = SimpleNamespace(
-        CellName="A1",
-        getType=lambda: SimpleNamespace(value="FORMULA"),
-        getFormula=lambda: "sum <Src.A1:A2>",
-        setFormula=lambda _v: None,
-        getPropertyValue=lambda prop: 1 if prop == "RowSpan" else False,
-    )
-    child = FakeTable(1, 1, name="Child")
-    child.getCellByName = lambda _n: child_cell_obj
-
-    src_cell = SimpleNamespace(getImplementationName=lambda: "SwXCell")
-    child._anchor_text = src_cell
-
-    doc, fields, undo_actions = _make_band_delete_doc({"Src": src, "Sum": summary, "Child": child}, [])
-    with patch("plugin.writer.table_grid.nesting_for", side_effect=lambda _d, _t, name: (
-        {"is_nested": True, "parent_table": "Src", "parent_cell": "A1"}
-        if name == "Child"
-        else {"is_nested": False, "parent_table": None, "parent_cell": None}
-    )):
+    with patch("plugin.writer.table_grid.writer_nesting", return_value=({}, {"Src": {"A1": ["Child"]}}, {})):
         state = prepare_formulas_for_table_delete(doc, "Src")
 
     assert state is not None
     assert state.has_referring is True
-    assert len(state.native_broken) == 1
-    assert state.native_broken[0][1] == "Sum"
+    assert [tbl for _cell, tbl in state.native_broken] == ["Sum", "RefChild", "RefBoth"]
     assert len(undo_actions) == 1
 
-    # Simulate LibreOffice breaking Sum.A1 after deleting Src.
+    # Simulate LibreOffice breaking all surviving formulas after deleting Src (and nested Child).
     sum_formula[0] = "sum <Src.?:?>"
+    ref_child_formula[0] = "sum <Child.?:?>"
+    ref_both_formula[0] = "sum <Src.?:?> + sum <Child.?:?>"
     finish_formulas_after_band_delete(doc, state)
     assert len(undo_actions) == 2
     warns = warnings_after_band_delete(state, "table")
-    assert len(warns) == 1
-    assert "A1" in warns[0] and "Sum" in warns[0] and "table" in warns[0]
+    assert len(warns) == 3
+    assert any("Sum" in w and "table" in w for w in warns)
+    assert any("RefChild" in w and "Child.?:?" in w for w in warns)
+    assert any("RefBoth" in w for w in warns)
 
-    # Undo restores the original formula and refreshes.
+    # Undo restores every original formula and refreshes.
     with patch("plugin.writer.table_grid.flush_writer_layout"):
         undo_actions[0].undo()
     assert sum_formula[0] == "sum <Src.A1:A2>"
+    assert ref_child_formula[0] == "sum <Child.A1:A1>"
+    assert ref_both_formula[0] == "sum <Src.A1:A2> + sum <Child.A1:A1>"
     fields.refresh.assert_called()

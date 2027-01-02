@@ -220,7 +220,8 @@ def test_nesting_top_level_table_does_not_walk_other_tables():
     assert called == []
 
 
-def test_delete_top_level_table_does_not_walk_other_tables():
+def test_delete_top_level_table_nesting_lookup_does_not_walk_other_tables():
+    """The formula scan is stubbed because it reads every table by design."""
     body = FakeBodyText()
     target = FakeTable(2, 2, name="T", anchor_text=body)
     called = []
