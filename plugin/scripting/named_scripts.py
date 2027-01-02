@@ -18,7 +18,6 @@ import ast
 import contextlib
 import hashlib
 import keyword
-import logging
 import re
 import sys
 from types import SimpleNamespace
@@ -33,8 +32,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
     from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
-
-log = logging.getLogger(__name__)
 
 _IDENT_NON_ALNUM = re.compile(r"[^0-9A-Za-z]+")
 

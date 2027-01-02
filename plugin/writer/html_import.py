@@ -536,7 +536,7 @@ def insert_html_fragment_at_cursor(
         _restore_link_styles(model, link_marks, added, imported)
     if tail is not None and advance:
         cursor.gotoRange(tail.getStart(), False)
-    return store_imported_pictures(model, added, in_header_footer=in_header_footer(cursor.getText()))
+    return store_imported_pictures(added, in_header_footer=in_header_footer(cursor.getText()))
 
 
 def _math_attempt_entry(

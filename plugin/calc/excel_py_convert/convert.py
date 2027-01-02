@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import ast
 import json
-import logging
 from pathlib import Path
 from typing import Any
 
@@ -40,8 +39,6 @@ from plugin.calc.excel_py_convert.to_excel import (
 from plugin.calc.python.xl_static_rewrite import P_TOKEN_RE
 from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy, policy_blocked_imports
 from plugin.scripting.sandbox_imports import import_authorized
-
-log = logging.getLogger(__name__)
 
 
 def collect_safety_warnings(code: str) -> list[str]:

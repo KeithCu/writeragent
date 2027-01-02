@@ -79,7 +79,6 @@ class SearchDialog:
         self._dlg: Any | None = None
         self._closed = False
         self._top_listener: Any | None = None
-        self._hb_start: dict[str, float] = {}
         self._open()
 
     @classmethod

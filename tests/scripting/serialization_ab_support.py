@@ -332,16 +332,6 @@ def prepare_grid(case: AbGridCase) -> list[Any] | list[list[Any]]:
     return grid
 
 
-def prepare_multi_grids(case: AbGridCase) -> tuple[list[Any] | list[list[Any]], list[Any] | list[list[Any]]] | None:
-    """Return shaped (grid_a, grid_b) when *case* is a multi-range fixture."""
-    if case.grid_b is None:
-        return None
-    grid_a = prepare_grid(case)
-    grid_b_case = AbGridCase(id=case.id, grid=case.grid_b, calc_shape=case.calc_shape, tags=case.tags)
-    grid_b = prepare_grid(grid_b_case)
-    return grid_a, grid_b
-
-
 def grid_cell_count(grid: list[Any] | list[list[Any]]) -> int:
     if not grid:
         return 0
