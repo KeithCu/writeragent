@@ -95,6 +95,8 @@ class Runner:
         self.limit_message = ""
         self.value: Any = None
         self.state: dict[Any, Any] = {}
+        self.result_stored = False
+        self.last_result_stored = False
         self._verdicts: list[Callable[[], Any]] = []
         self._changed = threading.Condition()
         self._deadline: float | None = None
@@ -154,7 +156,7 @@ class Runner:
         # From here on ``_repeat_alarm`` lets the alarm pass: the script has ended, and what follows has to finish.
         self.active = False
         with self._changed:
-            self.value, self.state = None, {}
+            self.value, self.state, self.result_stored = None, {}, False
 
     def running_here(self) -> bool:
         """Whether this thread is inside a run."""
@@ -608,7 +610,7 @@ def evaluate(
     in_a_cell = runner.active
 
     def run() -> Any:
-        outer = runner.value, runner.state
+        outer = runner.value, runner.state, runner.result_stored
         handled = sys.exc_info()[1]
         if not in_a_cell:
             runner.begin(
@@ -618,7 +620,8 @@ def evaluate(
             )
             if interrupt == "signal" and timeout_seconds is not None and threading.current_thread() is threading.main_thread():
                 _repeat_alarm(runner)
-        runner.value, runner.state = None, state
+            runner.last_result_stored = False
+        runner.value, runner.state, runner.result_stored = None, state, False
         state["__builtins__"] = script_builtins
         print_stack = _gates._get_print_stack()
         print_stack.append(printed)
@@ -670,9 +673,12 @@ def evaluate(
             printed.value = truncate_content(str(printed), max_length=max_print_outputs_length)
             # Functions keep the builtins they were made with. Nothing else may read this name from the state.
             state.pop("__builtins__", None)
+            stored = runner.result_stored
             if in_a_cell:
-                runner.value, runner.state = outer
+                runner.value, runner.state = outer[0], outer[1]
+                runner.result_stored = (outer[2] or stored) if outer[1] is state else outer[2]
             else:
+                runner.last_result_stored = stored
                 runner.end()
         # Raised here and not where the script's exception is handled, which would become its __context__: a host that
         # logs the error would then run that exception's __str__ outside the audit window.

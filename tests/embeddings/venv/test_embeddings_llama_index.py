@@ -224,3 +224,30 @@ def test_llama_index_postprocessor_uses_shared_cross_encoder(mock_rerank: MagicM
     mock_rerank.assert_called_once()
     assert len(out) == 1
     assert out[0].score == pytest.approx(0.9)
+
+
+@pytest.mark.skipif(
+    not llama_index_installed(),
+    reason="llama-index-core is not installed in the testing environment",
+)
+def test_llama_index_ingest_passes_model_to_ensure_schema(tmp_path):
+    meta_path = tmp_path / "corpus_meta.json"
+    meta_path.write_text('{"dim": "4", "embedding_model": "custom-model"}', encoding="utf-8")
+    db_path = tmp_path / "corpus.db"
+    mock_conn = MagicMock()
+
+    with (
+        patch("plugin.embeddings.venv.embeddings_sqlite.connect_corpus_db", return_value=mock_conn),
+        patch("plugin.embeddings.venv.embeddings_sqlite.ensure_schema") as mock_schema,
+        patch.object(embeddings_llama_index, "_write_meta"),
+    ):
+        embeddings_llama_index.llama_index_ingest(
+            str(db_path),
+            str(meta_path),
+            "custom-model",
+            [],
+            build_fts=True,
+            build_vectors=True,
+        )
+
+    assert mock_schema.call_args.kwargs["model"] == "custom-model"

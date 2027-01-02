@@ -230,6 +230,8 @@ def _convert_messages(messages: list[dict[str, Any]]) -> tuple[str, list[dict[st
                         if isinstance(tc_id, str) and tc_id:
                             dropped_tool_ids.add(tc_id)
                         continue
+                    # A later valid call may reuse an id that an earlier turn dropped.
+                    dropped_tool_ids.discard(tool_block["id"])
                     anth_content.append(tool_block)
             if anth_content:
                 converted.append({"role": "assistant", "content": anth_content})

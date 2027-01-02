@@ -29,7 +29,7 @@ Constraints for any follow-up (from `plugin/chatbot/AGENTS.md` and the root `AGE
 
 **Shipped (`plugin/chatbot/tool_loop_actions.py` stop path):** Stopping persists the accumulated partial assistant text instead of `"No response."`, and closes any open tool-call ids with a stopped result so `sanitize_tool_pairs` keeps finished tool bodies.
 
-**Shipped (`plugin/chatbot/panel.py`, `plugin/chatbot/tool_loop_actions.py`):** Clear latches `STOP_CLICKED` and wipes the widget (`ClearButtonListener.on_action_performed`), and `_append_response` gates on `running_turn(self)` (which checks `TurnController.can_write`) when busy so queued chunks do not paint back onto an empty cleared transcript.
+**Shipped (`plugin/chatbot/panel.py`, `plugin/chatbot/tool_loop_actions.py`):** Clear latches `STOP_CLICKED` and wipes the widget (`ClearButtonListener.on_action_performed`), and `_append_response` gates on `current_turn` plus `TurnController.can_paint_stream` when busy so queued chunks do not paint back onto an empty cleared transcript.
 
 **Shipped (`plugin/chatbot/panel.py`):** After drain `finally`, `sync_has_text_from_query` dispatches `TEXT_UPDATED` from the live query control so text typed while a reply streams is preserved.
 

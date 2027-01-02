@@ -63,7 +63,7 @@ def test_embed_and_upsert_batches_emits_heartbeats():
          patch("plugin.embeddings.venv.embeddings_sqlite._load_vec_extension"), \
          patch("plugin.embeddings.venv.embeddings_ingest_graph.CorpusMeta.load", return_value=MagicMock(is_valid=True, dim=384)), \
          patch("plugin.embeddings.venv.embeddings_ingest_graph.ensure_schema"), \
-         patch("plugin.embeddings.venv.embeddings_ingest_graph.embed_texts", return_value={"dim": 384, "vectors": [[0.1]*384]*2}), \
+         patch("plugin.embeddings.venv.embeddings_ingest_graph.embed_texts", return_value={"dim": 384, "vectors": [[0.1]*384], "indices": [0]}), \
          patch("plugin.embeddings.venv.embeddings_ingest_graph.upsert_chunk_with_vector"), \
          patch("plugin.embeddings.venv.embeddings_ingest_graph.corpus_chunk_count", return_value=2), \
          patch("plugin.embeddings.venv.embeddings_ingest_graph._write_meta"):
@@ -478,3 +478,45 @@ def test_relative_age_expiry_cleanup(tmp_path):
         assert "stale-other-model" not in meta_after
     finally:
         conn.close()
+
+
+def test_embed_and_upsert_batches_maps_vectors_by_indices(tmp_path):
+    """When embed_texts skips a whitespace-only chunk, vectors map by returned indices."""
+    _require_sqlite_vec()
+    db_path = tmp_path / "corpus.db"
+    meta_path = tmp_path / "corpus_meta.json"
+    meta_path.write_text('{"embedding_model": "test-model"}', encoding="utf-8")
+
+    chunks = [
+        {"doc_url": "file:///a.odt", "para_index": 0, "char_start": 0, "char_end": 3, "content_hash": "h0", "text": "   "},
+        {"doc_url": "file:///a.odt", "para_index": 1, "char_start": 0, "char_end": 5, "content_hash": "h1", "text": "alpha"},
+        {"doc_url": "file:///a.odt", "para_index": 2, "char_start": 0, "char_end": 4, "content_hash": "h2", "text": "beta"},
+    ]
+    state = {
+        "db_path": str(db_path),
+        "meta_path": str(meta_path),
+        "model": "test-model",
+        "build_fts": False,
+        "build_vectors": True,
+        "chunks": chunks,
+    }
+
+    def _fake_embed(model: str, texts: list[str], **_kwargs: object) -> dict:
+        indices = [i for i, t in enumerate(texts) if t.strip()]
+        vecs = [[1.0, 0.0] if texts[i] == "alpha" else [0.0, 1.0] for i in indices]
+        return {"model": model, "dim": 2, "vectors": vecs, "indices": indices}
+
+    from plugin.embeddings.venv.embeddings_sqlite import vec0_search
+
+    with patch("plugin.embeddings.venv.embeddings_ingest_graph.embed_texts", side_effect=_fake_embed):
+        result = embed_and_upsert_batches(state)
+
+    assert result["upserted"] == 2
+    conn = connect_corpus_db(db_path)
+    try:
+        alpha_hits = vec0_search(conn, [1.0, 0.0], k=1, model="test-model")
+        beta_hits = vec0_search(conn, [0.0, 1.0], k=1, model="test-model")
+    finally:
+        conn.close()
+    assert alpha_hits[0]["snippet"] == "alpha"
+    assert beta_hits[0]["snippet"] == "beta"

@@ -114,6 +114,14 @@ def test_guess_indexable_paths_includes_ods_and_office(tmp_path: Path):
     assert names == ["Budget.ods", "budget.xlsx", "deck.odp", "doc.odt", "notes.md", "notes.txt"]
 
 
+def test_guess_indexable_paths_skips_office_lock_files(tmp_path: Path):
+    (tmp_path / "report.docx").write_bytes(b"placeholder")
+    for lock_name in ("~$report.docx", "~$budget.xlsx", "~$deck.pptx", "~$old.doc"):
+        (tmp_path / lock_name).write_bytes(b"lock")
+    entries = embeddings_fs.guess_indexable_paths(str(tmp_path))
+    assert [entry.name for entry in entries] == ["report.docx"]
+
+
 def test_paragraph_chunks_from_txt(tmp_path: Path):
     path = tmp_path / "notes.txt"
     path.write_text("Alpha paragraph", encoding="utf-8")

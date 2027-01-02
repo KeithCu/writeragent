@@ -612,6 +612,8 @@ def test_markup_skeleton_detects_formatting_and_style_only_edits():
         '<p>Cap <img src="data:image/png;base64,AAAA"/></p>'
     )
     assert _markup_skeleton('<p>Cap <img src=""/></p>') == _markup_skeleton("<p>Cap <img src=''/></p>")
+    headed = '<h1><a id="a__Plain_Heading"><span/></a>Plain Heading</h1>'
+    assert _markup_skeleton(headed) == _markup_skeleton("<h1>Plain Heading</h1>")
 
 
 def test_capture_stores_none_transferable_when_select_does_not_reach_target():
@@ -791,6 +793,32 @@ def test_capture_frame_wrappers_compares_pictures_by_wrapper_id_and_blank_src():
             swapped, kept = _capture_frame_wrappers(model, edited, "nonce1", ctx=object())
             assert kept == []
             assert swapped == edited
+
+
+def test_capture_frame_wrappers_refuses_edited_custom_shape():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.image_placeholders import _capture_frame_wrappers
+
+    model = _frame_doc(shapes=[("MyBox", "com.sun.star.drawing.CustomShape", "AT_PARAGRAPH", "Inside box")])
+    edited = (
+        "<!--Next 'div' is a draw:frame. -->\n"
+        '<div id="MyBox"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Edited box</p></div></div>'
+    )
+    with pytest.raises(ToolExecutionError) as refused:
+        _capture_frame_wrappers(model, edited, "nonce3", full_document=True)
+    assert refused.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    swapped, kept = _capture_frame_wrappers(model, edited, "nonce3")
+    assert kept == []
+    assert "Edited box" in swapped
+
+    unchanged = (
+        "<!--Next 'div' is a draw:frame. -->\n"
+        '<div id="MyBox"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Inside box</p></div></div>'
+    )
+    swapped, kept = _capture_frame_wrappers(model, unchanged, "nonce3", full_document=True)
+    assert len(kept) == 1 and kept[0].name == "MyBox"
+    assert kept[0].marker in swapped
 
 
 def test_capture_frame_wrappers_exports_once_and_keeps_formatting_edit():

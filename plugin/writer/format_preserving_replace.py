@@ -66,45 +66,6 @@ from .record_changes import (
 from .search_normalize import is_word_char
 from .table_nesting import raise_if_range_hosts_nested_table
 
-# Look copied onto text appended at a paragraph end. Range reads keep
-# _COPIED_CHAR_PROPERTIES; this list is only for that append. Underline colour
-# and theme colour share a LibreOffice attribute with CharUnderline and
-# CharColor (sw/source/core/unocore/unomap1.cxx:185-202), so those names follow
-# the base property.
-_APPENDED_LOOK_PROPERTIES = (
-    "CharStyleName",
-    "CharFontName",
-    "CharFontNameAsian",
-    "CharFontNameComplex",
-    "CharHeight",
-    "CharHeightAsian",
-    "CharHeightComplex",
-    "CharWeight",
-    "CharWeightAsian",
-    "CharWeightComplex",
-    "CharPosture",
-    "CharPostureAsian",
-    "CharPostureComplex",
-    "CharUnderline",
-    "CharUnderlineColor",
-    "CharUnderlineHasColor",
-    "CharStrikeout",
-    "CharColor",
-    "CharComplexColor",
-    "CharColorTintOrShade",
-    "CharBackColor",
-    "CharHighlight",
-    "CharCaseMap",
-    "CharEscapement",
-    "CharEscapementHeight",
-    "CharHidden",
-    "CharKerning",
-    "CharShadowed",
-    "CharContoured",
-    "CharRelief",
-    "CharScaleWidth",
-)
-
 log = logging.getLogger("writeragent.writer")
 
 
@@ -214,14 +175,47 @@ def _keep_link(text: Any, added: Any, url: str, props: dict[str, Any]) -> None:
     hyperlink_fixup.write_link(target, url, props)
 
 
+def _insert_keeping_look(text: Any, added: Any, new: str) -> None:
+    """Insert *new* at collapsed *added* and leave *added* spanning the new text.
+
+    Away from the paragraph end, ``insertString`` with absorb is enough: ``SwTextNode::InsertText``
+    (``sw/source/core/txtnode/ndtxt.cxx``) extends attributes that end at the insert point. At the
+    paragraph end, UNO always passes ``SwInsertFlags::EMPTYEXPAND`` (``DocInsertStringSplitCR``,
+    ``sw/source/core/unocore/unocrsrhelper.cxx:1187-1190``), so ``InsertText`` stretches an empty
+    hint waiting there over the new text (``ndtxt.cxx:2527-2540``). Word stores paragraph-mark
+    formatting in that hint (``DomainMapper_Impl::finishParagraph``,
+    ``sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx:2675-2687``). A temporary character
+    takes the hint, *new* is inserted before it so it extends the last run, then the temporary
+    character is deleted. ``EraseText`` keeps a hint that ends exactly at the deletion end
+    (``ndtxt.cxx:2905-2921``), so the mark's look stays at the paragraph end.
+    A range bookmark whose text was deleted, so both ends sit at the paragraph end, grows
+    with typing there (``SwTextNode::Update``, ``ndtxt.cxx:1504-1540``, tdf#96479); the
+    temporary character takes that growth, so the bookmark stays empty in front of *new*.
+    The first insert at the paragraph end clears ``DontExpand`` on a last-run hint
+    (``ndtxt.cxx:1390-1392``), so *new* extends a last run that was flagged not to expand.
+    """
+    if not new or added.isStartOfParagraph() or not added.isEndOfParagraph():
+        text.insertString(added, new, True)
+        return
+    guard = text.createTextCursorByRange(added)
+    text.insertString(guard, "x", True)
+    added.gotoRange(guard.getStart(), False)
+    text.insertString(added, new, True)
+    guard = text.createTextCursorByRange(added.getEnd())
+    _advance(guard, 1, True)
+    guard.setString("")
+
+
 def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside_run: bool) -> None:
     """Replace *old* with *new* inside one run of equal formatting.
 
     *inside_run* means *main_cursor* is past that run's first character. New text goes in
-    before the old text is deleted, at a point with run characters on both sides, so it
-    takes all the run's formatting (``SwTextNode::InsertText`` in
+    before the old text is deleted. When a run character still follows the insert point, the
+    new text takes that run's formatting (``SwTextNode::InsertText`` in
     ``sw/source/core/txtnode/ndtxt.cxx`` extends attributes that end at the insert point
-    unless DontExpand, and attributes that start there only at paragraph start). A lone
+    unless DontExpand, and attributes that start there only at paragraph start). When the
+    first character kept for that insert is the whole last run, the insert point is the
+    paragraph end, and ``_insert_keeping_look`` keeps the last run's look. A lone
     break is replaced in one step, because the point after it may be the next paragraph.
     Text inserted at a link's end takes no link (``SwTextNode::Update``, ``ndtxt.cxx``,
     the ``*pEnd == nChangePos`` branch skips ``DontExpand`` hints), so ``_keep_link``
@@ -239,7 +233,7 @@ def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside
     kept_first = 0 if inside_run else 1
     if kept_first:
         _advance(added, 1)
-    text.insertString(added, new, True)  # absorb: added now spans the new text
+    _insert_keeping_look(text, added, new)  # absorb: added now spans the new text
     _keep_link(text, added, url, props)
     tail = text.createTextCursorByRange(added.getEnd())
     if len(old) > kept_first:
@@ -943,9 +937,17 @@ class _ClippedParas(NamedTuple):
 
 
 def _insert_new_paragraphs(
-    text: Any, clipped: _ClippedParas, inserts_before: dict[int, list[str]]
+    text: Any,
+    clipped: _ClippedParas,
+    inserts_before: dict[int, list[str]],
+    *,
+    first_empty_text: str = "",
 ) -> None:
-    """Insert new paragraphs in reverse boundary order while existing clipped ends are intact."""
+    """Insert new paragraphs in reverse boundary order while existing clipped ends are intact.
+
+    *first_empty_text* is written after the last new break at ``pos == 0`` for an empty first
+    paragraph (see the caller in ``_replace_untracked_multi_para``).
+    """
     for pos in sorted(inserts_before, reverse=True):
         lines = inserts_before[pos]
         if pos > 0:
@@ -960,6 +962,8 @@ def _insert_new_paragraphs(
                 if line:
                     text.insertString(ins_cur, line, False)
                 text.insertControlCharacter(ins_cur, PARAGRAPH_BREAK, False)
+            if first_empty_text:
+                text.insertString(ins_cur, first_empty_text, False)
 
 
 def _removed_paragraph_spans(
@@ -1282,8 +1286,17 @@ def _replace_untracked_multi_para(
 
     clipped = _ClippedParas(target_range, [p.para for p in parsed_paras])
 
+    # When an empty first paragraph gets both new paragraphs before it and replacement text,
+    # write that text right after the last break at pos 0: SwTextNode::SplitContentNode leaves
+    # the empty portion's start anchor before the new breaks, while writing edits[0] first pushes
+    # target_range.getStart() past the inserted text so pos == 0 splits at its end instead.
+    first_empty_text = ""
+    if 0 in pairing.inserts_before and 0 in edits and not parsed_paras[0].text:
+        edits.pop(0)
+        first_empty_text = pairing.edits[0]
+
     # 1. Insert new paragraphs first (reverse boundary order) while existing clipped ends are intact.
-    _insert_new_paragraphs(text, clipped, pairing.inserts_before)
+    _insert_new_paragraphs(text, clipped, pairing.inserts_before, first_empty_text=first_empty_text)
 
     # 2. Apply in-place edits on surviving paragraphs (reverse order).
     for idx in sorted(edits, reverse=True):
@@ -1753,9 +1766,10 @@ def _replace_untracked_astral_clipped(
     old_text: str,
     new_text: str,
     *,
+    deleted_notes: list[str] | None = None,
     remapped: list[Any] | None = None,
     before_write: Callable[[], None] | None = None,
-) -> None:
+) -> tuple[list[Any], _ParsedPara] | None:
     """Work around LibreOffice shifting a clipped portion enumeration past astral chars before the range.
 
     ``lcl_CreatePortions`` (``sw/source/core/unocore/unoportenum.cxx:1361``) passes UTF-16
@@ -1765,8 +1779,10 @@ def _replace_untracked_astral_clipped(
     read into the next paragraph. Enumerate the paragraph from offset 0 (where ``i_nStartPos == 0``),
     verify only the prefix and matched slice, and reuse ``_plan_paragraph_edits`` with
     ``edit_span`` so every barrier and bookmark rule matches the normal path and edits stay inside
-    the match. This workaround exists only for that LibreOffice bug and can be removed once
-    upstream fixes it.
+    the match. Returns ``None`` after writing; otherwise, when *deleted_notes* is a list and a
+    changed span covers a note, nothing is written and it returns ``(doomed, clipped_para)`` so
+    the caller can delete the notes and plan again. This workaround exists only for that
+    LibreOffice bug and can be removed once upstream fixes it.
     """
     start = len(prefix_text)
     end = start + len(old_text)
@@ -1809,12 +1825,69 @@ def _replace_untracked_astral_clipped(
         barriers=[b for b in only.barriers if not _outside_form_field(b)],
         range_bookmark_ends=frozenset(o for o in only.range_bookmark_ends if o < end),
     )
-    plan = _plan_paragraph_edits(only, new_text, edit_span=(start, end))
+    doomed: list[Any] | None = [] if deleted_notes is not None else None
+    plan = _plan_paragraph_edits(only, new_text, doomed, edit_span=(start, end))
+    if doomed:
+        clipped_para = only._replace(
+            text=old_text,
+            barriers=[
+                b._replace(start=b.start - start, end=b.end - start)
+                for b in only.barriers
+                if b.start >= start and b.end <= end
+            ],
+        )
+        return doomed, clipped_para
     if remapped is not None and _moves_run_formatting([only]):
         remapped.append(target_range)
     if before_write is not None:
         before_write()
     _apply_para_plan(text, plan)
+    return None
+
+
+def _delete_doomed_notes(
+    text: Any,
+    target_range: Any,
+    parsed_paras: Sequence[_ParsedPara],
+    doomed: Sequence[Any],
+    old_text: str,
+    new_text: str,
+    deleted_notes: list[str],
+    *,
+    remapped: list[Any] | None = None,
+    before_write: Callable[[], None] | None = None,
+) -> None:
+    """Delete *doomed* note anchors, record labels, and re-run ``_replace_untracked`` with relabeled notes.
+
+    Deleting a note's anchor character deletes the note (``SwTextNode::EraseText``,
+    ``sw/source/core/txtnode/ndtxt.cxx``) and renumbers any surviving automatic notes.
+    Records kept notes before deleting so their updated labels can be spliced into
+    the requested text, then plans the rest of the edit without the deleted note
+    numbers (and with ``deleted_notes=None`` so recursion terminates); any other object
+    crossed still refuses and the caller's ``record_mutation`` rolls the note deletion back.
+    """
+    kept_notes: list[tuple[int, str, Any]] = []
+    para_offset = 0
+    for p in parsed_paras:
+        for b in p.barriers:
+            if b.kind == "Footnote" and not any(b.portion is d for d in doomed):
+                start = para_offset + b.start
+                old_label = old_text[start : start + (b.end - b.start)]
+                kept_notes.append((start, old_label, b.portion.getPropertyValue("Footnote")))
+        para_offset += len(p.text) + 1
+    if before_write is not None:
+        before_write()
+    deleted_notes.extend(_note_labels(doomed))
+    notes = [portion.getPropertyValue("Footnote") for portion in doomed]
+    guard = None
+    if not new_text:
+        target_range, guard = guard_whole_text(text, target_range)
+    for note in notes:
+        text.createTextCursorByRange(note.getAnchor()).setString("")
+    next_text = _relabel_kept_notes(old_text, new_text, kept_notes)
+    _replace_untracked(text, target_range, _normalize(target_range.getString()), next_text, remapped=remapped)
+    if guard is not None:
+        drop_guard_paragraph(text, guard)
 
 
 def _replace_untracked(
@@ -1846,15 +1919,29 @@ def _replace_untracked(
     # Do not pump processEvents inside this edit. A queued tool or a keystroke
     # would run on the main thread, inside the caller's undo context.
     if old_text and (astral_prefix := _astral_clipped_prefix(text, target_range)) is not None:
-        _replace_untracked_astral_clipped(
+        astral_result = _replace_untracked_astral_clipped(
             text,
             target_range,
             astral_prefix,
             old_text,
             new_text,
+            deleted_notes=deleted_notes,
             remapped=remapped,
             before_write=before_write,
         )
+        if astral_result is not None and deleted_notes is not None:
+            doomed_astral, clipped_para = astral_result
+            _delete_doomed_notes(
+                text,
+                target_range,
+                [clipped_para],
+                doomed_astral,
+                old_text,
+                new_text,
+                deleted_notes,
+                remapped=remapped,
+                before_write=before_write,
+            )
         return
     parsed_paras = _enumerate_parsed_paragraphs(text, target_range, field_glyphs=False)
     has_fields = any(
@@ -1872,34 +1959,16 @@ def _replace_untracked(
         # (DomainMapper_Impl::finishParagraph,
         # sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx:2675-2687; the erase of
         # the empty hint is commented out). insertString at that point takes the hint.
-        # Give the new text the last character's look instead. Text added after a
-        # link stays outside the link, as a bare insertString already does.
-        # Equal values are left alone: formatting stored on the whole paragraph
-        # reads as default on its text, and a reset would remove it.
+        # _insert_keeping_look gives the new text the last character's look instead.
+        # Text added after a link stays outside the link, as a bare insertString already does.
         if (
             cursor.isEndOfParagraph()
             and not cursor.isStartOfParagraph()
             and last.goLeft(1, True)
             and not last.getPropertyValue("HyperLinkURL")
         ):
-            states = last.getPropertyStates(_APPENDED_LOOK_PROPERTIES)
-            values = last.getPropertyValues(_APPENDED_LOOK_PROPERTIES)
             added = text.createTextCursorByRange(cursor)
-            text.insertString(added, new_text, True)
-
-            def _look_matches(name: str, wanted: Any) -> bool:
-                got = added.getPropertyValue(name)
-                if name == "CharComplexColor":
-                    return got.getThemeColorType() == wanted.getThemeColorType()
-                return got == wanted
-
-            for name, state, wanted in zip(_APPENDED_LOOK_PROPERTIES, states, values):
-                if _look_matches(name, wanted):
-                    continue
-                if state.value != "DIRECT_VALUE":
-                    added.setPropertyToDefault(name)
-                if not _look_matches(name, wanted):
-                    added.setPropertyValue(name, wanted)
+            _insert_keeping_look(text, added, new_text)
             return
         text.insertString(cursor, new_text, False)
         return
@@ -1940,34 +2009,17 @@ def _replace_untracked(
 
     if deleted_notes is None or not doomed:
         return
-    # Deleting a note's anchor character deletes the note (SwTextNode::EraseText,
-    # sw/source/core/txtnode/ndtxt.cxx) and renumbers any surviving automatic notes.
-    # Record kept notes before deleting so their updated labels can be spliced into
-    # the requested text, then plan the rest of the edit without the deleted note
-    # numbers (and with deleted_notes=None so recursion terminates); any other object
-    # crossed still refuses and the caller's record_mutation rolls the note deletion back.
-    kept_notes: list[tuple[int, str, Any]] = []
-    para_offset = 0
-    for p in parsed_paras:
-        for b in p.barriers:
-            if b.kind == "Footnote" and not any(b.portion is d for d in doomed):
-                start = para_offset + b.start
-                old_label = old_text[start : start + (b.end - b.start)]
-                kept_notes.append((start, old_label, b.portion.getPropertyValue("Footnote")))
-        para_offset += len(p.text) + 1
-    if before_write is not None:
-        before_write()
-    deleted_notes.extend(_note_labels(doomed))
-    notes = [portion.getPropertyValue("Footnote") for portion in doomed]
-    guard = None
-    if not new_text:
-        target_range, guard = guard_whole_text(text, target_range)
-    for note in notes:
-        text.createTextCursorByRange(note.getAnchor()).setString("")
-    next_text = _relabel_kept_notes(old_text, new_text, kept_notes)
-    _replace_untracked(text, target_range, _normalize(target_range.getString()), next_text, remapped=remapped)
-    if guard is not None:
-        drop_guard_paragraph(text, guard)
+    _delete_doomed_notes(
+        text,
+        target_range,
+        parsed_paras,
+        doomed,
+        old_text,
+        new_text,
+        deleted_notes,
+        remapped=remapped,
+        before_write=before_write,
+    )
 
 
 def replace_preserving_format(

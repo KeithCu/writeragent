@@ -26,6 +26,7 @@ from plugin.framework.uno_listeners import (
     BaseKeyListener,
 )
 from plugin.framework.worker_pool import run_in_background
+from plugin.embeddings.embeddings_indexer import release_folder_index, try_claim_folder_index
 import plugin.embeddings.embeddings_service as embeddings_service
 
 from plugin.scripting.venv_worker import warm_venv_worker
@@ -317,7 +318,6 @@ class SearchDialog:
 
         def _do_rebuild() -> None:
             try:
-                from plugin.embeddings.embeddings_cache import clear_folder_cache
                 from plugin.embeddings.config import configured_folder_search_mode
                 from plugin.embeddings.embedding_client import get_embedding_model
 
@@ -325,86 +325,91 @@ class SearchDialog:
                 if resolved is None:
                     self._finish(_("No active document found."), "BtnRebuild")
                     return
-                _doc, (_folder_key, _db_path, _meta_path, listing_root) = resolved
-                if not listing_root:
+                _doc, (folder_key, _db_path, _meta_path, listing_root) = resolved
+                if folder_key is None or not listing_root:
                     self._finish(_("No active folder resolved."), "BtnRebuild")
                     return
+                if not try_claim_folder_index(folder_key):
+                    self._finish(_("Indexing is already in progress for this folder."), "BtnRebuild")
+                    return
 
-                # Clear local cache files to force a full cold index rebuild
-                clear_folder_cache(listing_root)
-
-                model = get_embedding_model()
-
-                hb_data: dict[str, dict[str, Any]] = {}
-
-                def heartbeat_fn(payload: dict[str, Any]) -> None:
-                    file = payload.get("file")
-                    if not file:
-                        return
-                    phase = payload.get("phase")
-                    now = time.time()
-                    if phase == "extract":
-                        paragraphs, chunks = heartbeat_counts_from_payload(payload)
-                        hb_data[file] = {"start": now, "paragraphs": paragraphs, "chunks": chunks}
-                        return
-                    if phase in ("embed", "index", "delete"):
-                        info = hb_data.get(file)
-                        if info is None:
-                            return
-                        elapsed = now - info["start"]
-                        payload_paragraphs, payload_chunks = heartbeat_counts_from_payload(payload)
-                        paragraphs = payload_paragraphs or info["paragraphs"]
-                        chunks = payload_chunks or info["chunks"]
-                        line = format_index_heartbeat_line(
-                            str(file),
-                            paragraphs=paragraphs,
-                            chunks=chunks,
-                            elapsed_sec=elapsed,
-                        )
-
-                        def ui_update() -> None:
-                            try:
-                                d = self._dlg
-                                if not d:
-                                    return
-                                results_model = d.getControl("ResultsEdit").getModel()
-                                existing = results_model.Text
-                                results_model.Text = (existing + "\n" if existing else "") + line
-                            except Exception as exc:
-                                log.debug("search rebuild heartbeat UI update failed (%s)", type(exc).__name__)
-
-                        # The return value is unused, and call blocks this pipe holder
-                        # for up to 30s when the UI thread is not pumping;
-                        # bound_scope=None because `run_in_background` in `plugin/framework/worker_pool.py`
-                        # (`caller_ctx = contextvars.copy_context()`) copies the caller context and a chat SendCancellation
-                        # must not drop the progress paint (is_cancelled(None) is false;
-                        # cancel_pending_work(scope) keeps a different scope).
-                        main.post(ui_update, bound_scope=None)
-                        del hb_data[file]
-
-                # Use the service function (mocked in tests) to rebuild the cache
                 try:
-                    result = embeddings_service.maintain_folder_index(
-                        ctx,
-                        listing_root,
-                        model=model,
-                        mode="cold",
-                        search_mode=configured_folder_search_mode(),
-                        heartbeat_fn=heartbeat_fn,
-                    )
-                    failed = result.get("failed_files") if isinstance(result, dict) else None
-                    if failed:
-                        self._finish(
-                            _("Cache rebuild finished with failures: ") + ", ".join(failed),
-                            "BtnRebuild",
-                        )
-                    else:
-                        self._finish(_("Cache rebuild completed successfully."), "BtnRebuild")
-                except Exception as exc:
-                    log.exception("maintain_folder_index failed during rebuild")
-                    self._finish(_("Rebuild failed: ") + str(exc), "BtnRebuild")
+                    model = get_embedding_model()
 
-                main.call(self._refresh_status_if_open)
+                    hb_data: dict[str, dict[str, Any]] = {}
+
+                    def heartbeat_fn(payload: dict[str, Any]) -> None:
+                        file = payload.get("file")
+                        if not file:
+                            return
+                        phase = payload.get("phase")
+                        now = time.time()
+                        if phase == "extract":
+                            paragraphs, chunks = heartbeat_counts_from_payload(payload)
+                            hb_data[file] = {"start": now, "paragraphs": paragraphs, "chunks": chunks}
+                            return
+                        if phase in ("embed", "index", "delete"):
+                            info = hb_data.get(file)
+                            if info is None:
+                                return
+                            elapsed = now - info["start"]
+                            payload_paragraphs, payload_chunks = heartbeat_counts_from_payload(payload)
+                            paragraphs = payload_paragraphs or info["paragraphs"]
+                            chunks = payload_chunks or info["chunks"]
+                            line = format_index_heartbeat_line(
+                                str(file),
+                                paragraphs=paragraphs,
+                                chunks=chunks,
+                                elapsed_sec=elapsed,
+                            )
+
+                            def ui_update() -> None:
+                                try:
+                                    d = self._dlg
+                                    if not d:
+                                        return
+                                    results_model = d.getControl("ResultsEdit").getModel()
+                                    existing = results_model.Text
+                                    results_model.Text = (existing + "\n" if existing else "") + line
+                                except Exception as exc:
+                                    log.debug("search rebuild heartbeat UI update failed (%s)", type(exc).__name__)
+
+                            # The return value is unused, and call blocks this pipe holder
+                            # for up to 30s when the UI thread is not pumping;
+                            # bound_scope=None because `run_in_background` in `plugin/framework/worker_pool.py`
+                            # (`caller_ctx = contextvars.copy_context()`) copies the caller context and a chat SendCancellation
+                            # must not drop the progress paint (is_cancelled(None) is false;
+                            # cancel_pending_work(scope) keeps a different scope).
+                            main.post(ui_update, bound_scope=None)
+                            del hb_data[file]
+
+                    # The worker probes the embedder before it wipes, so a broken embedder leaves
+                    # the existing index intact. The wipe runs in the worker because that process
+                    # owns the zvec handle cache.
+                    try:
+                        result = embeddings_service.maintain_folder_index(
+                            ctx,
+                            listing_root,
+                            model=model,
+                            mode="cold",
+                            search_mode=configured_folder_search_mode(),
+                            heartbeat_fn=heartbeat_fn,
+                        )
+                        failed = result.get("failed_files") if isinstance(result, dict) else None
+                        if failed:
+                            self._finish(
+                                _("Cache rebuild finished with failures: ") + ", ".join(failed),
+                                "BtnRebuild",
+                            )
+                        else:
+                            self._finish(_("Cache rebuild completed successfully."), "BtnRebuild")
+                    except Exception as exc:
+                        log.exception("maintain_folder_index failed during rebuild")
+                        self._finish(_("Rebuild failed: ") + str(exc), "BtnRebuild")
+
+                    main.call(self._refresh_status_if_open)
+                finally:
+                    release_folder_index(folder_key)
             except Exception as e:
                 log.exception("Cache rebuild failed")
                 self._finish(_("Rebuild failed: ") + str(e), "BtnRebuild")

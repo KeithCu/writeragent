@@ -14,6 +14,7 @@ from plugin.doc.document_research import DOC_READ_STOPPED_MSG
 from plugin.embeddings.embeddings_fs import ALL_INDEXABLE_EXTENSIONS
 from plugin.framework.errors import user_stopped_payload
 from plugin.framework.tool import ToolBase, ToolContext
+from plugin.framework import url_utils
 
 log = logging.getLogger(__name__)
 
@@ -106,7 +107,6 @@ class SearchNearbyFiles(ToolBase):
         from plugin.embeddings.embeddings_indexer import ensure_index_wakeup
         from plugin.embeddings.embedding_client import get_embedding_model
         from plugin.embeddings.embeddings_service import hybrid_search
-        import pathlib
 
         def _resolve_context(state: ListingState) -> dict[str, Any]:
             folder_key, db_path, meta_path, listing_root = resolve_index_context(
@@ -147,15 +147,7 @@ class SearchNearbyFiles(ToolBase):
                 indexed = [c for c in indexable if os.path.dirname(c["path"]) == listing_root]
                 if indexable and not indexed:
                     return {"error": f"{subset!r} is outside the indexed folder {listing_root}, so it is not searched here. Read it with research_delegate_read."}
-                allowed_urls = set()
-                for c in indexed:
-                    url = str(c.get("url") or "")
-                    if not url:
-                        path = c.get("path")
-                        if path:
-                            url = pathlib.Path(path).as_uri()
-                    if url:
-                        allowed_urls.add(url)
+                allowed_urls = {url_utils.path_to_file_url(c["path"]) for c in indexed}
 
             # A bad file_subset stays bad once the index is built, so its error comes before "indexing".
             if looks_empty:

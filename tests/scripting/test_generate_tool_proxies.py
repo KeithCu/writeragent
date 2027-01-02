@@ -3,6 +3,7 @@ import os
 import pytest
 from typing import Any, cast
 
+from plugin.framework.ipc import UserStopped
 from plugin.framework.tool import ToolBase
 
 # Add project root to sys.path
@@ -1180,8 +1181,6 @@ def test_flat_method_raises_tool_error_with_code():
 
 
 def test_flat_method_user_stopped_dict_raises_user_stopped():
-    from plugin.framework.ipc import UserStopped
-
     ns, _calls = _exec_generated_proxy(
         [
             _as_tool(
@@ -1195,10 +1194,7 @@ def test_flat_method_user_stopped_dict_raises_user_stopped():
         lambda tool, kwargs: {"status": "error", "code": "USER_STOPPED", "message": "stopped by user"},
     )
     with pytest.raises(UserStopped, match="stopped by user"):
-        try:
-            ns["web"].research("hello")
-        except Exception as exc:
-            raise AssertionError(f"UserStopped must not be caught by except Exception: {exc}") from exc
+        ns["web"].research("hello")
 
 
 def test_flat_method_result_reads_as_attributes():
@@ -1388,3 +1384,46 @@ def test_image_get_array_raises_on_error(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="missing"):
         api.image.get_array(page=0)
+
+
+def test_get_active_document_type_raises_on_error_and_stop():
+    ns, _calls = _exec_generated_proxy(
+        _bookmark_tools(),
+        lambda _tool, _kw: {"status": "error", "code": "USER_STOPPED", "message": "Stopped"},
+    )
+    with pytest.raises(UserStopped, match="Stopped"):
+        ns["get_active_document_type"]()
+
+    ns_err, _calls_err = _exec_generated_proxy(
+        _bookmark_tools(),
+        lambda _tool, _kw: {"status": "error", "code": "BOOM", "message": "boom"},
+    )
+    with pytest.raises(RuntimeError, match="boom") as exc_info:
+        ns_err["get_active_document_type"]()
+    assert getattr(exc_info.value, "code", None) == "BOOM"
+
+    ns_bad, _calls_bad = _exec_generated_proxy(
+        _bookmark_tools(),
+        lambda _tool, _kw: "oops",
+    )
+    with pytest.raises(RuntimeError, match="oops"):
+        ns_bad["get_active_document_type"]()
+
+
+def test_collection_user_stopped_propagates_without_list_call():
+    def _handler(tool: str, _kwargs: dict[str, object]):
+        if tool == "bookmark_list":
+            return {"status": "ok", "bookmarks": [{"name": "A"}], "count": 1}
+        return {"status": "error", "code": "USER_STOPPED", "message": "Stopped"}
+
+    ns, calls = _exec_generated_proxy(_bookmark_tools(), _handler)
+    bm = ns["bookmark"]
+
+    with pytest.raises(UserStopped, match="Stopped"):
+        del bm["Missing"]
+    assert calls == [("bookmark_delete", {"name": "Missing"})]
+
+    calls.clear()
+    with pytest.raises(UserStopped, match="Stopped"):
+        _ = bm["Missing"]
+    assert calls == [("bookmark_get", {"name": "Missing"})]

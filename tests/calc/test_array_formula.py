@@ -71,12 +71,14 @@ def test_result_range_clamps_bounds():
     from plugin.calc.address_utils import MAX_COL, MAX_ROW
     from plugin.framework.errors import CalcError
 
-    # Out of bounds raises CalcError
-    with pytest.raises(CalcError, match="sheet bounds"):
+    # Out of bounds raises CalcError with INVALID_PARAM
+    with pytest.raises(CalcError) as col_exc:
         plan_target(MAX_COL, 0, MAX_COL, 0, 1, 2)
+    assert col_exc.value.code == "INVALID_PARAM"
 
-    with pytest.raises(CalcError, match="sheet bounds"):
+    with pytest.raises(CalcError) as row_exc:
         plan_target(0, MAX_ROW, 0, MAX_ROW, 2, 1)
+    assert row_exc.value.code == "INVALID_PARAM"
 
 
 @pytest.mark.parametrize(

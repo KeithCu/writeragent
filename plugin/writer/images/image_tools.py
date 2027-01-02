@@ -32,7 +32,7 @@ from plugin.calc.calc_utils import anchor_shape_at_cell, selection_top_left_cell
 from plugin.doc import visual_helpers
 from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_shape_insert_undo, edit_with_property_undo
 from plugin.doc.text_helpers import KeepViewSelection, clone_text_range
-from plugin.framework.errors import ToolExecutionError, best_effort, uno_read
+from plugin.framework.errors import ToolExecutionError, best_effort, is_disposal, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import execute_dispatch, get_ctx, uno_any, uno_same
 from plugin.writer.images import image_mark
@@ -103,6 +103,22 @@ def _graphic_from_provider(ctx: Any, file_url: str) -> Any | None:
     except Exception as ex:
         log.debug("_graphic_from_provider failed: %s", ex)
         return None
+
+
+def _require_decodable_image(ctx: Any | None, img_path: str) -> None:
+    """Raise when GraphicProvider cannot decode *img_path*.
+
+    Setting GraphicURL on a Writer picture accepts a missing or undecodable
+    file and still inserts an empty graphic (``SwXFrame`` GraphicURL,
+    ``sw/source/core/unocore/unoframe.cxx:2822-2827``).
+    ``GraphicProvider.queryGraphic`` returns no graphic then
+    (``vcl/source/graphic/UnoGraphicProvider.cxx:306``). Checking first keeps
+    a header/footer insert from turning the region on, which empties undo.
+    """
+    load_ctx = ctx if ctx is not None else get_ctx()
+    xgraphic = _graphic_from_provider(load_ctx, _file_url_for_path(img_path))
+    if xgraphic is None or xgraphic.GraphicType == GRAPHIC_EMPTY:
+        raise RuntimeError("Could not load image: %s" % img_path)
 
 
 def graphic_from_bytes(ctx: Any, data: bytes) -> Any:
@@ -387,41 +403,57 @@ def insert_image_into_header_footer(
     if write_lands_in_shared(style, region):
         raise ToolExecutionError(mirrored_region_message(region), code="INVALID_PARAM")
 
+    # Decode before any page-style write: GraphicURL accepts a missing file, and
+    # turning the region on empties undo (set_header_footer_auto_height).
+    _require_decodable_image(ctx, img_path)
+
     # Enable region + auto-height + embed are separate UNO steps; group them.
     with WriterCompoundUndo(model, _("WriterAgent: Insert image in header/footer")):
         before = header_footer_layout(style, region)
         is_on_prop, text_prop = REGION_PROPS[region]
-        # Every page-style write empties the undo stack (set_header_footer_auto_height), so the
-        # writes happen only when needed and the result says when one did.
-        undo_cleared = not style.getPropertyValue(is_on_prop)
-        if undo_cleared:
-            style.setPropertyValue(is_on_prop, True)
-        if auto_height and set_header_footer_auto_height(style, region, True):
-            undo_cleared = True
-        after = header_footer_layout(style, region)
+        was_on = style.getPropertyValue(is_on_prop)
+        try:
+            # Every page-style write empties the undo stack (set_header_footer_auto_height), so the
+            # writes happen only when needed and the result says when one did.
+            undo_cleared = not was_on
+            if undo_cleared:
+                style.setPropertyValue(is_on_prop, True)
+            if auto_height and set_header_footer_auto_height(style, region, True):
+                undo_cleared = True
+            after = header_footer_layout(style, region)
 
-        region_text = style.getPropertyValue(text_prop)
-        cursor = region_text.createTextCursorByRange(region_text.getEnd())
-        width_units, height_units = visual_helpers.mm_to_units(width_mm, height_mm)
-        graphic = _insert_embedded_at_writer_cursor(
-            model,
-            img_path,
-            width_units,
-            height_units,
-            title,
-            description,
-            text_cursor=cursor,
-            text_container=region_text,
-            ctx=ctx,
-        )
-        return {
-            "graphic": graphic,
-            "style_name": _page_style_name(style, style_name),
-            "region": region,
-            "auto_height": bool(auto_height),
-            "layout_changed": before != after,
-            "undo_cleared": undo_cleared,
-        }
+            region_text = style.getPropertyValue(text_prop)
+            cursor = region_text.createTextCursorByRange(region_text.getEnd())
+            width_units, height_units = visual_helpers.mm_to_units(width_mm, height_mm)
+            graphic = _insert_embedded_at_writer_cursor(
+                model,
+                img_path,
+                width_units,
+                height_units,
+                title,
+                description,
+                text_cursor=cursor,
+                text_container=region_text,
+                ctx=ctx,
+            )
+            return {
+                "graphic": graphic,
+                "style_name": _page_style_name(style, style_name),
+                "region": region,
+                "auto_height": bool(auto_height),
+                "layout_changed": before != after,
+                "undo_cleared": undo_cleared,
+            }
+        except Exception as e:
+            if is_disposal(e):
+                raise
+            # A failed insert turns a region that was off back off.
+            if not was_on:
+                best_effort(
+                    lambda: style.setPropertyValue(is_on_prop, False),
+                    "insert_image_into_header_footer: rollback %s failed" % is_on_prop,
+                )
+            raise
 
 
 def _page_style_name(style: Any, requested: str) -> str:
@@ -933,6 +965,56 @@ def _store_graphic_to_bytes(gp: Any, graphic: Any, mime: str) -> bytes:
             pass
 
 
+MIRROR_PROPS = ("HoriMirroredOnEvenPages", "HoriMirroredOnOddPages", "VertMirrored")
+
+
+def is_at_page(graphic: Any) -> bool:
+    """True when graphic is anchored AT_PAGE."""
+    return visual_helpers.anchor_type_index(visual_helpers.safe_get_property(graphic, "AnchorType")) == 2
+
+
+def _writer_anchor_page(doc: Any, obj: Any) -> int | None:
+    """1-based physical page number of a Writer graphic's anchor, or None if unavailable."""
+    # LibreOffice keeps a stale AnchorPageNo after changing away from AT_PAGE
+    # (SwFormatAnchor::PutValue, sw/source/core/layout/atrfrm.cxx:1827).
+    if is_at_page(obj):
+        page_no = visual_helpers.safe_get_property(obj, "AnchorPageNo")
+        if isinstance(page_no, int) and not isinstance(page_no, bool) and page_no > 0:
+            return page_no
+    anchor = uno_read(lambda: obj.getAnchor(), None)
+    ctrl = uno_read(lambda: doc.getCurrentController(), None)
+    vc = uno_read(lambda: ctrl.getViewCursor(), None) if ctrl is not None else None
+    if anchor is None or ctrl is None or vc is None:
+        return None
+    with KeepViewSelection(ctrl):
+        start = uno_read(lambda: anchor.getStart(), None)
+        vc.gotoRange(start if start is not None else anchor, False)
+        p = int(vc.getPage())
+        return p if p > 0 else None
+
+
+def writer_mirror_axes(doc: Any, obj: Any) -> tuple[bool, bool]:
+    """Return ``(mirror_h, mirror_v)`` for a graphic object's crop edges.
+
+    Writer swaps Left/Right or Top/Bottom when applying ``GraphicCrop`` to a mirrored picture
+    (``sw/source/core/graphic/ndgrf.cxx:795-808``). When ``HoriMirroredOnEvenPages`` and
+    ``HoriMirroredOnOddPages`` differ, the anchor's physical page number picks which flag
+    applies (``OnRightPage()`` in ``sw/source/core/graphic/ndgrf.cxx:753``,
+    ``sw/source/core/inc/frame.hxx:757``, ``sw/source/core/graphic/grfatr.cxx:43-55``).
+    Draw, Impress, and Calc shapes lack these properties and keep unswapped crop edges
+    (``svx/source/svdraw/svdograf.cxx:509-517``).
+    """
+    h_even, h_odd, mirror_v = (
+        bool(visual_helpers.safe_get_property(obj, prop, False)) for prop in MIRROR_PROPS
+    )
+    if h_even == h_odd:
+        return h_odd, mirror_v
+    page = _writer_anchor_page(doc, obj)
+    if page is None:
+        raise ValueError("Cannot determine the page of this picture to apply its even/odd flip; pass crop_box.")
+    return (h_even if page % 2 == 0 else h_odd), mirror_v
+
+
 # export_graphic_object_to_bytes raises RuntimeError when the context, ServiceManager
 # or GraphicProvider is missing. The checks are explicit raises, not assert, because
 # python -O strips asserts and the failure would surface later as an unclear AttributeError.
@@ -972,8 +1054,7 @@ def export_graphic_object_to_bytes(
     if gp is None:
         raise RuntimeError("export_graphic_object_to_bytes: GraphicProvider is missing")
     if visible_only and not any(
-        bool(visual_helpers.safe_get_property(obj, prop, False))
-        for prop in ("HoriMirroredOnEvenPages", "HoriMirroredOnOddPages", "VertMirrored")
+        bool(visual_helpers.safe_get_property(obj, prop, False)) for prop in MIRROR_PROPS
     ):
         crop = visual_helpers.safe_get_property(obj, "GraphicCrop")
         actual_size = visual_helpers.safe_get_property(obj, "ActualSize")

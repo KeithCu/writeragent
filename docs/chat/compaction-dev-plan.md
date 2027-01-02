@@ -92,8 +92,9 @@ sequenceDiagram
   LLM-->>UI: CHUNK / STREAM_DONE / ERROR via Queue
   alt prompt overflow (attempts under 3, after < 0.95 * before)
     UI->>UI: _set_status Compacting (drain thread OK)
-    UI->>W: spawn_llm_worker(..., force_compact=True)
-    Note over UI: host does NOT _set_status Thinking when force_compact
+    UI->>W: spawn_llm_worker or spawn_final_stream(..., force_compact=True)
+    Note over UI: host does NOT _set_status Thinking/Finishing when force_compact
+    Note over UI: a final-stream overflow retries spawn_final_stream (tool_choice none)
     Note over UI: compact_session is NOT called on the drain thread
   end
 ```
@@ -235,7 +236,7 @@ In `_handle_stream_error` (`plugin/chatbot/tool_loop.py`):
    - Known overflow strings (`context length exceeded`, `prompt too long`, `truncating input prompt`, etc.) trigger retry.
 2. Max 3 retry attempts.
 3. Requires more than 5% shrink (`tokens_after < tokens_before * 0.95`). Exact 5% is not a shrink.
-4. Respawns worker thread with `force_compact=True`. Never executes compaction on the UI drain thread.
+4. Respawns the same stream with `force_compact=True`: `spawn_llm_worker` for a tool round, `spawn_final_stream` when the wrap-up stream overflowed. Never executes compaction on the UI drain thread.
 
 ---
 
