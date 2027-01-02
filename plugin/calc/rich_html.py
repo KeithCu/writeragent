@@ -34,6 +34,7 @@ from plugin.doc.text_helpers import (
     direct_para_values,
     is_text_table,
     iter_elements,
+    iter_portions,
     iter_xtext_paragraphs,
 )
 from plugin.framework.errors import CalcError, ToolExecutionError, WriterAgentException, best_effort, reraise_if_disposed
@@ -44,7 +45,7 @@ from plugin.framework.scratch_writer import (
     load_scratch_document,
 )
 from plugin.framework.thread_guard import unwrap_uno
-from plugin.framework.uno_context import get_desktop, get_service_manager, uno_same
+from plugin.framework.uno_context import get_desktop, get_service_manager, supports_service, uno_same
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import EMPTY, FORMULA, TEXT, VALUE, PreserveCalcView, merged_areas
 from plugin.calc.manipulator import (
@@ -72,6 +73,8 @@ _GUARD_TEXT = "x"
 _PASTE_MARKER = "\ue000wa-paste\ue000"
 _PARAGRAPH_BREAK = 0  # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK
 _LINE_BREAK = 1  # com.sun.star.text.ControlCharacter.LINE_BREAK
+_TEXT_CONTENT_SERVICE = "com.sun.star.text.TextContent"
+_TEXT_FRAME_SERVICE = "com.sun.star.text.TextFrame"
 _RTF_MIME_TYPES = ("text/rtf", "text/richtext")
 # RtfAttributeOutput::FontAlternateName (sw/source/filter/ww8/rtfattributeoutput.cxx)
 # writes {\*\falt <alt>} in the font table; SvxRTFParser (editeng/source/rtf/svxrtf.cxx)
@@ -267,14 +270,79 @@ class _CleanRtfTransferable(unohelper.Base, XTransferable):  # type: ignore[misc
         return any(f.MimeType == aFlavor.MimeType for f in self._flavors)
 
 
+def _frame_tables(para: Any) -> list[Any]:
+    """Tables inside TextFrames anchored to *para* (AT_PARAGRAPH or AT_CHARACTER).
+
+    ``SwHTMLParser`` wraps ``<table align="left">`` and ``<table align="right">``
+    in a ``TextFrame`` when narrower than the available space
+    (``sw/source/filter/html/htmltab.cxx``), so the body and cell enumerations
+    yield only the anchor paragraph.
+    """
+    if is_text_table(para):
+        return []
+    anchored = list(iter_elements(para.createContentEnumeration(_TEXT_CONTENT_SERVICE)))
+    for portion, kind in iter_portions(para.createEnumeration()):
+        if kind == "Frame":
+            anchored.extend(iter_elements(portion.createContentEnumeration(_TEXT_CONTENT_SERVICE)))
+    return [
+        el
+        for obj in anchored
+        if supports_service(obj, _TEXT_FRAME_SERVICE)
+        for el in iter_elements(obj.getText().createEnumeration())
+        if is_text_table(el)
+    ]
+
+
 def _top_level_elements(temp_doc: Any) -> list[Any]:
     """Top-level paragraphs and tables in *temp_doc* after the guard paragraph."""
     elements = list(iter_elements(temp_doc.getText().createEnumeration()))[1:]
     # Strip trailing empty paragraphs (e.g. after <b>ok</b>) so the footprint does
-    # not spill into a locked row below the anchor on a protected sheet.
-    while elements and not is_text_table(elements[-1]) and not elements[-1].getString():
+    # not spill into a locked row below the anchor on a protected sheet. Keep one
+    # that anchors a floating table.
+    while (
+        elements
+        and not is_text_table(elements[-1])
+        and not elements[-1].getString()
+        and not _frame_tables(elements[-1])
+    ):
         elements.pop()
     return elements
+
+
+def _table_cols(table: Any) -> int:
+    """Maximum column count across every row of *table*."""
+    cols = 1
+    row_set = table.getRows()
+    # SwXTableColumns::getCount returns only the first row's box count
+    # (sw/source/core/unocore/unotbl.cxx), so widen using every row's separators.
+    for r_idx in range(int(row_set.getCount())):
+        seps = row_set.getByIndex(r_idx).getPropertyValue("TableColumnSeparators")
+        cols = max(cols, (len(seps) if seps else 0) + 1)
+    return cols
+
+
+def _frame_table_footprint(table: Any) -> tuple[int, int]:
+    """``(cols, rows)`` a floating *table* occupies, plus any floating tables inside it."""
+    ft_cols, ft_rows = _cells_frame_footprint(table)
+    return max(_table_cols(table), ft_cols), int(table.getRows().getCount()) + ft_rows
+
+
+def _cells_frame_footprint(table: Any) -> tuple[int, int]:
+    """``(cols, rows)`` added by floating tables anchored inside *table*'s cells."""
+    cols = 1
+    rows = 0
+    for name in table.getCellNames():
+        for cel in iter_elements(table.getCellByName(name).createEnumeration()):
+            if is_text_table(cel):
+                ft_cols, ft_rows = _cells_frame_footprint(cel)
+                cols = max(cols, ft_cols)
+                rows += ft_rows
+                continue
+            for ft in _frame_tables(cel):
+                ft_cols, ft_rows = _frame_table_footprint(ft)
+                cols = max(cols, ft_cols)
+                rows += ft_rows
+    return cols, rows
 
 
 def _cell_row_breaks(cell: Any) -> int:
@@ -303,7 +371,9 @@ def _paste_footprint(elements: list[Any]) -> tuple[int, int]:
     The estimate drives the array-formula check, the locked-cell check and the
     unmerge range. A nested table expands into extra rows when it is the first
     content of the outer table's first cell and the previous top-level element
-    is not a table.
+    is not a table. Floating tables inside ``TextFrame``s are emitted as
+    standalone RTF tables wherever they are anchored, so their rows and columns
+    always count.
     """
     cols = 1
     rows = 0
@@ -313,21 +383,22 @@ def _paste_footprint(elements: list[Any]) -> tuple[int, int]:
             if index == 0:
                 rows += 1
             rows += int(el.getRows().getCount())
+            cols = max(cols, _table_cols(el))
             first_cell = el.getCellByName(el.getCellNames()[0])
             first_els = list(iter_elements(first_cell.createEnumeration()))
             prev_is_table = index > 0 and is_text_table(elements[index - 1])
-            # Nested rows expand only from the first cell, and only when that
-            # cell starts with a table and this table does not follow another.
+            # Inline nested rows expand only from the first cell, and only when
+            # that cell starts with a table and this table does not follow another.
             if first_els and is_text_table(first_els[0]) and not prev_is_table:
                 rows += _cell_row_breaks(first_cell)
-            row_set = el.getRows()
-            row_count = int(row_set.getCount())
-            # SwXTableColumns::getCount returns only the first row's box count
-            # (sw/source/core/unocore/unotbl.cxx), so widen using every row's separators.
-            for r_idx in range(row_count):
-                seps = row_set.getByIndex(r_idx).getPropertyValue("TableColumnSeparators")
-                cols = max(cols, (len(seps) if seps else 0) + 1)
+            ft_cols, ft_rows = _cells_frame_footprint(el)
+            cols = max(cols, ft_cols)
+            rows += ft_rows
         else:
+            for ft in _frame_tables(el):
+                ft_cols, ft_rows = _frame_table_footprint(ft)
+                cols = max(cols, ft_cols)
+                rows += ft_rows
             rows += 1
     return cols, max(1, rows)
 
@@ -619,7 +690,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         arrays = CellManipulator(CalcBridge(doc))
         if (
             direct_elements
-            and all(not is_text_table(el) for el in direct_elements)
+            and all(not is_text_table(el) and not _frame_tables(el) for el in direct_elements)
             and _direct_write_allowed(sheet, addr, direct_elements, is_protected)
         ):
             # A one-cell write replaces that cell, including a one-cell array.

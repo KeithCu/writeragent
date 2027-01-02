@@ -476,12 +476,40 @@ class _FakeEnum:
         return item
 
 
+class _FakeFrame:
+    def __init__(self, elements) -> None:
+        self._elements = list(elements)
+
+    def getText(self):
+        return _FakeCell(self._elements)
+
+
+class _FakePortion:
+    def __init__(self, kind: str, contents=()) -> None:
+        self._kind = kind
+        self._contents = list(contents)
+
+    def getPropertyValue(self, name: str):
+        return self._kind if name == "TextPortionType" else None
+
+    def createContentEnumeration(self, _service: str) -> _FakeEnum:
+        return _FakeEnum(self._contents)
+
+
 class _FakePara:
-    def __init__(self, text: str = "") -> None:
+    def __init__(self, text: str = "", *, frames=(), portions=()) -> None:
         self._text = text
+        self._frames = list(frames)
+        self._portions = list(portions)
 
     def getString(self) -> str:
         return self._text
+
+    def createContentEnumeration(self, _service: str) -> _FakeEnum:
+        return _FakeEnum(self._frames)
+
+    def createEnumeration(self) -> _FakeEnum:
+        return _FakeEnum(self._portions)
 
 
 class _FakeCell:
@@ -530,7 +558,7 @@ class _FakeTable:
 def test_paste_footprint_counts_paragraphs_and_leading_table():
     from plugin.calc.rich_html import _paste_footprint
 
-    para1, para2 = MagicMock(), MagicMock()
+    para1, para2 = _FakePara("one"), _FakePara("two")
     tbl = _FakeTable(
         [
             [_FakeCell([_FakePara("a")])],
@@ -540,7 +568,10 @@ def test_paste_footprint_counts_paragraphs_and_leading_table():
         separators=[(), (object(), object(), object()), (object(),)],
     )
 
-    with patch("plugin.calc.rich_html.is_text_table", side_effect=lambda el: isinstance(el, _FakeTable)):
+    with (
+        patch("plugin.calc.rich_html.is_text_table", side_effect=lambda el: isinstance(el, _FakeTable)),
+        patch("plugin.calc.rich_html.supports_service", side_effect=lambda obj, svc: isinstance(obj, _FakeFrame) and svc == "com.sun.star.text.TextFrame"),
+    ):
         assert _paste_footprint([]) == (1, 1)
         assert _paste_footprint([para1, para2]) == (1, 2)
         assert _paste_footprint([tbl]) == (4, 4)
@@ -567,7 +598,10 @@ def test_paste_footprint_counts_rows_under_nested_table():
     )
     para = _FakePara("after")
 
-    with patch("plugin.calc.rich_html.is_text_table", side_effect=lambda el: isinstance(el, _FakeTable)):
+    with (
+        patch("plugin.calc.rich_html.is_text_table", side_effect=lambda el: isinstance(el, _FakeTable)),
+        patch("plugin.calc.rich_html.supports_service", side_effect=lambda obj, svc: isinstance(obj, _FakeFrame) and svc == "com.sun.star.text.TextFrame"),
+    ):
         # Leading table: one blank row, the three nested rows, then the empty
         # paragraph Writer leaves after the nested table.
         assert _paste_footprint([leading]) == (1, 5)
@@ -589,6 +623,105 @@ def test_paste_footprint_counts_rows_under_nested_table():
         assert _paste_footprint([listed]) == (1, 6)
 
 
+def test_paste_footprint_and_top_level_elements_count_floating_tables():
+    from plugin.calc.rich_html import _paste_footprint, _top_level_elements
+
+    frame_tbl = _FakeTable(
+        [
+            [_FakeCell([_FakePara("L1")])],
+            [_FakeCell([_FakePara("L2")])],
+        ],
+        separators=[(object(), object()), (object(), object())],
+    )
+    nested_3 = _FakeTable(
+        [
+            [_FakeCell([_FakePara("n1")])],
+            [_FakeCell([_FakePara("n2")])],
+            [_FakeCell([_FakePara("n3")])],
+        ]
+    )
+    top_aligned = _FakePara("z", frames=[_FakeFrame([frame_tbl])])
+    empty_with_frame = _FakePara("", frames=[_FakeFrame([frame_tbl])])
+    trailing_empty = _FakePara("")
+    two_frames = _FakePara("z", frames=[_FakeFrame([frame_tbl]), _FakeFrame([frame_tbl])])
+    at_char_nested = _FakeTable(
+        [[_FakeCell([_FakePara("host", portions=[_FakePortion("Frame", [_FakeFrame([nested_3])])])])]]
+    )
+    after_table = _FakeTable([[_FakeCell([_FakePara("", frames=[_FakeFrame([nested_3])])])]])
+    plain_table = _FakeTable([[_FakeCell([_FakePara("t1")])]])
+    in_col2 = _FakeTable(
+        [[_FakeCell([_FakePara("a")]), _FakeCell([_FakePara("", frames=[_FakeFrame([nested_3])])])]],
+        separators=[(object(),)],
+    )
+    nested_in_frame = _FakeTable(
+        [[_FakeCell([_FakePara("", frames=[_FakeFrame([frame_tbl])])])]]
+    )
+    outer_with_inline = _FakeTable([[_FakeCell([nested_in_frame, _FakePara("")])]])
+
+    fake_doc = MagicMock()
+    fake_doc.getText.return_value.createEnumeration.return_value = _FakeEnum(
+        [_FakePara("x"), _FakePara("before"), empty_with_frame, trailing_empty]
+    )
+
+    with (
+        patch("plugin.calc.rich_html.is_text_table", side_effect=lambda el: isinstance(el, _FakeTable)),
+        patch("plugin.calc.rich_html.supports_service", side_effect=lambda obj, svc: isinstance(obj, _FakeFrame) and svc == "com.sun.star.text.TextFrame"),
+    ):
+        els = _top_level_elements(fake_doc)
+        assert els[-1] is empty_with_frame
+        assert _paste_footprint([top_aligned]) == (3, 3)
+        assert _paste_footprint([two_frames]) == (3, 5)
+        assert _paste_footprint([at_char_nested]) == (1, 5)
+        assert _paste_footprint([plain_table, after_table]) == (1, 6)
+        assert _paste_footprint([in_col2]) == (2, 5)
+        assert _paste_footprint([outer_with_inline]) == (3, 5)
+
+
+def test_top_level_floating_table_skips_direct_write_and_checks_locked_footprint():
+    from types import SimpleNamespace
+
+    from plugin.calc.cells import InsertCellHtml
+
+    calc_doc, cell, desktop, _temp_doc, calc_ctrl, _writer_ctrl = _cell_and_docs()
+    sheet = cell.getSpreadsheet()
+    sheet.isProtected.return_value = True
+    sheet.getName.return_value = "Sheet1"
+    footprint_range = MagicMock()
+    footprint_range.getSpreadsheet.return_value = sheet
+    footprint_range.AbsoluteName = "$Sheet1.$A$1:$A$3"
+    empty_formulas = MagicMock()
+    empty_formulas.getRangeAddresses.return_value = ()
+    footprint_range.queryContentCells.return_value = empty_formulas
+    sheet.getCellRangeByPosition.return_value = footprint_range
+    fake_undo = FakeUndoManager()
+    calc_doc.getUndoManager.return_value = fake_undo
+
+    frame_tbl = _FakeTable([[_FakeCell([_FakePara("L1")])], [_FakeCell([_FakePara("L2")])]])
+    para_with_frame = _FakePara("z", frames=[_FakeFrame([frame_tbl])])
+
+    with (
+        patch("plugin.calc.rich_html.get_desktop", return_value=desktop),
+        patch("plugin.calc.rich_html.CalcBridge") as mock_bridge_cls,
+        patch("plugin.calc.rich_html.html_import") as mock_fmt,
+        patch("plugin.calc.rich_html._top_level_elements", return_value=[para_with_frame]),
+        patch("plugin.calc.rich_html.is_text_table", side_effect=lambda el: isinstance(el, _FakeTable)),
+        patch("plugin.calc.rich_html.supports_service", side_effect=lambda obj, svc: isinstance(obj, _FakeFrame) and svc == "com.sun.star.text.TextFrame"),
+        patch("plugin.calc.rich_html.range_has_locked_cell", side_effect=lambda rng: rng is footprint_range),
+        patch("plugin.calc.manipulator.range_has_locked_cell", side_effect=lambda rng: rng is footprint_range),
+        patch("plugin.calc.cells.refuse_while_user_types"),
+    ):
+        mock_bridge_cls.return_value.get_cell_by_address.return_value = cell
+        mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html
+        ctx = SimpleNamespace(doc=calc_doc, ctx=MagicMock())
+        res = InsertCellHtml().execute_safe(ctx, cell="C5", html='<table align="left"><tr><td>L1</td></tr><tr><td>L2</td></tr></table><p>z</p>')
+        assert res["status"] == "error"
+        assert res["code"] == "CELLS_PROTECTED"
+        assert sheet.getCellRangeByPosition.call_args.args == (0, 0, 0, 2)
+        assert not cell.setPropertyValue.called
+        assert not calc_ctrl.insertTransferable.called
+        assert fake_undo.entered == []
+
+
 def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor():
     from types import SimpleNamespace
 
@@ -608,9 +741,7 @@ def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor(
     fake_undo = FakeUndoManager()
     calc_doc.getUndoManager.return_value = fake_undo
 
-    para1, para2 = MagicMock(), MagicMock()
-    para1.getString.return_value = "one"
-    para2.getString.return_value = "two"
+    para1, para2 = _FakePara("one"), _FakePara("two")
 
     with (
         patch("plugin.calc.rich_html.get_desktop", return_value=desktop),

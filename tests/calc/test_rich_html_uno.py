@@ -978,6 +978,77 @@ def test_insert_html_nested_table_array_footprint_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
+def test_insert_html_aligned_table_keeps_content_and_refuses_array_uno(ctx, doc):
+    """Top-level aligned tables take the paste path, preserve rows, and guard arrays."""
+    sheet = doc.getSheets().getByIndex(0)
+    for align, cells in (("left", ("L1", "L2")), ("right", ("R1", "R2"))):
+        sheet.getCellRangeByName("A1:D10").clearContents(1023)
+        html = f'<table align="{align}"><tr><td>{cells[0]}</td></tr><tr><td>{cells[1]}</td></tr></table><p>z</p>'
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+        note_windows_html_paste_leftover()
+        assert res.get("status") == "ok", res
+        assert [sheet.getCellByPosition(0, r).getString() for r in range(3)] == [cells[0], cells[1], "z"]
+
+    sheet.getCellRangeByName("A1:D10").clearContents(1023)
+    sheet.getCellRangeByName("A1").setString("keep")
+    sheet.getCellRangeByName("A2:A3").setArrayFormula("=1+1")
+    doc.calculateAll()
+    before = sheet.getCellRangeByName("A2:A3").getFormulaArray()
+    res = _execute_calc_tool(
+        doc, ctx, "insert_html", {"cell": "A1", "html": '<table align="left"><tr><td>L1</td></tr><tr><td>L2</td></tr></table><p>z</p>'}
+    )
+    assert res.get("status") == "error", res
+    assert "is part of array" in (res.get("message") or ""), res
+    assert sheet.getCellRangeByName("A1").getString() == "keep"
+    assert sheet.getCellRangeByName("A2:A3").getFormulaArray() == before
+
+    sheet.getCellRangeByName("A1:D10").clearContents(1023)
+    sheet.getCellRangeByName("A1").setString("keep")
+    sheet.getCellRangeByName("C2:C3").setArrayFormula("=1+1")
+    doc.calculateAll()
+    before_wide = sheet.getCellRangeByName("C2:C3").getFormulaArray()
+    wide_html = (
+        '<table align="left"><tr><td>a</td><td>b</td><td>c</td></tr>'
+        "<tr><td>d</td><td>e</td><td>f</td></tr></table><p>z</p>"
+    )
+    res_wide = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": wide_html})
+    assert res_wide.get("status") == "error", res_wide
+    assert "is part of array" in (res_wide.get("message") or ""), res_wide
+    assert sheet.getCellRangeByName("A1").getString() == "keep"
+    assert sheet.getCellRangeByName("C2:C3").getFormulaArray() == before_wide
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_aligned_nested_table_refuses_array_below_uno(ctx, doc):
+    """Aligned nested tables inside cells are counted in the paste footprint."""
+    sheet = doc.getSheets().getByIndex(0)
+    left_nested = '<table align="left"><tr><td>n1</td></tr><tr><td>n2</td></tr><tr><td>n3</td></tr></table>'
+    right_nested = '<table align="right"><tr><td>n1</td></tr><tr><td>n2</td></tr><tr><td>n3</td></tr></table>'
+    wide_nested = '<table align="left"><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr></table>'
+    cases = (
+        (f"<table><tr><td>{left_nested}</td></tr></table>", "A4:A5"),
+        (f"<table><tr><td>{right_nested}</td></tr></table>", "A4:A5"),
+        (f"<table><tr><td>host{left_nested}</td></tr></table>", "A4:A5"),
+        (f"<table><tr><td>t1</td></tr></table><table><tr><td>{left_nested}</td></tr></table>", "A5:A6"),
+        (f"<table><tr><td>{wide_nested}</td></tr></table>", "C2:C3"),
+    )
+    for html, array_range in cases:
+        sheet.getCellRangeByName("A1:D10").clearContents(1023)
+        sheet.getCellRangeByName("A1").setString("keep")
+        sheet.getCellRangeByName(array_range).setArrayFormula("=1+1")
+        doc.calculateAll()
+        before = sheet.getCellRangeByName(array_range).getFormulaArray()
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+        note_windows_html_paste_leftover()
+        assert res.get("status") == "error", (html, res)
+        assert "is part of array" in (res.get("message") or ""), (html, res)
+        assert sheet.getCellRangeByName("A1").getString() == "keep"
+        assert sheet.getCellRangeByName(array_range).getFormulaArray() == before, array_range
+
+
+@native_test
+@with_native_doc("calc")
 def test_insert_cell_html_keeps_validation_comment_and_conditional_format_uno(ctx, doc):
     """Paragraph HTML keeps a cell's dropdown, comment, and conditional format, including across Undo."""
     sheet = doc.getSheets().getByIndex(0)
