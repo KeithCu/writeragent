@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.doc import text_helpers
-from plugin.writer import host_para_props, record_changes
+from plugin.writer import host_para_props, html_import_styles, record_changes
 
 
 class _FakePara:
@@ -805,9 +805,7 @@ def test_restore_host_para_props_pairs_surviving_lines_when_count_changes():
     ids=["grow", "shrink", "trailing_plain", "explicit_last_margin"],
 )
 def test_restore_host_para_props_list_ends_and_interior(html, expected):
-    """With list_records, ends pair with ends, middle items clamp to last interior, and trailing plain stays unmapped."""
-    from plugin.writer import html_import_styles
-
+    """With list_records, ends pair with ends, middle items share old interior, and trailing plain stays unmapped."""
     hosts = (
         host_para_props.HostPara("Text body", {"ParaTopMargin": 200}, "One"),
         host_para_props.HostPara("Text body", {"ParaTopMargin": 400}, "Two"),
@@ -837,8 +835,6 @@ def test_restore_host_para_props_list_ends_and_interior(html, expected):
 )
 def test_restore_host_para_props_list_keeps_word_end_margins(new_count):
     """Word-style lists with top margin on item 0 and bottom margin on the last item keep that shape on resize."""
-    from plugin.writer import html_import_styles
-
     hosts = (
         host_para_props.HostPara("Text body", {"ParaTopMargin": 494, "ParaBottomMargin": 0}, "One"),
         host_para_props.HostPara("Text body", {"ParaTopMargin": 0, "ParaBottomMargin": 0}, "Two"),
@@ -862,8 +858,6 @@ def test_restore_host_para_props_list_keeps_word_end_margins(new_count):
 
 def test_restore_host_para_props_list_strips_breaks_after_first():
     """Added list items never copy BreakType, PageDescName, or PageNumberOffset from the host."""
-    from plugin.writer import html_import_styles
-
     page_before = SimpleNamespace(value="PAGE_BEFORE")
     break_hosts = (
         host_para_props.HostPara(
@@ -900,8 +894,6 @@ def test_restore_host_para_props_list_strips_breaks_after_first():
 
 def test_restore_host_para_props_list_stops_at_table():
     """A non-paragraph (table) stops list pairing so it and later elements stay unmapped."""
-    from plugin.writer import html_import_styles
-
     class _FakeTable(_FakePara):
         def supportsService(self, svc: str) -> bool:
             return False
@@ -928,3 +920,81 @@ def test_restore_host_para_props_list_stops_at_table():
     assert tbl.written == {}
     assert after_tbl.written == {}
     assert tbl_elems[3].written == {}
+
+
+@pytest.mark.parametrize(
+    "new_items",
+    [("A", "C", "D"), ("A", "New", "B", "C", "D")],
+    ids=["delete_indented", "insert_middle"],
+)
+def test_restore_host_para_props_list_drops_non_shared_interior_override(new_items):
+    """An indent on only one old interior item is not moved onto another item when length changes."""
+    hosts = (
+        host_para_props.HostPara("Text body", {}, "A"),
+        host_para_props.HostPara("Text body", {"ParaLeftMargin": 1000}, "B"),
+        host_para_props.HostPara("Text body", {}, "C"),
+        host_para_props.HostPara("Text body", {}, "D"),
+    )
+    html = "<ol>" + "".join(f"<li>{item}</li>" for item in new_items) + "</ol>"
+    records = html_import_styles.extract_block_lo_styles(html, track_lists=True).records
+    paras = [_FakePara("Text body", item) for item in new_items]
+    _run_restore(
+        paras,
+        hosts,
+        html,
+        stamped={},
+        first_host_kept=True,
+        list_records=records,
+    )
+    assert [p.direct.get("ParaLeftMargin") for p in paras] == [None] * len(new_items)
+
+
+@pytest.mark.parametrize(
+    "new_items",
+    [("A", "B", "C"), ("A", "New", "B")],
+    ids=["append", "insert_middle"],
+)
+def test_restore_host_para_props_two_item_word_shape_list(new_items):
+    """Growing a two-item Word-shape list gives the middle item top=0 and bottom=0."""
+    hosts = (
+        host_para_props.HostPara("Text body", {"ParaTopMargin": 494, "ParaBottomMargin": 0}, "A"),
+        host_para_props.HostPara("Text body", {"ParaTopMargin": 0, "ParaBottomMargin": 494}, "B"),
+    )
+    html = "<ol>" + "".join(f"<li>{item}</li>" for item in new_items) + "</ol>"
+    records = html_import_styles.extract_block_lo_styles(html, track_lists=True).records
+    paras = [_FakePara("Text body", item) for item in new_items]
+    _run_restore(
+        paras,
+        hosts,
+        html,
+        stamped={"ParaTopMargin": 494, "ParaBottomMargin": 0},
+        first_host_kept=True,
+        list_records=records,
+    )
+    assert [(p.direct.get("ParaTopMargin"), p.direct.get("ParaBottomMargin")) for p in paras] == [
+        (494, 0),
+        (0, 0),
+        (0, 494),
+    ]
+
+
+def test_restore_host_para_props_two_item_one_sided_margins():
+    """Growing a two-item list with top-only on item 0 and bottom-only on item 1 leaves New with no direct margin."""
+    hosts = (
+        host_para_props.HostPara("Text body", {"ParaTopMargin": 400}, "A"),
+        host_para_props.HostPara("Text body", {"ParaBottomMargin": 500}, "B"),
+    )
+    html = "<ol><li>A</li><li>New</li><li>B</li></ol>"
+    records = html_import_styles.extract_block_lo_styles(html, track_lists=True).records
+    paras = [_FakePara("Text body", item) for item in ("A", "New", "B")]
+    _run_restore(
+        paras,
+        hosts,
+        html,
+        stamped={"ParaTopMargin": 400},
+        first_host_kept=True,
+        list_records=records,
+    )
+    assert paras[0].direct == {"ParaTopMargin": 400}
+    assert paras[1].direct == {}
+    assert paras[2].direct == {"ParaBottomMargin": 500}

@@ -277,9 +277,11 @@ def restore_host_para_props(
     for are cleared so it shows its paragraph style's own values. When *first_host_kept* is
     true and *list_records* is provided (an untracked rewrite of a single same-kind list),
     leading list-item paragraphs pair the first item with ``hosts[0]``, the last leading
-    list item with ``hosts[-1]``, and items between them by position up to
-    ``hosts[max(len(hosts) - 2, 0)]``, stripping break and page-style properties after
-    element 0, while elements after that list stay unmapped. When supplied, *list_records*
+    list item with ``hosts[-1]``, and every item between them with a shared host holding
+    the style and non-break properties all old interior items agree on (or, when the old
+    list has no interior item, the old last item's non-break properties with the old first
+    item's ``ParaBottomMargin``); break and page-style properties are stripped after
+    element 0, and elements after that list stay unmapped. When supplied, *list_records*
     is also reused as the block records instead of re-parsing *content*. When
     *first_host_kept* is false (such as ``full_document``
     or header/footer rewrites, which clear the region first) and the counts differ, old and
@@ -429,6 +431,32 @@ def _without_breaks(host: HostPara) -> HostPara:
     )
 
 
+def _between_host(hosts: Sequence[HostPara | None]) -> HostPara:
+    """Shared host for list items between the first and last when a rewritten list changes length.
+
+    With old interior items, keep only their shared style and non-break properties so no
+    item-specific override moves onto another item. Without old interior items, take the
+    old last item's non-break properties and the old first item's bottom margin so neither
+    end's outer spacing opens a gap inside the list.
+    """
+    paras = [h for h in hosts if h is not None]
+    inner = paras[1:-1]
+    if inner:
+        base = inner[0]
+        if any(h.style != base.style for h in inner):
+            return HostPara("", {})
+        return base._replace(props={
+            k: v
+            for k, v in base.props.items()
+            if k not in BREAK_CHECK_PROPS and all(k in h.props and h.props[k] == v for h in inner)
+        })
+    first, last = paras[0], paras[-1]
+    props = {k: v for k, v in last.props.items() if k not in BREAK_CHECK_PROPS and k != "ParaBottomMargin"}
+    if "ParaBottomMargin" in first.props:
+        props["ParaBottomMargin"] = first.props["ParaBottomMargin"]
+    return last._replace(props=props)
+
+
 def _host_pairs(
     elems: Sequence[Any],
     hosts: Sequence[HostPara | None],
@@ -442,11 +470,10 @@ def _host_pairs(
     true, only element 0 takes ``hosts[0]`` and later elements stay unmapped unless
     *list_records* marks a rewritten list. In that case, leading list-item paragraphs
     pair the first item with ``hosts[0]``, the last leading list item with ``hosts[-1]``,
-    and items between them by position up to the last interior old item
-    (``hosts[max(len(hosts) - 2, 0)]``), stripping break and page-style properties
-    after element 0; elements after that list stay unmapped. When *first_host_kept* is
-    false, surviving lines pair by text. After a text pair, the first new paragraph
-    keeps the old first paragraph's break and page style.
+    and every item between them with ``_between_host(hosts)``, stripping break and
+    page-style properties after element 0; elements after that list stay unmapped. When
+    *first_host_kept* is false, surviving lines pair by text. After a text pair, the
+    first new paragraph keeps the old first paragraph's break and page style.
     """
     if len(elems) == len(hosts):
         return list(zip(elems, hosts))
@@ -464,16 +491,17 @@ def _host_pairs(
             ):
                 break
             n += 1
-        last_interior = max(len(hosts) - 2, 0)
+        between = _between_host(hosts)
         pairs: list[tuple[Any, HostPara | None]] = []
         for idx, el in enumerate(elems):
             if idx >= n:
                 host = unmapped
             elif idx == 0:
                 host = hosts[0]
+            elif idx == n - 1:
+                host = _without_breaks(hosts[-1]) if hosts[-1] is not None else None
             else:
-                src = hosts[-1] if idx == n - 1 else hosts[min(idx, last_interior)]
-                host = _without_breaks(src) if src is not None else None
+                host = between
             pairs.append((el, host))
         return pairs
     pairs = pair_hosts_by_text(elems, hosts)

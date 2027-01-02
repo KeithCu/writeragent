@@ -94,10 +94,12 @@ project does not turn it on for these tests.
     including when the item count changes. With Track Changes off, an untracked
     rewrite of a pure same-kind list whose item count changes pairs the first
     leading list item with the first old item, the last leading list item with
-    the last old item, and items between them by position up to the last
-    interior old item, stripping break and page-style properties after the first
-    (so spacing at the ends and inside the list stays intact without affecting
-    non-list paragraphs after the list or tracked edits).
+    the last old item, and every item between them with the style and non-break
+    properties all old interior items share (or, with no old interior item, the
+    old last item's non-break properties with the old first item's bottom
+    margin), stripping break and page-style properties after the first (so
+    outer and interior spacing stays intact without moving item-specific
+    overrides or affecting non-list paragraphs after the list or tracked edits).
     A level token on the first written
     item means the content states its levels, so a later item no deeper than
     that first item without a token is level 0 and is not shifted; deeper items
