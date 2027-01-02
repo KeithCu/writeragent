@@ -470,6 +470,9 @@ class PersistentEditor:
         self._flush_seq: int = 0
         # Highest flush seq the child has answered. A reuse stamped with a later seq still has leftover frames.
         self._answered_flush_seq: int = 0
+        self._starting_proc: subprocess.Popen[bytes] | None = None
+        self._start_deadline: float = 0.0
+        self._load_seq: int = 0
 
         self.sessions: dict[str, EditorSessionState] = {}
         self.focused_id: str | None = None
@@ -540,6 +543,22 @@ class PersistentEditor:
         if proc is None:
             return False
         return proc.poll() is None
+
+    @property
+    def is_starting(self) -> bool:
+        """True while the spawner is waiting for ``ready`` from the current child."""
+        return self._starting_proc is not None and self._proc is self._starting_proc
+
+    def begin_start(self, proc: subprocess.Popen[bytes], *, timeout_sec: float) -> None:
+        self._starting_proc = proc
+        self._start_deadline = time.monotonic() + timeout_sec
+
+    def end_start(self, proc: subprocess.Popen[bytes]) -> None:
+        if self._starting_proc is proc:
+            self._starting_proc = None
+
+    def start_wait_remaining(self) -> float:
+        return max(0.0, self._start_deadline - time.monotonic())
 
     def start(self, proc: subprocess.Popen[bytes]) -> None:
         """Start the stderr drain and pipe reader threads for the spawned process."""
@@ -1479,6 +1498,7 @@ def _activate_load(
     """Register or reuse a session and send ``load`` (process already up)."""
     state, stamped = _register_load_session(ipc_message, on_save, on_closed)
     _PERSISTENT_EDITOR.send(stamped, session=state)
+    _PERSISTENT_EDITOR._load_seq += 1
     return state
 
 
@@ -1558,8 +1578,19 @@ def launch_monaco_editor(
     if decision != "proceed":
         return True
 
+    start_load_seq: int | None = None
     if _PERSISTENT_EDITOR.is_running:
-        log.info("editor_host: reusing running editor background process")
+        if _PERSISTENT_EDITOR.is_starting:
+            # A second edit arrived while the spawner is pumping events in wait_for_ready.
+            # Wait for that same start instead of sending a load before ready; leave cleanup,
+            # the skip flag, and the error box to the spawner if it fails.
+            log.info("editor_host: waiting for starting editor background process")
+            start_load_seq = _PERSISTENT_EDITOR._load_seq
+            if not _PERSISTENT_EDITOR.wait_for_ready(ctx, timeout_sec=_PERSISTENT_EDITOR.start_wait_remaining()):
+                log.info("editor_host: editor start failed while waiting; falling back to the built-in editor")
+                return False
+        else:
+            log.info("editor_host: reusing running editor background process")
     else:
         # End the dead child's buffers before spawning so the same target cannot reuse their
         # session id (which the late disconnect handler would then end under the new child),
@@ -1573,8 +1604,14 @@ def launch_monaco_editor(
             return _launch_fail(_("Could not start the Python editor."), "Python editor spawn failed", failure_detail(exc=e))
 
         _PERSISTENT_EDITOR.start(proc)
+        start_load_seq = _PERSISTENT_EDITOR._load_seq
+        _PERSISTENT_EDITOR.begin_start(proc, timeout_sec=45.0)
+        try:
+            ready = _PERSISTENT_EDITOR.wait_for_ready(ctx, timeout_sec=45.0)
+        finally:
+            _PERSISTENT_EDITOR.end_start(proc)
 
-        if not _PERSISTENT_EDITOR.wait_for_ready(ctx, timeout_sec=45.0):
+        if not ready:
             detail = _PERSISTENT_EDITOR.read_stderr_tail()
             # terminate_persistent_editor ends the sessions and kills the child;
             # a live child with no session would make the next open skip wait_for_ready.
@@ -1589,6 +1626,10 @@ def launch_monaco_editor(
     if not _PERSISTENT_EDITOR.is_running:
         detail = _PERSISTENT_EDITOR.read_stderr_tail()
         return _launch_fail(_("The Python editor exited before it could load your code."), "Python editor exited early", detail)
+
+    if start_load_seq is not None and _PERSISTENT_EDITOR._load_seq != start_load_seq:
+        # A later edit command waited on this same start and already loaded its content.
+        return True
 
     # Re-read stored text before _activate_load ends the old session, and outside the
     # IPC try block so a read failure leaves an open session untouched.
