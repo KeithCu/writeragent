@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Iterable, cast
 
-from plugin.contrib.smolagents.agents import ToolCallingAgent, ToolOutput
+from plugin.contrib.smolagents.agents import FAILED_FINAL_REQUEST_PREFIX, ToolCallingAgent, ToolOutput
 from plugin.contrib.smolagents.memory import ActionStep, FinalAnswerStep, ToolCall
 from plugin.contrib.smolagents.monitoring import LogLevel
 from plugin.contrib.smolagents.tools import Tool
@@ -280,5 +280,10 @@ def run_turn(payload: dict[str, Any]) -> dict[str, Any]:
         if _is_user_stopped(exc):
             return user_stopped_payload(PPT_MASTER_STOPPED_MSG)
         raise
+
+    # At the step limit, provide_final_answer turns a failed last request into
+    # answer text. Returning that text as ok would show a provider error as the reply.
+    if isinstance(final_ans, str) and final_ans.startswith(FAILED_FINAL_REQUEST_PREFIX):
+        return {"status": "error", "code": "FINAL_REQUEST_FAILED", "message": final_ans}
 
     return {"status": "ok", "result": str(final_ans) if final_ans is not None else ""}

@@ -571,6 +571,36 @@ def test_run_turn_reply_to_user_empty_answer_falls_back_to_message(monkeypatch: 
     assert result == {"status": "ok", "result": "<p>Fallback</p>"}
 
 
+def test_host_rpc_model_converts_smol_tool_roles_for_anthropic():
+    from plugin.contrib.smolagents.models import ChatMessage, MessageRole
+    from plugin.framework.client.anthropic_shim import _convert_messages
+    from plugin.ppt_master.venv.model import HostRpcModel
+
+    model = HostRpcModel(model_id="m", max_tokens=100)
+    captured: dict[str, Any] = {}
+
+    def fake_rpc_llm(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"role": "assistant", "content": "ok"}
+
+    messages = [
+        ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "make a slide"}]),
+        ChatMessage(
+            role=MessageRole.TOOL_CALL,
+            content=[{"type": "text", "text": 'Action:\n{"name": "write_slide", "arguments": {"text": "title"}}'}],
+        ),
+        ChatMessage(role=MessageRole.TOOL_RESPONSE, content=[{"type": "text", "text": "Observation:\nUNIQUE_OBS:title"}]),
+    ]
+    with patch("plugin.ppt_master.venv.model.rpc_llm", side_effect=fake_rpc_llm):
+        model.generate(messages)
+
+    roles = [m["role"] for m in captured["messages"]]
+    assert "tool-call" not in roles
+    assert "tool-response" not in roles
+    _system, converted = _convert_messages(captured["messages"])
+    assert "UNIQUE_OBS:title" in str(converted)
+
+
 def test_host_rpc_model_sends_tool_parameter_schemas():
     from plugin.ppt_master.venv.model import HostRpcModel
     from plugin.ppt_master.venv.runner import ReplyToUserTool
@@ -633,3 +663,52 @@ def test_run_turn_refuses_cut_off_reply_to_user_via_host_rpc(monkeypatch: pytest
         result = run_turn({"query": "q", "max_steps": 12, "max_tokens": 16384})
 
     assert result == {"status": "ok", "result": "<p>Short.</p>"}
+
+
+def test_run_turn_failed_final_request_returns_error(monkeypatch: pytest.MonkeyPatch):
+    from plugin.contrib.smolagents.agents import FAILED_FINAL_REQUEST_PREFIX
+    from plugin.contrib.smolagents.tools import Tool
+    from plugin.ppt_master.venv.runner import ReplyToUserTool, run_turn
+
+    class _WriteTool(Tool):
+        name = "write_slide"
+        description = "Write."
+        inputs = {"text": {"type": "string", "description": "text"}}
+        output_type = "string"
+
+        def forward(self, text: str) -> str:
+            return f"wrote:{text}"
+
+    calls = {"n": 0}
+
+    def fake_rpc_llm(**_kwargs: Any) -> dict[str, Any]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "write_slide", "arguments": '{"text": "title"}'},
+                    }
+                ],
+                "finish_reason": "tool_calls",
+            }
+        raise RuntimeError("provider down")
+
+    monkeypatch.setenv("PPT_MASTER_DATA_ROOT", "/tmp/ppt-master-final-fail")
+    with (
+        patch("plugin.ppt_master.venv.runner.load_skill_context", return_value={"ok": True, "block": "skill"}),
+        patch("plugin.ppt_master.venv.runner._build_tools", return_value=[_WriteTool(), ReplyToUserTool()]),
+        patch("plugin.ppt_master.venv.model.rpc_llm", side_effect=fake_rpc_llm),
+        patch("plugin.ppt_master.venv.runner.emit_worker_event"),
+        patch("plugin.ppt_master.venv.runner._build_instructions", return_value="i"),
+    ):
+        result = run_turn({"query": "q", "max_steps": 1, "max_tokens": 16384})
+
+    assert result["status"] == "error"
+    assert result["code"] == "FINAL_REQUEST_FAILED"
+    assert str(result["message"]).startswith(FAILED_FINAL_REQUEST_PREFIX)
+    assert "provider down" in str(result["message"])
