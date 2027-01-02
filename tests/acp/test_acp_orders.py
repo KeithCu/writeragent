@@ -280,7 +280,7 @@ def test_planted_model_never_sent() -> None:
     with planted(
         ACPBackend,
         "_select_session_model",
-        '        self._request(\n            conn,\n            method,\n            {"sessionId": session_id, **params},\n            _SESSION_NEW_TIMEOUT_SEC,\n        )',
+        '        self._request(\n            conn,\n            method,\n            {"sessionId": session_id, **params},\n            _SESSION_NEW_TIMEOUT_SEC,\n            session_epoch=session_epoch,\n        )',
         "        pass",
     ):
         with pytest.raises(OrderFailure, match="used model"):
@@ -295,7 +295,7 @@ def test_planted_silence_counted_during_box() -> None:
         "                if True:\n                    return False",
     ):
         with pytest.raises(OrderFailure, match="silence limit ended a turn"):
-            _run_scenario("away", (34,))
+            _run_scenario("away", (45,))
 
 
 def test_planted_thought_stored_as_answer() -> None:
@@ -313,3 +313,75 @@ def test_planted_permission_box_never_shown() -> None:
     with planted(ACPBackend, "_queue_permission_request", "reply_cancelled = self._user_stopped()", "reply_cancelled = True"):
         with pytest.raises(OrderFailure, match="never saw a box"):
             _run_scenario("calm", (1, 4))
+
+
+def test_stop_during_acp_approval_records_stop() -> None:
+    _run_scenario("away", (787095725,))
+    _run_scenario("close", (787103529,))
+
+
+def test_click_stop_distinguishes_acp_approval_from_change_button() -> None:
+    from plugin.chatbot.send_state import ButtonAction
+    from tests.harness.chat_sim import _click_stop
+
+    def _make_chat(stop_action: ButtonAction) -> tuple[types.SimpleNamespace, types.SimpleNamespace, list[str]]:
+        calls: list[str] = []
+        send = types.SimpleNamespace(stopped_at=None, stopped_seq=None)
+        seq = {"n": 0}
+
+        def next_seq() -> int:
+            seq["n"] += 1
+            return seq["n"]
+
+        world = types.SimpleNamespace(
+            sched=types.SimpleNamespace(now=1.5),
+            next_seq=next_seq,
+            events=[],
+            clicks=[],
+            record=lambda _msg: None,
+        )
+        listener = types.SimpleNamespace(
+            _approval_event=object(),
+            _stop_button_action=stop_action,
+        )
+        stop_listener = types.SimpleNamespace(on_action_performed=lambda _e: calls.append("stop"))
+        chat = types.SimpleNamespace(
+            closed=False,
+            letter="A",
+            listener=listener,
+            stop_listener=stop_listener,
+            current_send=send,
+            active_selection=None,
+            world=world,
+            idle=lambda: False,
+        )
+        return chat, send, calls
+
+    acp_chat, acp_send, acp_calls = _make_chat(ButtonAction.IGNORE)
+    _click_stop(acp_chat)  # type: ignore[arg-type]
+    assert acp_send.stopped_at == 1.5
+    assert acp_send.stopped_seq == 1
+    assert acp_calls == ["stop"]
+
+    web_chat, web_send, web_calls = _make_chat(ButtonAction.CHANGE)
+    _click_stop(web_chat)  # type: ignore[arg-type]
+    assert web_send.stopped_at is None
+    assert web_send.stopped_seq is None
+    assert web_calls == ["stop"]
+
+
+def test_clear_race_seeds() -> None:
+    _run_scenario("away", (787098686,))
+    _run_scenario("calm", (787096384,))
+
+
+def test_fs_request_finished_as_agent_exits_after_stop() -> None:
+    _run_scenario("away", (787096759,))
+
+
+def test_planted_clear_skips_forget_session() -> None:
+    from plugin.chatbot.panel import ClearButtonListener
+
+    with planted(ClearButtonListener, "on_action_performed", "sl._acp_backend.forget_session()", "pass"):
+        with pytest.raises(OrderFailure, match="reused session .* after a Clear change"):
+            _run_scenario("calm", (1,))

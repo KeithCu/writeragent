@@ -269,6 +269,7 @@ class FsRequest:
     req_id: Any
     agent: PretendAgent
     prompt: PromptRecord | None
+    asked_at: float = 0.0
     swallowed: bool = False
 
 
@@ -855,6 +856,7 @@ class PretendAgent:
         self.world.fs_requests.append(req)
         delivered = self._write_msg({"jsonrpc": "2.0", "id": req_id, "method": "fs/read_text_file", "params": {"path": "/tmp/nope"}})
         req.swallowed = not delivered
+        req.asked_at = self.sched.now
         while self.alive and not event.is_set():
             if prompt.cancel_count:
                 break
@@ -932,7 +934,9 @@ class AcpWorld:
         self.permissions: dict[tuple[int, Any], PermissionRecord] = {}
         self.fs_requests: list[FsRequest] = []
         self.client_answers: dict[tuple[int, Any], list[Any]] = {}
-        self.clears: list[tuple[float, str]] = []
+        self.clears: list[tuple[float, int, str]] = []
+        self.forgets: list[tuple[float, int, str]] = []
+        self.prompt_begin_seq: dict[tuple[int, Any], int] = {}
         self.deaths: list[tuple[float, int]] = []
         self.boxes: list[dict[str, Any]] = []
         self.open_box: dict[str, Any] | None = None
@@ -1102,12 +1106,37 @@ def _after_patch(chat_world: ChatWorld, sched: Scheduler) -> None:
 
 def _acp_mock_patches() -> list[Any]:
     """Config and inline approval observers. ``world`` starts these after chat_sim's patches and stops them first."""
+    orig_forget = acp_backend.ACPBackend.forget_session
+    orig_begin_request = acp_connection.ACPConnection.begin_request
+
+    def _track_forget(backend: Any) -> None:
+        orig_forget(backend)
+        acp = _acp()
+        # orig_forget holds _state_lock; any prompt whose begin_request won that
+        # lock has already entered _track_begin_request and taken an earlier seq.
+        letter = next(
+            (chat.letter for chat in acp.chat_world.chats.values() if chat.listener is not None and chat.listener._acp_backend is backend),
+            "",
+        )
+        if letter:
+            acp.forgets.append((acp.sched.now, acp.chat_world.next_seq(), letter))
+
+    def _track_begin_request(conn: Any, method: str, params: Any = None) -> Any:
+        seq = _acp().chat_world.next_seq() if method == "session/prompt" else None
+        proc = conn._proc
+        handle = orig_begin_request(conn, method, params)
+        if seq is not None and proc is not None:
+            _acp().prompt_begin_seq[(int(proc.pid), handle[0])] = seq
+        return handle
+
     return [
         patch.object(config_mod, "get_config", _fake_get_config),
         patch.object(send_handlers, "get_config", _fake_get_config),
         patch.object(send_handlers, "full_manual", _fake_manual),
         patch.object(panel_events.PanelEventsController, "begin_inline_web_approval", _begin_inline_approval),
         patch.object(panel_events.PanelEventsController, "finish_inline_web_approval", _finish_inline_approval),
+        patch.object(acp_backend.ACPBackend, "forget_session", _track_forget),
+        patch.object(acp_connection.ACPConnection, "begin_request", _track_begin_request),
         patch("plugin.mcp_server.is_mcp_server_running", _fake_mcp_running),
         patch("plugin.chatbot.agent_manual.full_manual", _fake_manual),
     ]
@@ -1330,7 +1359,7 @@ def _person(chat: Chat, *, address_only: bool) -> None:
             # can still grow until the click actually runs.
             _acp_post_and_wait(
                 acp.chat_world,
-                lambda c=chat: (_snapshot_send(c), _click_clear(c), acp.clears.append((acp.sched.now, c.letter))),
+                lambda c=chat: (_snapshot_send(c), _click_clear(c), acp.clears.append((acp.sched.now, acp.chat_world.next_seq(), c.letter))),
             )
         while not chat.closed and not chat.idle():
             state = _wait_box_or_idle(chat)
@@ -1684,7 +1713,8 @@ def check_acp_world(acp: AcpWorld) -> None:
             and send_dur is not None
             and send_dur < _PROMPT_SILENCE_SEC - 1.0
         )
-        if len(answers) != 1 and (answers or req.agent.alive or not killed_mid_wait):
+        died_before_reply = died_at is not None and died_at <= req.asked_at + 1e-9
+        if len(answers) != 1 and (answers or req.agent.alive or not (killed_mid_wait or died_before_reply)):
             fail(f"request {req.req_id} got {len(answers)} answers")
 
     for agent in acp.agents:
@@ -1700,7 +1730,18 @@ def check_acp_world(acp: AcpWorld) -> None:
             if prev_session and prompt.session_id:
                 url_changed = bool(prev_url and prompt.document_url and prev_url != prompt.document_url)
                 letter = prompt.question[:1]
-                cleared_since = any(letter == clear_letter and prev_started < when <= prompt.started_at + 1e-9 for when, clear_letter in acp.clears)
+                begin_seq = acp.prompt_begin_seq.get((agent.pid, prompt.req_id))
+                cleared_since = any(
+                    letter == clear_letter
+                    and prev_started < when <= prompt.started_at + 1e-9
+                    and (begin_seq is None or clear_seq <= begin_seq)
+                    for when, clear_seq, clear_letter in acp.clears
+                ) or any(
+                    letter == clear_letter
+                    and prev_started < when <= prompt.started_at + 1e-9
+                    and (begin_seq is None or forget_seq <= begin_seq)
+                    for when, forget_seq, clear_letter in acp.forgets
+                )
                 if (url_changed or cleared_since) and prompt.session_id == prev_session:
                     why = "address" if url_changed else "Clear"
                     fail(f"prompt {prompt.question!r} reused session {prompt.session_id} after a {why} change")

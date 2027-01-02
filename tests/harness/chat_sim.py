@@ -37,7 +37,7 @@ from plugin.chatbot.panel import (
 )
 from plugin.chatbot.panel_events import PanelEventsController
 from plugin.chatbot.selection import StreamCompletionTask, bind_selection_cancel, end_selection_cancel, stream_completion_tasks
-from plugin.chatbot.send_state import SendEvent, SendEventKind
+from plugin.chatbot.send_state import ButtonAction, SendEvent, SendEventKind
 from plugin.doc.peer_message import PeerPendingTurn, peer_queue, schedule_peer_turn
 from plugin.framework import async_drain_guard, async_stream, blocking_wait, config as config_mod, deadline_thread, llm_lanes, queue_executor, send_cancellation, stream_batch, thread_guard, tool as tool_mod, vcl_pumping
 from plugin.framework.async_stream import set_drain_scheduler_override
@@ -1500,9 +1500,10 @@ def _click_stop(chat: Chat) -> None:
     assert listener is not None and chat.stop_listener is not None
     _note_click(chat, "Stop")
     send = chat.current_send
-    # With the card up, StopButtonListener treats this press as Change
-    # (plugin/chatbot/panel.py: StopButtonListener.on_action_performed).
-    if send is not None and send.stopped_at is None and not chat.idle() and listener._approval_event is None:
+    # During web-search approval, StopButtonListener treats this press as Change
+    # (plugin/chatbot/panel.py: StopButtonListener.on_action_performed). ACP
+    # approval cards leave Stop as Stop, so Stop still cancels the turn there.
+    if send is not None and send.stopped_at is None and not chat.idle() and listener._stop_button_action != ButtonAction.CHANGE:
         send.stopped_at = chat.world.sched.now
         send.stopped_seq = chat.world.next_seq()
     sel = chat.active_selection
