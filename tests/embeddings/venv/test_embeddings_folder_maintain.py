@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from plugin.embeddings.embeddings_fs import ParagraphChunk, WriterFileEntry
 from plugin.embeddings.venv import embeddings_folder_maintain
 from plugin.embeddings.venv.embeddings_zvec import maintain_folder_zvec
@@ -1035,3 +1037,25 @@ def test_cold_build_dead_embedder_preserves_existing_chunks(tmp_path: Path):
     finally:
         conn.close()
     assert texts == ["existing chunk"]
+
+
+@pytest.mark.parametrize("search_mode", ["zvec", "lancedb"])
+def test_side_store_cold_dead_embedder_preserves_existing_store(tmp_path: Path, search_mode: str):
+    """A broken embedder stops cold rebuild for zvec/lancedb before clear_folder_cache wipes the store."""
+    doc = tmp_path / "a.odt"
+    _write_min_odt(doc, "text")
+    store_dir = tmp_path / "writeragent_embeddings" / search_mode
+    store_dir.mkdir(parents=True)
+    sentinel = store_dir / "data.bin"
+    sentinel.write_text("stored", encoding="utf-8")
+
+    with patch.object(embeddings_folder_maintain, "embed_texts", side_effect=ImportError("sentence-transformers missing")):
+        with pytest.raises(ImportError, match="sentence-transformers missing"):
+            embeddings_folder_maintain.maintain_folder_corpus(
+                str(tmp_path),
+                embedding_model="m",
+                search_mode=search_mode,
+                mode="cold",
+            )
+
+    assert sentinel.exists()

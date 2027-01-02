@@ -299,6 +299,9 @@ def maintain_folder_corpus(listing_root: str, *, embedding_model: str = "", sear
         # first or the next query hits the previous dimension. Missing
         # corpus.db is not a cold signal: zvec and lancedb never create it.
         if resolved_mode == "cold":
+            if guess_indexable_paths(root):
+                # Verify the embedder works before wiping the existing store.
+                embed_texts(model, ["probe"])
             clear_folder_cache(root)
         if search_mode == "zvec":
             from plugin.embeddings.venv.embeddings_zvec import maintain_folder_zvec

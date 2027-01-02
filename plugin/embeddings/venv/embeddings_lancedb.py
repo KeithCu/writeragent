@@ -362,11 +362,12 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
         try:
             res = lancedb_ingest_rows(coll_path, str(meta_path), embedding_model, rows, build_fts=True, build_vectors=True)
         except ImportError:
+            # A missing package breaks every file.
             raise
         except Exception:
             log.exception("lancedb ingest failed for %s", entry.name)
             failed_files.append(entry.name)
-            # Skip counting so the next run retries this file.
+            # No row with the new mtime was stored, so the mtime check will retry this file on the next run.
             continue
         up = int(res.get("upserted") or res.get("indexed") or 0)
         upserted_total += up

@@ -256,3 +256,51 @@ def test_lancedb_maintain_continues_past_ingest_failure(tmp_path):
     assert res["failed_files"] == ["bad.odt"]
     assert res["indexed_paragraphs"] == 1
     assert res["upserted"] == 1
+
+
+def test_lancedb_maintain_broken_embedder_stops_before_delete(tmp_path):
+    """A RuntimeError from the per-file embedder probe stops maintain before deleting existing rows."""
+    import json
+    from unittest.mock import MagicMock
+
+    from plugin.embeddings.embeddings_fs import ParagraphChunk, WriterFileEntry
+    from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
+
+    meta_dir = tmp_path / "writeragent_embeddings"
+    meta_dir.mkdir(parents=True)
+    (meta_dir / "corpus_meta.json").write_text(
+        json.dumps({"schema_version": EMBEDDINGS_SCHEMA_VERSION, "embedding_model": "m", "chunk_count": 1}),
+        encoding="utf-8",
+    )
+    doc = tmp_path / "note.odt"
+    doc.write_text("x", encoding="utf-8")
+    entry = WriterFileEntry(path=str(doc), url=doc.as_uri(), modified=10.0, name="note.odt")
+    chunk = ParagraphChunk(
+        doc_url=entry.url,
+        para_index=0,
+        char_start=0,
+        char_end=5,
+        text="hello",
+        content_hash="abc",
+        file_mtime=10.0,
+        doc_path=str(doc),
+    )
+
+    mock_tbl = MagicMock()
+    mock_tbl.search.return_value.where.return_value.limit.return_value.to_list.return_value = []
+
+    with (
+        patch.object(ld, "HAS_LANCEDB", True),
+        patch.object(ld, "lancedb", MagicMock()),
+        patch.object(ld, "_open_for_search", return_value=mock_tbl),
+        patch.object(ld, "_embed_texts", side_effect=RuntimeError("out of memory")),
+        patch("plugin.embeddings.embeddings_cache.lancedb_collection_path", return_value=meta_dir / "lancedb"),
+        patch("plugin.embeddings.embeddings_fs.guess_indexable_paths", return_value=[entry]),
+        patch("plugin.embeddings.embeddings_fs.indexable_chunks_from_path", return_value=(1, [chunk])),
+        patch.object(ld, "lancedb_ingest_rows") as mock_ingest,
+    ):
+        with pytest.raises(RuntimeError, match="out of memory"):
+            ld.maintain_folder_lancedb(str(tmp_path), "m", mode="incremental")
+
+    mock_tbl.delete.assert_not_called()
+    mock_ingest.assert_not_called()
