@@ -540,7 +540,7 @@ def test_image_insert_header_keeps_undo_history_unless_it_turns_the_header_on_un
 @with_native_doc("writer", reuse=False)
 def test_image_insert_header_failure_warns_when_undo_was_cleared_uno(ctx, doc):
     """A failed header image_insert warns when turning the header on already cleared earlier undo history,
-    and does not warn when no page-style write ran."""
+    and does not warn when no page-style write ran. A failed insert turns a header that was off back off."""
     tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     text = doc.getText()
     style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
@@ -566,8 +566,13 @@ def test_image_insert_header_failure_warns_when_undo_was_cleared_uno(ctx, doc):
         assert "boom" in res_cleared.get("message", ""), res_cleared
         assert undo_titles(doc) == ()
         assert res_cleared.get("warning") == tr(PAGE_STYLE_UNDO_CLEARED_WARNING), res_cleared
+        # A failed insert turns a header that was off back off.
+        assert style.getPropertyValue("HeaderIsOn") is False
 
-        # Header and auto height are now on, so a second failure makes no page-style write.
+        # Header and auto height on: a second failure makes no page-style write.
+        style.setPropertyValue("HeaderIsOn", True)
+        style.setPropertyValue("HeaderIsDynamicHeight", True)
+        style.setPropertyValue("HeaderDynamicSpacing", True)
         text.insertString(text.getEnd(), " second edit", False)
         before_second = undo_titles(doc)
         assert before_second
@@ -584,6 +589,7 @@ def test_image_insert_header_failure_warns_when_undo_was_cleared_uno(ctx, doc):
         assert "boom" in res_kept.get("message", ""), res_kept
         assert undo_titles(doc) == before_second
         assert "warning" not in res_kept, res_kept
+        assert style.getPropertyValue("HeaderIsOn") is True
 
 
 def _header_images(doc, style):
