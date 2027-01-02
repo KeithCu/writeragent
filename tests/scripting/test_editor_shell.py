@@ -45,7 +45,7 @@ def test_editor_shell_stays_dirty_when_edited_during_save(edit_during_save: str)
         """
     )
     assert out["dirty"] is True
-    assert out["sent"][out["sent"].index("save") + 1 :] == [True]
+    assert out["sent"][out["sent"].index("save") + 1 :] == []
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -76,7 +76,7 @@ def test_editor_shell_run_edited_during_run_stays_dirty() -> None:
         """
     )
     assert out["dirty"] is True
-    assert out["sent"][out["sent"].index("run") + 1 :] == [True]
+    assert out["sent"][out["sent"].index("run") + 1 :] == []
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -1770,3 +1770,46 @@ def test_save_as_during_delete_keeps_new_name_across_older_list() -> None:
     assert {"shown_after_old_list": "X"} in out["sent"]
     saves = [m for m in out["sent"] if isinstance(m, dict) and m.get("type") == "save_script"]
     assert saves[-1] == {"type": "save_script", "name": "X", "code": "x_more", "origin": "user", "requested": False}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_earlier_save_reply_does_not_clear_dirty_or_unlock() -> None:
+    out = _run_shell_scenario(
+        """
+        win.pywebview.api.notify_save = (code, _plain, _binding, _action, _sid, _mode, _target, _name, req) => {
+          sent.push({type: "save", code, req});
+        };
+        await deliver({type: "load", mode: "calc_cell", code: "a", session_id: "s"});
+        type("ab");
+        el("btn-save").click();
+        type("abc");
+        await deliver({type: "request_save", session_id: "s"});
+        const req1 = sent.find((m) => typeof m === "object" && m.type === "save").req;
+        const req2 = sent.filter((m) => typeof m === "object" && m.type === "save")[1].req;
+        await deliver({type: "saved", session_id: "s", reply_to: req1});
+        snap("after_first_reply");
+        await deliver({type: "error", session_id: "s", reply_to: req2, message: "failed"});
+        snap("after_second_error");
+        """
+    )
+    assert out["snaps"]["after_first_reply"]["readOnly"] is True
+    assert out["dirty"] is True
+    assert out["snaps"]["after_second_error"]["readOnly"] is False
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_notify_dirty_carries_increasing_seq() -> None:
+    out = _run_shell_scenario(
+        """
+        win.pywebview.api.notify_dirty = (dirty, _sid, _mode, _target, seq) => {
+          sent.push({dirty, seq});
+        };
+        await deliver({type: "load", mode: "calc_cell", code: "a", session_id: "s"});
+        type("ab");
+        el("btn-save").click();
+        await deliver({type: "saved", session_id: "s"});
+        type("abc");
+        """
+    )
+    dirty_events = [m for m in out["sent"] if isinstance(m, dict) and "seq" in m]
+    assert dirty_events == [{"dirty": True, "seq": 1}, {"dirty": False, "seq": 2}, {"dirty": True, "seq": 3}]

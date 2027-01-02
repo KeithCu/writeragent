@@ -240,6 +240,28 @@ def _emit(message: dict[str, Any]) -> None:
         write_message(_ipc_stream, message)
 
 
+def _stamp_parent_message(
+    message: dict[str, Any],
+    session_id: str = "",
+    mode: str = "",
+    target: Any = None,
+) -> dict[str, Any]:
+    kind = message_type(message)
+    # Child-side twin of PersistentEditor.send's check; the message is still sent.
+    if kind not in CHILD_TO_PARENT_TYPES:
+        log.warning("editor_main: type %s is not handled by the host", kind)
+    if kind and kind != "ready":
+        if session_id:
+            return stamp_session(
+                message,
+                session_id=session_id,
+                mode=mode,
+                target=target if isinstance(target, dict) else None,
+            )
+        return session.stamp(message)
+    return message
+
+
 def _write_parent(
     message: dict[str, Any],
     session_id: str = "",
@@ -251,21 +273,7 @@ def _write_parent(
     A page call passes the id the window is showing. An empty *session_id*
     stamps the child's current session (``ready`` is left unstamped).
     """
-    kind = message_type(message)
-    # Child-side twin of PersistentEditor.send's check; the message is still sent.
-    if kind not in CHILD_TO_PARENT_TYPES:
-        log.warning("editor_main: type %s is not handled by the host", kind)
-    if kind and kind != "ready":
-        if session_id:
-            message = stamp_session(
-                message,
-                session_id=session_id,
-                mode=mode,
-                target=target if isinstance(target, dict) else None,
-            )
-        else:
-            message = session.stamp(message)
-    _emit(message)
+    _emit(_stamp_parent_message(message, session_id=session_id, mode=mode, target=target))
 
 
 def _send_ready_once() -> None:
@@ -331,6 +339,7 @@ class EditorApi:
         self._jedi_started: float = 0.0
         self._jedi_lock: threading.Lock = threading.Lock()
         self._completion_gen: int = 0
+        self._dirty_seq: int = 0
 
     def poll_messages(self) -> list[dict[str, Any]]:
         batch: list[dict[str, Any]] = []
@@ -426,8 +435,28 @@ class EditorApi:
             return {"items": []}
         return outcome
 
-    def notify_dirty(self, dirty: bool = True, session_id: str = "", mode: str = "", target: Any = None) -> None:
-        _write_parent({"type": "dirty", "dirty": bool(dirty)}, session_id=session_id, mode=mode, target=target)
+    def notify_dirty(
+        self,
+        dirty: bool = True,
+        session_id: str = "",
+        mode: str = "",
+        target: Any = None,
+        seq: int | None = None,
+    ) -> None:
+        payload = _stamp_parent_message(
+            {"type": "dirty", "dirty": bool(dirty)},
+            session_id=session_id,
+            mode=mode,
+            target=target,
+        )
+        # pywebview runs each JS API call on its own thread. Checking seq under
+        # _stdout_lock keeps an older clean from landing on the pipe after a later edit.
+        with _stdout_lock:
+            if seq is not None:
+                if seq <= self._dirty_seq:
+                    return
+                self._dirty_seq = seq
+            write_message(_ipc_stream, payload)
 
     def notify_save(
         self,
@@ -439,6 +468,7 @@ class EditorApi:
         mode: str = "",
         target: Any = None,
         script_name: str | None = None,
+        request: int | None = None,
     ) -> None:
         payload: dict[str, Any] = {
             "type": "save",
@@ -450,6 +480,8 @@ class EditorApi:
             payload["action"] = action
         if script_name is not None:
             payload["script_name"] = _js_str(script_name)
+        if request is not None:
+            payload["request"] = request
         _write_parent(payload, session_id=session_id, mode=mode, target=target)
 
     def notify_run(
@@ -472,8 +504,17 @@ class EditorApi:
         mode: str = "",
         target: Any = None,
         script_name: str | None = None,
+        request: int | None = None,
     ) -> None:
-        self.notify_save(code, action="save", session_id=session_id, mode=mode, target=target, script_name=script_name)
+        self.notify_save(
+            code,
+            action="save",
+            session_id=session_id,
+            mode=mode,
+            target=target,
+            script_name=script_name,
+            request=request,
+        )
 
     def request_scripts(self, session_id: str = "") -> None:
         _write_parent({"type": "request_scripts"}, session_id=session_id)

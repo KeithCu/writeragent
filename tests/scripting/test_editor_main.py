@@ -540,3 +540,33 @@ def test_notify_cancel_ignores_stale_session_and_closes_current(monkeypatch):
     assert written == []
     mock_window.hide.assert_not_called()
     assert em.session.session_id == "c"
+
+
+def test_notify_dirty_drops_out_of_order_seq(monkeypatch):
+    _reset_state()
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(em, "write_message", lambda _stream, msg: written.append(dict(msg)))
+    api = em.EditorApi()
+
+    api.notify_dirty(True, "s1", "run_script", {"script_name": "a"}, seq=2)
+    api.notify_dirty(False, "s1", "run_script", {"script_name": "a"}, seq=1)
+    api.notify_dirty(False, "s1", "run_script", {"script_name": "a"}, seq=2)
+    api.notify_dirty(False, "s1", "run_script", {"script_name": "a"}, seq=3)
+
+    assert [m["dirty"] for m in written] == [True, False]
+
+
+def test_notify_save_forwards_request_id(monkeypatch):
+    _reset_state()
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(em, "write_message", lambda _stream, msg: written.append(dict(msg)))
+    api = em.EditorApi()
+
+    api.notify_save("x = 1", False, "", "cell_save", "s1", "calc_cell", {"cell_address": "A1"}, None, 7)
+    api.notify_save_script("x = 2", "s2", "run_script", {"script_name": ""}, "", 8)
+    api.notify_save("x = 3", False, "", "cell_save", "s1", "calc_cell", {"cell_address": "A1"})
+
+    assert written[0]["request"] == 7
+    assert "script_name" not in written[0]
+    assert written[1]["request"] == 8
+    assert "request" not in written[2]

@@ -109,11 +109,9 @@ Many failures were false alarms: the check was too strict, or the pretend person
 These take a lot of bad luck, so they were left alone:
 
 - Text typed in the split second in which LibreOffice opens another script is lost.
-- Text typed after Save is lost without a question when LibreOffice opens another script before the window has seen that Save's answer.
 - When two scripts are opened quickly while LibreOffice is busy, and the first question is answered Save and the second Don't save, the window can end on the first script instead of the second.
 - Save right after Delete, while LibreOffice is busy, brings the script back, and the window shows another one.
 - Close, while a save and the next opening are both waiting, can leave a window that no longer belongs to LibreOffice.
-- When a cell is saved twice while LibreOffice is busy and only the second save fails, the window says there are no unsaved edits until the next one.
 - The question about unsaved changes can name a script the window no longer shows.
 - After a refused Save of a built-in helper, that question can name the earlier script.
 
@@ -128,7 +126,6 @@ In the chat:
 ### Open
 
 - `[eng S few]` Give the init script and LaTeX windows a share of the editor orders.
-- `[eng S few]` Number the replies to a cell's Save, as for scripts, so that the first reply can't count for a second save that fails.
 - `[eng M few]` Chat and editor in one run on one queue: the chat edits a document while a script runs on it.
 - `[eng M few]` Run other background work the same way, for example the grammar checker's.
 - `[eng S few]` Let the editor's runner cut a failure down to the steps that matter. Traces of 14 to 25 steps take a while to read.

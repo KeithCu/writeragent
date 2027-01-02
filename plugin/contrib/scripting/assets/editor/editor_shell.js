@@ -40,6 +40,8 @@
   var sessionId = "";
   var sessionTarget = {};
   var isDirty = false;
+  var dirtySeq = 0;
+  var saveRequestSeq = 0;
   var suppressDirty = false;
   var dataBindingTitle = "Calc injects `data` and `ranges` from these range(s) at runtime.";
   var dataBindingDisabledTitle = "Data ranges apply only when saving as a =PY() formula.";
@@ -272,9 +274,10 @@
       return;
     }
     isDirty = next;
+    dirtySeq += 1;
     if (window.pywebview && window.pywebview.api && window.pywebview.api.notify_dirty) {
       try {
-        window.pywebview.api.notify_dirty(isDirty, sessionId, currentMode, sessionTarget);
+        window.pywebview.api.notify_dirty(isDirty, sessionId, currentMode, sessionTarget, dirtySeq);
       } catch (e) {}
     }
   }
@@ -367,12 +370,15 @@
                   setRunButtonRunning(false);
                 }
                 // A Run never takes the requested-Save lock, so only the Save's own reply or the load releases it.
-                if (msg.action !== "run") {
+                if (msg.action !== "run" && (msg.reply_to === undefined || msg.reply_to === null || lockedSaveRequest === null || msg.reply_to === lockedSaveRequest)) {
                   setSavePendingLoad(false);
                 }
                 var dataInput = getDataBindingInput();
                 var plainBox = getPlainTextCheckbox();
                 var snap = isRunReply ? lastRunSnapshot : lastSaveSnapshot;
+                if (!isRunReply && msg.reply_to !== undefined && msg.reply_to !== null && (!snap || snap.request !== msg.reply_to)) {
+                  snap = null;
+                }
                 var codeKept = !!snap && getEditorCode() === snap.code;
                 var dataKept = !!snap && (!dataInput || dataInput.value === snap.dataBinding);
                 var plainKept = !!snap && (!plainBox || plainBox.checked === snap.plain);
@@ -391,14 +397,9 @@
                     dataInput.value = msg.data_binding;
                   }
                 }
-                // The host clears its flag on a Save reply, not on a Run reply; send one call because
-                // pywebview dispatches each API call on a separate thread and does not order them.
-                if (stillDirty) {
-                  if (persisted) {
-                    isDirty = false;
-                    markDirty(true);
-                  }
-                } else {
+                // The host leaves dirty alone on Save and Run replies, so clear only when the
+                // buffer still matches the reply's snapshot; later edits stay dirty on both sides.
+                if (!stillDirty) {
                   markDirty(false);
                 }
                 var okText = msg.status_ok_text || defaultStatusOkText;
@@ -469,13 +470,14 @@
     forgetRunSnapshot: forgetRunSnapshot
   };
 
-  function captureSnapshot(code) {
+  function captureSnapshot(code, request) {
     var input = getDataBindingInput();
     var plainEl = getPlainTextCheckbox();
     return {
       code: code,
       dataBinding: input ? input.value : "",
-      plain: !!plainEl && plainEl.checked
+      plain: !!plainEl && plainEl.checked,
+      request: request === undefined ? null : request
     };
   }
 
@@ -516,9 +518,11 @@
     if (window.pywebview && window.pywebview.api) {
       if (currentMode === "run_script" && window.pywebview.api.notify_save_script) {
         forgetRunSnapshot();
-        lastSaveSnapshot = captureSnapshot(code);
-        window.pywebview.api.notify_save_script(code, sessionId, currentMode, sessionTarget, window.waShownScript());
-        lockForRequestedSave();
+        saveRequestSeq += 1;
+        var plainReq = saveRequestSeq;
+        lastSaveSnapshot = captureSnapshot(code, plainReq);
+        window.pywebview.api.notify_save_script(code, sessionId, currentMode, sessionTarget, window.waShownScript(), plainReq);
+        lockForRequestedSave(plainReq);
         setStatus(t("saving", "Saving…"), "");
         return;
       }
@@ -532,9 +536,11 @@
       // =PY($A$1). Same rule as cell_editor_ui._save.
       var dataBinding = (followCodeRef || !saveAsPlain) ? (input ? input.value.trim() : "") : "";
       forgetRunSnapshot();
-      lastSaveSnapshot = captureSnapshot(code);
-      window.pywebview.api.notify_save(code, saveAsPlain, dataBinding, "cell_save", sessionId, currentMode, sessionTarget);
-      lockForRequestedSave();
+      saveRequestSeq += 1;
+      var req = saveRequestSeq;
+      lastSaveSnapshot = captureSnapshot(code, req);
+      window.pywebview.api.notify_save(code, saveAsPlain, dataBinding, "cell_save", sessionId, currentMode, sessionTarget, null, req);
+      lockForRequestedSave(req);
       setStatus(pendingStatusText, "");
     }
   });
