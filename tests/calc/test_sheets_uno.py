@@ -1019,3 +1019,78 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
         restore.commitChanges()
         if os.path.exists(ext_path):
             os.unlink(ext_path)
+
+
+@native_test
+def test_sheet_copy_excel_syntax_plain_conditional_formats_keep_sheets_uno(ctx):
+    """Plain rules in Excel A1 and R1C1 documents keep multi-sheet spans and ``$Sheet`` references."""
+    grammar_raw = calc_formula_grammar_access(ctx, False).getPropertyValue("Grammar")
+    grammar_before = 0 if grammar_raw is None else int(grammar_raw)
+
+    def _set_grammar(code: int) -> None:
+        upd = calc_formula_grammar_access(ctx, True)
+        upd.setPropertyValue("Grammar", code)
+        upd.commitChanges()
+
+    formulas = {
+        "A11:A13": "SUM(Sales.A11:Costs.A11)>1",
+        "A21:A23": "SUM(Costs.A21:Third.A21)>1",
+        "A31:A33": "$Costs.A31+Sales.A31>1",
+        "A41:A43": "SUM(Sales.A41:Costs.B42)+Costs.C1>1",
+        "A51:A53": "Sales.A51+Costs.A51>1",
+    }
+    # Only a relative self-reference outside a span follows the copy.
+    expected = {**formulas, "A41:A43": "SUM(Sales.A41:Costs.B42)+Copy.C1>1", "A51:A53": "Sales.A51+Copy.A51>1"}
+    try:
+        for code in (1, 2):
+            _set_grammar(code)
+            # Visible: ScUndoCopyTab::Redo needs a view.
+            doc = get_desktop(ctx).loadComponentFromURL("private:factory/scalc", "_blank", 0, ())
+            try:
+                sheets = doc.getSheets()
+                sheets.getByIndex(0).setName("Sales")
+                sheets.insertNewByName("Costs", 1)
+                sheets.insertNewByName("Third", 2)
+                costs = sheets.getByName("Costs")
+                for rng_str, formula in formulas.items():
+                    rng = costs.getCellRangeByName(rng_str)
+                    start = rng.getRangeAddress()
+                    cf = rng.getPropertyValue("ConditionalFormat")
+                    cf.addNew(
+                        (
+                            create_property_value("Operator", uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")),
+                            create_property_value("Formula1", formula),
+                            create_property_value("StyleName", "Accent"),
+                            create_property_value(
+                                "SourcePosition",
+                                uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=0, Row=int(start.StartRow)),
+                            ),
+                        )
+                    )
+                    rng.setPropertyValue("ConditionalFormat", cf)
+
+                def _rules(name: str) -> dict[str, str]:
+                    sheet = sheets.getByName(name)
+                    return {
+                        r: str(sheet.getCellRangeByName(r).getPropertyValue("ConditionalFormat").getByIndex(0).getFormula1())
+                        for r in formulas
+                    }
+
+                um = doc.getUndoManager()
+                # Position 1 is the source's own index; 3 appends, which shifts Third past the last sheet.
+                for position in (1, 3):
+                    um.clear()
+                    res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "Copy", "position": position})
+                    assert res.get("status") == "ok", res
+                    assert "Could not adjust" not in res.get("message", ""), (code, position, res)
+                    assert _rules("Copy") == expected, (code, position, _rules("Copy"))
+                    um.undo()
+                    um.redo()
+                    assert _rules("Copy") == expected, (code, position, _rules("Copy"))
+                    assert len(undo_titles(doc) or ()) == 1, (code, position, undo_titles(doc))
+                    um.undo()
+                    assert not sheets.hasByName("Copy"), (code, position)
+            finally:
+                TestingFactory.close_doc(doc)
+    finally:
+        _set_grammar(grammar_before)

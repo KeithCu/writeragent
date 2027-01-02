@@ -35,6 +35,7 @@ from plugin.framework.tool import ToolBase
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
+from plugin.calc.array_formula import CellRect
 from plugin.calc.base import ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.analyzer import SheetAnalyzer
@@ -489,12 +490,44 @@ def _condition_key(cf: Any, parser: Any, src_idx: int) -> list[Any] | None:
     return key
 
 
+def _retarget_plain_conditional_format(
+    doc: Any, api_parser: Any, src_rng: Any, dst_rng: Any, count: int, src_idx: int, dst_idx: int
+) -> bool:
+    """Retarget a non-overlapping, condition-only format through the range's ``ConditionalFormat``.
+
+    That property uses API grammar, which can spell multi-sheet spans and tells ``Costs.A1``
+    from ``$Costs.A1``; Excel A1 and R1C1 text cannot. Returns False, writing nothing, when the
+    property does not hold the format's *count* entries (equal source formats that overlap).
+    """
+    s_entries = src_rng.getPropertyValue("ConditionalFormat")
+    d_entries = dst_rng.getPropertyValue("ConditionalFormat")
+    if int(s_entries.getCount()) != count or int(d_entries.getCount()) != count:
+        return False
+    for i in range(count):
+        se, de = s_entries.getByIndex(i), d_entries.getByIndex(i)
+        spos, dpos = se.getSourcePosition(), de.getSourcePosition()
+        # LibreOffice can report another sheet here when a shifted reference runs past the last
+        # sheet; printing relative sheet references from there gives #REF!.
+        dpos.Sheet = dst_idx
+        de.setSourcePosition(dpos)
+        for formula, setter in ((str(se.getFormula1()), de.setFormula1), (str(se.getFormula2()), de.setFormula2)):
+            if formula:
+                toks = api_parser.parseFormula(formula, spos)
+                fixed = retarget_copied_tokens(toks, toks, src_idx, dst_idx)
+                setter(str(api_parser.printFormula(fixed if fixed is not None else toks, dpos)))
+    # The setter records an undo step, which would sit on top of the copy's own step on Redo.
+    # One write can turn recording back on, so every write takes its own lock.
+    with UndoLock(doc):
+        dst_rng.setPropertyValue("ConditionalFormat", d_entries)
+    return True
+
+
 def _restore_copied_conditional_formats(
+    doc: Any,
     src_sheet: Any,
     dst_sheet: Any,
     src_idx: int,
     dst_idx: int,
-    native_parser: Any,
 ) -> tuple[list[str], list[str]]:
     """Fix shifted sheet references in conditional formats on *dst_sheet*.
 
@@ -505,6 +538,8 @@ def _restore_copied_conditional_formats(
     src_cfs_obj = src_sheet.ConditionalFormats
     if int(src_cfs_obj.getLength()) == 0:
         return [], []
+    api_parser = make_formula_parser(doc, english=True)
+    native_parser = make_formula_parser(doc, english=False)
     src_cfs = src_cfs_obj.getConditionalFormats()
     dst_cfs = dst_sheet.ConditionalFormats.getConditionalFormats()
     dst_rngs = [cf.Range for cf in dst_cfs]
@@ -563,6 +598,23 @@ def _restore_copied_conditional_formats(
         # a protected copy without mutating them.
         if dst_sheet.isProtected():
             unfixed.append(f"conditional format on {rng_label}")
+            continue
+
+        overlaps_other = any(
+            CellRect.from_address(a).overlaps(CellRect.from_address(b))
+            for other_idx, other_addrs in enumerate(dst_addrs_list)
+            if other_idx != cf_idx
+            for a in dst_addrs_list[cf_idx]
+            for b in other_addrs
+        )
+        if (
+            not keeps_rel_sheet
+            and not overlaps_other
+            and all(t == _CF_TYPE_CONDITION for t in _entry_types(src_cf))
+            and _retarget_plain_conditional_format(
+                doc, api_parser, src_cf.Range, dst_rngs[cf_idx], count, src_idx, dst_idx
+            )
+        ):
             continue
 
         # ScConditionEntryObj reads and compiles formulas in GetDocument().GetGrammar()
@@ -654,21 +706,18 @@ def _restore_copied_sheet_refs(doc: Any, src_sheet: Any, dst_sheet: Any) -> tupl
     relative cross-sheet references (``Sales.A1``) by the copy distance while keeping
     self-references (``Costs.A1`` -> ``Copy.A1``). Restoring formulas, sheet-local named
     ranges, and validations inside the same undo group keeps every cross-sheet reference
-    pointing at the same sheet as *src_sheet*; conditional formats are written through
-    entry objects, which record no undo, and a redo action repeats that step.
+    pointing at the same sheet as *src_sheet*; conditional formats are restored without
+    an undo record, and a redo action repeats that step.
     """
     src_idx = int(src_sheet.getRangeAddress().Sheet)
     dst_idx = int(dst_sheet.getRangeAddress().Sheet)
     if src_idx == dst_idx:
         return [], []
     api_parser = make_formula_parser(doc, english=True)
-    native_parser = make_formula_parser(doc, english=False)
     unfixed: list[str] = []
     unfixed.extend(restore_copied_named_ranges(doc, src_sheet, dst_sheet, src_idx, dst_idx))
     unfixed.extend(restore_copied_formulas(src_sheet, dst_sheet, retarget_self=True))
-    cf_unfixed, unchecked = _restore_copied_conditional_formats(
-        src_sheet, dst_sheet, src_idx, dst_idx, native_parser
-    )
+    cf_unfixed, unchecked = _restore_copied_conditional_formats(doc, src_sheet, dst_sheet, src_idx, dst_idx)
     unfixed.extend(cf_unfixed)
     unfixed.extend(_restore_copied_validations(dst_sheet, src_idx, dst_idx, api_parser))
     return unfixed, unchecked
@@ -732,11 +781,11 @@ class SheetCopy(ToolCalcSheetBase):
         def redo_cf() -> None:
             src, dst = sheets.getByName(source), sheets.getByName(new_name)
             _restore_copied_conditional_formats(
+                doc,
                 src,
                 dst,
                 int(src.getRangeAddress().Sheet),
                 int(dst.getRangeAddress().Sheet),
-                make_formula_parser(doc, english=False),
             )
 
         with UndoStepOrRollback(doc, _("WriterAgent: Copy sheet")):
