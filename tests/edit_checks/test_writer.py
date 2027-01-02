@@ -681,6 +681,111 @@ def test_docx_save_compares_frame_and_shape_texts_together() -> None:
     assert writer_save_differences([before, after], saved_init, saved_wrong_shape, ".docx") != []
 
 
+def _page_snap(*, height: int, numbering: int = 4) -> dict[str, Any]:
+    snap = _snap([_para("Page body.")])
+    snap["parts"]["page"]["styles"]["Standard"] = {
+        "LeftMargin": 2000,
+        "Height": height,
+        "NumberingType": numbering,
+        "TextColumns": {"count": 1, "columns": ((5000, 100, 100),), "AutomaticDistance": 200},
+    }
+    return snap
+
+
+def test_save_reports_wrong_page_height_when_open_and_file_both_change() -> None:
+    """A save that changes page height to a different value than the open document is reported."""
+    before = _page_snap(height=29700)
+    after = _page_snap(height=25940)
+    saved_ok = _page_snap(height=25940)
+    saved_wrong = _page_snap(height=26440)
+    saved_rounded = _page_snap(height=25941)
+
+    assert writer_save_differences([before, after], before, saved_ok) == []
+    assert writer_save_differences([before, after], before, saved_ok, ".docx") == []
+    lost = writer_save_differences([before, after], before, before)
+    assert any("Height" in diff for diff in lost)
+    odt_wrong = writer_save_differences([before, after], before, saved_wrong)
+    assert any("Height" in diff for diff in odt_wrong)
+    docx_wrong = writer_save_differences([before, after], before, saved_wrong, ".docx")
+    assert any("Height" in diff for diff in docx_wrong)
+    assert writer_save_differences([before, after], before, saved_rounded) == []
+    assert writer_save_differences([before, after], before, saved_rounded, ".docx") == []
+
+
+def test_save_allows_docx_letter_page_numbering_readback() -> None:
+    """``.docx`` reads letter page numbering back as the ``_N`` forms; ``.odt`` keeps the open values."""
+    before = _page_snap(height=29700, numbering=4)
+    after_upper = _page_snap(height=29700, numbering=0)
+    saved_upper_n = _page_snap(height=29700, numbering=9)
+    after_lower = _page_snap(height=29700, numbering=1)
+    saved_lower_n = _page_snap(height=29700, numbering=10)
+    saved_arabic = _page_snap(height=29700, numbering=4)
+
+    assert writer_save_differences([before, after_upper], before, after_upper) == []
+    assert writer_save_differences([before, after_upper], before, saved_upper_n, ".docx") == []
+    assert writer_save_differences([before, after_lower], before, saved_lower_n, ".docx") == []
+    assert writer_save_differences([before, after_upper], before, saved_upper_n) != []
+    assert writer_save_differences([before, after_upper], before, saved_arabic, ".docx") != []
+
+
+def _page_styles_snap(
+    styles: dict[str, dict[str, Any]],
+    *,
+    first: str = "Standard",
+) -> dict[str, Any]:
+    snap = _page_snap(height=29700)
+    base = snap["parts"]["page"]["styles"]["Standard"]
+    snap["parts"]["page"]["styles"] = {name: {**base, **props} for name, props in styles.items()}
+    snap["parts"]["page"]["first"] = (first, None)
+    snap["first_page_style"] = first
+    return snap
+
+
+def test_save_docx_page_edit_survives_converted_style_rename() -> None:
+    """A ``.docx`` reload may rename an edited page style to ``Converted1``; the new value still counts."""
+    wide = {"Height": 21000}
+    before = _page_styles_snap({"Standard": {}, "Landscape": wide})
+    after = _page_styles_snap({"Standard": {}, "Landscape": {**wide, "LeftMargin": 3000}})
+    saved_init = _page_styles_snap({"Standard": {}, "Converted1": wide})
+    saved_ok = _page_styles_snap({"Standard": {}, "Converted1": {**wide, "LeftMargin": 3000}})
+    assert writer_save_differences([before, after], saved_init, saved_ok, ".docx") == []
+
+
+def test_save_docx_page_edit_reports_wrong_value_after_rename() -> None:
+    """A renamed saved page style that holds the wrong new value is still reported."""
+    wide = {"Height": 21000}
+    before = _page_styles_snap({"Standard": {}, "Landscape": wide})
+    after = _page_styles_snap({"Standard": {}, "Landscape": {**wide, "LeftMargin": 3000}})
+    saved_init = _page_styles_snap({"Standard": {}, "Converted1": wide})
+    saved_wrong = _page_styles_snap({"Standard": {}, "Converted1": {**wide, "LeftMargin": 2500}})
+    diffs = writer_save_differences([before, after], saved_init, saved_wrong, ".docx")
+    assert any("LeftMargin" in diff for diff in diffs)
+
+
+def test_save_docx_page_edit_survives_first_page_role_swap() -> None:
+    """``.docx`` always names the first section ``Standard``, so an edit on ``First Page`` lands there."""
+    before = _page_styles_snap(
+        {"First Page": {"LeftMargin": 1000}, "Standard": {"LeftMargin": 2000}},
+        first="First Page",
+    )
+    after = _page_styles_snap(
+        {"First Page": {"LeftMargin": 0}, "Standard": {"LeftMargin": 2000}},
+        first="First Page",
+    )
+    saved_init = _page_styles_snap({"Standard": {"LeftMargin": 1000}, "Converted1": {"LeftMargin": 2000}})
+    saved_ok = _page_styles_snap({"Standard": {"LeftMargin": 0}, "Converted1": {"LeftMargin": 2000}})
+    assert writer_save_differences([before, after], saved_init, saved_ok, ".docx") == []
+
+
+def test_save_docx_page_edit_survives_when_two_saved_styles_change() -> None:
+    """One open page style used by two sections can come back as ``Standard`` and ``Converted1``."""
+    before = _page_styles_snap({"Standard": {"LeftMargin": 2000}})
+    after = _page_styles_snap({"Standard": {"LeftMargin": 3000}})
+    saved_init = _page_styles_snap({"Standard": {"LeftMargin": 2000}, "Converted1": {"LeftMargin": 2000}})
+    saved_ok = _page_styles_snap({"Standard": {"LeftMargin": 3000}, "Converted1": {"LeftMargin": 3000}})
+    assert writer_save_differences([before, after], saved_init, saved_ok, ".docx") == []
+
+
 def _fake_enum(items: list[Any]) -> Any:
     it = iter(items)
     nxt: dict[str, Any] = {"ready": True, "val": None}
