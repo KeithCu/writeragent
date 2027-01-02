@@ -13,7 +13,7 @@ from com.sun.star.awt import Point, Size
 from com.sun.star.drawing.FillStyle import SOLID
 from com.sun.star.util import DateTime
 
-from plugin.draw.bridge import DrawBridge, _is_slide_sorter, _settle_view_switch, iter_page_annotations
+from plugin.draw.bridge import DrawBridge, _draw_view_mode_name, _is_slide_sorter, _settle_view_switch, iter_page_annotations
 from plugin.framework.uno_context import execute_dispatch, uno_same
 from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.testing_runner import native_test
@@ -842,8 +842,7 @@ def test_get_active_page_index_in_notes_view_uno(ctx, doc):
 
         execute_dispatch(ctx, controller, ".uno:NotesMode")
         process_events_to_idle(ctx, rounds=2, force=True)
-        mode = controller.getPropertyValue("DrawViewMode")
-        assert str(getattr(mode, "value", mode)) == "NOTES"
+        assert _draw_view_mode_name(controller) == "NOTES"
         assert bridge.get_active_page_index() == 2
 
         controller.setCurrentPage(pages.getByIndex(1))
