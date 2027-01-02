@@ -92,16 +92,7 @@ def lancedb_ingest_rows(db_path: str, meta_path: str, model_name: str, rows: lis
     if build_vectors and not (model_name or "").strip():
         raise ValueError("embedding model name is required for LanceDB ingestion")
 
-    # Drop empty/whitespace-only rows before embedding because embed_texts skips them.
-    non_empty = [
-        (r, str(r.get("text") or r.get("body") or ""))
-        for r in rows
-        if str(r.get("text") or r.get("body") or "").strip()
-    ]
-    if not non_empty:
-        return {"indexed": 0, "upserted": 0, "dim": 0, "storage_backend": "lancedb"}
-    rows = [r for r, _b in non_empty]
-    bodies = [b for _r, b in non_empty]
+    bodies = [str(r.get("text") or r.get("body") or "") for r in rows]
     vectors: list[list[float]] = []
     dim = 0
     if build_vectors:
@@ -162,22 +153,6 @@ def lancedb_ingest_rows(db_path: str, meta_path: str, model_name: str, rows: lis
     ).save(meta_p)
 
     return {"indexed": len(rows), "upserted": len(rows), "dim": dim, "storage_backend": "lancedb"}
-
-
-def lancedb_delete_keys(db_path: str, keys: list[dict[str, Any]]) -> int:
-    """Delete docs by the stable ids."""
-    if not keys:
-        return 0
-    if not HAS_LANCEDB:
-        return 0
-    tbl = _open_for_search(db_path)
-    ids = [_stable_doc_id(k) for k in keys]
-    try:
-        filter_expr = "id in (" + ", ".join(f"'{id_}'" for id_ in ids) + ")"
-        tbl.delete(filter_expr)
-        return len(ids)
-    except Exception:
-        return 0
 
 
 def _shape_hit(d: dict[str, Any]) -> dict[str, Any]:
@@ -312,7 +287,7 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
     conn = connect_corpus_db(db_path)
     try:
         ensure_schema(conn, with_fts=False, with_vec=False)
-        indexed_urls = get_all_indexed_urls_in_db(conn)
+        indexed_urls = set(get_all_indexed_urls_in_db(conn))
 
         tbl = None
         try:
@@ -340,7 +315,9 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
                 if file_docs:
                     mtime = file_docs[0].get("file_mtime")
                     if mtime is not None and not file_mtime_is_stale(mtime, entry.modified):
-                        mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
+                        if entry.url not in indexed_urls:
+                            mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
+                            indexed_urls.add(entry.url)
                         continue
             except Exception as e:
                 # Log a probe failure. Swallowing it falls through to a full re-embed.

@@ -308,21 +308,21 @@ class TestSearchDialog:
         assert "embedder unavailable" in results_model.Text
 
     def test_rebuild_skips_when_folder_already_indexing(self):
-        from plugin.embeddings import embeddings_indexer
+        from plugin.embeddings.embeddings_indexer import release_folder_index, try_claim_folder_index
 
         dialog, mock_dlg, controls = _make_bare_dialog()
         controls["CacheStatusLbl"] = MagicMock()
         dialog._dlg = mock_dlg
         results_model = controls["ResultsEdit"].getModel()
 
-        embeddings_indexer._inflight.add("busy-key")
+        assert try_claim_folder_index("busy-key")
         try:
             with _patched_rebuild_env(
                 resolve_context=("busy-key", "db_path", "meta_path", "/path/to/listing"),
             ) as env:
                 dialog._run_rebuild(mock_dlg)
         finally:
-            embeddings_indexer._inflight.discard("busy-key")
+            release_folder_index("busy-key")
 
         env.clear.assert_not_called()
         env.maintain.assert_not_called()

@@ -357,6 +357,20 @@ def test_lancedb_maintain_tracks_and_purges_deleted_files(tmp_path):
     finally:
         conn.close()
 
+    mock_tbl.search.return_value.where.return_value.limit.return_value.to_list.return_value = [
+        {"file_mtime": entry.modified}
+    ]
+    with (
+        patch.object(ld, "HAS_LANCEDB", True),
+        patch.object(ld, "lancedb", MagicMock()),
+        patch.object(ld, "_open_for_search", return_value=mock_tbl),
+        patch("plugin.embeddings.embeddings_cache.lancedb_collection_path", return_value=meta_dir / "lancedb"),
+        patch("plugin.embeddings.embeddings_fs.guess_indexable_paths", return_value=[entry]),
+        patch("plugin.embeddings.venv.embeddings_sqlite.mark_file_indexed_in_db") as mock_mark,
+    ):
+        ld.maintain_folder_lancedb(str(tmp_path), "m", mode="incremental")
+    mock_mark.assert_not_called()
+
     mock_tbl.delete.reset_mock()
     with (
         patch.object(ld, "HAS_LANCEDB", True),
@@ -373,31 +387,3 @@ def test_lancedb_maintain_tracks_and_purges_deleted_files(tmp_path):
         assert entry.url not in get_all_indexed_urls_in_db(conn)
     finally:
         conn.close()
-
-
-def test_lancedb_ingest_rows_skips_blank_bodies_before_embedding(tmp_path):
-    """Whitespace-only rows are dropped before embedding so vectors align with bodies."""
-    from unittest.mock import MagicMock
-
-    mock_tbl = MagicMock()
-    mock_tbl.__len__.return_value = 2
-
-    rows = [
-        {"doc_url": "file:///a.odt", "para_index": 0, "content_hash": "b", "text": "   "},
-        {"doc_url": "file:///a.odt", "para_index": 1, "content_hash": "a", "text": "alpha"},
-        {"doc_url": "file:///a.odt", "para_index": 2, "content_hash": "c", "text": "beta"},
-    ]
-
-    with (
-        patch.object(ld, "_get_or_create_table", return_value=mock_tbl),
-        patch.object(ld, "_embed_texts", return_value=[[1.0, 0.0], [0.0, 1.0]]) as mock_embed,
-    ):
-        res = ld.lancedb_ingest_rows(str(tmp_path / "lancedb"), str(tmp_path / "meta.json"), "m", rows, build_fts=False)
-
-    mock_embed.assert_called_once_with("m", ["alpha", "beta"], normalize=True)
-    assert res["indexed"] == 2
-    saved = mock_tbl.upsert.call_args.args[0]
-    assert [(d["body"], d["vector"]) for d in saved] == [
-        ("alpha", [1.0, 0.0]),
-        ("beta", [0.0, 1.0]),
-    ]

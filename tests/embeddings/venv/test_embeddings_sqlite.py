@@ -590,23 +590,43 @@ def test_diff_chunk_rows_detects_change_and_delete(tmp_path):
     ]
 
 
-def test_missing_vector_chunks_skips_whitespace_only_bodies(tmp_path):
+def test_delete_chunk_ids_skips_vec_when_with_vec_false_and_import_fails(tmp_path, monkeypatch):
+    """When with_vec=False and sqlite-vec cannot load, chunk rows are still deleted."""
     db_path = tmp_path / "corpus.db"
     conn = embeddings_sqlite.connect_corpus_db(db_path)
     try:
-        embeddings_sqlite.ensure_schema(conn, with_fts=False, with_vec=False)
-        conn.execute(
-            """
-            INSERT INTO chunks (doc_url, para_index, char_start, char_end, content_hash, file_mtime, body)
-            VALUES ('file:///a.odt', 0, 0, 3, 'h0', 1.0, '   '),
-                   ('file:///a.odt', 1, 0, 5, 'h1', 1.0, 'alpha')
-            """
+        embeddings_sqlite.ensure_schema(conn, dim=2, with_fts=False, with_vec=True, model="m1")
+        cid = embeddings_sqlite.upsert_chunk_with_vector(
+            conn,
+            {
+                "doc_url": "file:///a.odt",
+                "para_index": 0,
+                "char_start": 0,
+                "char_end": 5,
+                "content_hash": "h0",
+                "text": "alpha",
+                "file_mtime": 1.0,
+            },
+            [1.0, 0.0],
+            model="m1",
+            with_fts=False,
+            with_vec=True,
         )
         conn.commit()
-        missing = embeddings_sqlite.missing_vector_chunks(conn, "m1")
     finally:
         conn.close()
-    assert [row["text"] for row in missing] == ["alpha"]
+
+    def _boom():
+        raise ImportError("sqlite-vec is not installed")
+
+    monkeypatch.setattr(embeddings_sqlite, "_import_sqlite_vec", _boom)
+    conn = embeddings_sqlite.connect_corpus_db(db_path)
+    try:
+        embeddings_sqlite.delete_chunk_ids(conn, [cid], with_fts=False, with_vec=False)
+        conn.commit()
+        assert embeddings_sqlite.corpus_chunk_count(conn) == 0
+    finally:
+        conn.close()
 
 
 def test_delete_chunk_ids_cleans_existing_vec_rows_even_when_with_vec_false(tmp_path):

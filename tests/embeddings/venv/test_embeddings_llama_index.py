@@ -230,21 +230,6 @@ def test_llama_index_postprocessor_uses_shared_cross_encoder(mock_rerank: MagicM
     not llama_index_installed(),
     reason="llama-index-core is not installed in the testing environment",
 )
-def test_writer_agent_embedding_get_text_embeddings_aligns_indices():
-    with patch(
-        "plugin.embeddings.venv.embeddings_index.embed_texts",
-        return_value={"dim": 2, "vectors": [[1.0, 0.0], [0.0, 1.0]], "indices": [1, 2]},
-    ):
-        embed_model = embeddings_llama_index.WriterAgentEmbedding(model_name="mock-model")
-        result = embed_model._get_text_embeddings(["   ", "alpha", "beta"])
-
-    assert result == [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
-
-
-@pytest.mark.skipif(
-    not llama_index_installed(),
-    reason="llama-index-core is not installed in the testing environment",
-)
 def test_llama_index_ingest_passes_model_to_ensure_schema(tmp_path):
     meta_path = tmp_path / "corpus_meta.json"
     meta_path.write_text('{"dim": "4", "embedding_model": "custom-model"}', encoding="utf-8")

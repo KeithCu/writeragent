@@ -158,16 +158,8 @@ def zvec_ingest_rows(collection_path: str, meta_path: str, model_name: str, rows
     if build_vectors and not (model_name or "").strip():
         raise ValueError("embedding model name is required for zvec vector ingestion")
 
-    # Drop empty/whitespace-only rows before embedding because embed_texts skips them.
-    non_empty = [
-        (r, str(r.get("text") or r.get("body") or ""))
-        for r in rows
-        if str(r.get("text") or r.get("body") or "").strip()
-    ]
-    if not non_empty:
-        return {"indexed": 0, "upserted": 0, "dim": 0, "storage_backend": "zvec"}
-    rows = [r for r, _b in non_empty]
-    bodies = [b for _r, b in non_empty]
+    # Compute embeddings for the bodies (map "text" -> embed input; we store as "body").
+    bodies = [str(r.get("text") or r.get("body") or "") for r in rows]
     vectors: list[list[float]] = []
     dim = 0
     if build_vectors:
@@ -224,26 +216,6 @@ def zvec_ingest_rows(collection_path: str, meta_path: str, model_name: str, rows
     return {"indexed": len(docs), "upserted": upserted, "dim": dim, "storage_backend": "zvec"}
 
 
-def zvec_delete_keys(collection_path: str, keys: list[dict[str, Any]]) -> int:
-    """Delete docs by the stable ids derived from the same row key dicts used for ingest."""
-    if not keys:
-        return 0
-    if not HAS_ZVEC or zvec is None:
-        return 0
-    coll = _open_for_search(collection_path)
-    ids = [_stable_doc_id(k) for k in keys]
-
-    # zvec delete accepts str or list[str]
-    res = coll.delete(ids)
-    try:
-        coll.flush()
-    except Exception as e:
-        log.warning("zvec flush failed: %s", e)
-    if isinstance(res, list):
-        return sum(1 for r in res if getattr(r, "ok", True))
-    return 1 if getattr(res, "ok", True) else 0
-
-
 def _embed_query(model_name: str, query_text: str) -> list[float]:
     vecs = _embed_texts(model_name, [query_text], normalize=True)
     return vecs[0] if vecs else []
@@ -277,7 +249,7 @@ def zvec_knn_search(collection_path: str, query_text: str, k: int, *, model_name
         topk=int(k or 5),
         include_vector=False,
         output_fields=out_fields,
-        filter=f'doc_url == "{doc_url_filter}"' if doc_url_filter else None,
+        filter=f'doc_url = "{doc_url_filter}"' if doc_url_filter else None,
     )
 
     hits = [_shape_hit(d) for d in (docs or [])]
@@ -304,7 +276,7 @@ def zvec_hybrid_search(collection_path: str, query_text: str, k: int, *, model_n
     qs.append(zvec.Query(field_name="body", fts=zvec.Fts(match_string=query_text)))  # type: ignore[attr-defined]
 
     out_fields = ["doc_url", "body", "para_index", "content_hash"]
-    flt = f'doc_url == "{doc_url_filter}"' if doc_url_filter else None
+    flt = f'doc_url = "{doc_url_filter}"' if doc_url_filter else None
 
     reranker = None
     try:
@@ -402,7 +374,7 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
     conn = connect_corpus_db(db_path)
     try:
         ensure_schema(conn, with_fts=False, with_vec=False)
-        indexed_urls = get_all_indexed_urls_in_db(conn)
+        indexed_urls = set(get_all_indexed_urls_in_db(conn))
 
         coll = None
         if coll_path in _COLL_CACHE or Path(coll_path).exists():
@@ -416,7 +388,7 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
                 continue
             if coll is not None:
                 try:
-                    coll.delete_by_filter(f'doc_url == "{url}"')
+                    coll.delete_by_filter(f'doc_url = "{url}"')
                 except Exception as e:
                     log.warning("zvec delete failed for stale %s: %s", url, e)
                     continue
@@ -427,12 +399,14 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
 
             try:
                 coll = _open_for_search(coll_path)
-                file_docs = coll.query(filter=f'doc_url == "{entry.url}"', include_vector=False, topk=1)
+                file_docs = coll.query(filter=f'doc_url = "{entry.url}"', include_vector=False, topk=1)
                 if file_docs:
                     d = file_docs[0]
                     mtime = d.field("file_mtime") if hasattr(d, "field") else (getattr(d, "fields", None) or (d if isinstance(d, dict) else {})).get("file_mtime")
                     if mtime is not None and not file_mtime_is_stale(mtime, entry.modified):
-                        mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
+                        if entry.url not in indexed_urls:
+                            mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
+                            indexed_urls.add(entry.url)
                         continue
             except Exception as e:
                 # zvec Doc has .field() or .fields, not .get(). Calling .get()
@@ -463,7 +437,7 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
             if coll_path in _COLL_CACHE or Path(coll_path).exists():
                 try:
                     coll = _open_for_search(coll_path)
-                    coll.delete_by_filter(f'doc_url == "{entry.url}"')
+                    coll.delete_by_filter(f'doc_url = "{entry.url}"')
                 except Exception as e:
                     # Bug B1: failed delete leaves stale/duplicate chunks if re-ingested.
                     # Skip re-ingest for this file so next run can retry.
@@ -523,4 +497,4 @@ def zvec_clear_cache(collection_path: str) -> None:
     _COLL_CACHE.pop(collection_path, None)
 
 
-__all__ = ["HAS_ZVEC", "maintain_folder_zvec", "zvec_clear_cache", "zvec_delete_keys", "zvec_hybrid_search", "zvec_ingest_rows", "zvec_knn_search"]
+__all__ = ["HAS_ZVEC", "maintain_folder_zvec", "zvec_clear_cache", "zvec_hybrid_search", "zvec_ingest_rows", "zvec_knn_search"]

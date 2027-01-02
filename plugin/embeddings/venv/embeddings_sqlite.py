@@ -391,7 +391,6 @@ def missing_vector_chunks(
     """Return chunk rows that have no vector in the active model's vec_chunks table.
 
     When the vec table does not exist yet, every chunk row is returned (cold corpus).
-    Empty or whitespace-only bodies are excluded because ``embed_texts`` skips them.
     """
     tbl_name = _vec_table_if_exists(conn, model)
     if tbl_name:
@@ -407,8 +406,7 @@ def missing_vector_chunks(
             FROM chunks
             """
     rows = conn.execute(sql).fetchall()
-    parsed = [_missing_vector_chunk_row(row) for row in rows]
-    return [row for row in parsed if row["text"]]
+    return [_missing_vector_chunk_row(row) for row in rows]
 
 
 def has_missing_vector_chunks(conn: sqlite3.Connection, model: str) -> bool:
@@ -433,21 +431,31 @@ def _fts_index_row(conn: sqlite3.Connection, chunk_id: int) -> None:
 
 
 def delete_chunk_ids(conn: sqlite3.Connection, chunk_ids: list[int], *, with_fts: bool, with_vec: bool) -> None:
+    """Delete *chunk_ids* from chunks, FTS (when *with_fts*), and any existing vec_chunks_* tables.
+
+    When *with_vec* is true, a failure to load sqlite-vec propagates. When *with_vec*
+    is false, vector cleanup is best-effort: existing vec tables are cleaned when
+    sqlite-vec can load, and an ImportError logs a warning without blocking deletion.
+    """
     if not chunk_ids:
         return
     chunk_id_params = [(int(cid),) for cid in chunk_ids]
     if with_fts:
         conn.executemany("INSERT INTO passages(passages, rowid) VALUES ('delete', ?)", chunk_id_params)
-    # Always delete from existing vec_chunks_* tables so FTS-only runs or deletes
-    # before dim is known do not leave orphaned vector rows that steal KNN slots.
     tables = conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%vec0%' AND name LIKE 'vec_chunks_%'"
     ).fetchall()
     if tables:
-        _load_vec_extension(conn)
-        for row in tables:
-            tbl = row["name"]
-            conn.executemany(f"DELETE FROM {tbl} WHERE chunk_id = ?", chunk_id_params)
+        try:
+            _load_vec_extension(conn)
+        except ImportError:
+            if with_vec:
+                raise
+            log.warning("Skipping vector cleanup for deleted chunks: sqlite-vec cannot load")
+        else:
+            for row in tables:
+                tbl = row["name"]
+                conn.executemany(f"DELETE FROM {tbl} WHERE chunk_id = ?", chunk_id_params)
     conn.executemany("DELETE FROM chunks WHERE chunk_id = ?", chunk_id_params)
 
 

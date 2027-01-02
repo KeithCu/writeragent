@@ -174,7 +174,6 @@ def embed_and_upsert_batches(state: IngestState) -> dict[str, Any]:
                 dim = int(encoded.get("dim") or dim)
                 raw_vectors = encoded.get("vectors") or []
                 indices = encoded["indices"]
-                vectors = [[] for _unused in window]
                 for idx, vec in zip(indices, raw_vectors):
                     vectors[idx] = vec
                 if schema_dim is None and dim > 0:

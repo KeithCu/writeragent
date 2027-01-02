@@ -26,6 +26,7 @@ from plugin.framework.uno_listeners import (
     BaseKeyListener,
 )
 from plugin.framework.worker_pool import run_in_background
+from plugin.embeddings.embeddings_indexer import release_folder_index, try_claim_folder_index
 import plugin.embeddings.embeddings_service as embeddings_service
 
 from plugin.scripting.venv_worker import warm_venv_worker
@@ -319,7 +320,6 @@ class SearchDialog:
             try:
                 from plugin.embeddings.config import configured_folder_search_mode
                 from plugin.embeddings.embedding_client import get_embedding_model
-                from plugin.embeddings.embeddings_indexer import release_folder_index, try_claim_folder_index
 
                 resolved = main.call(self._resolve_doc_index_context)
                 if resolved is None:
@@ -383,9 +383,9 @@ class SearchDialog:
                             main.post(ui_update, bound_scope=None)
                             del hb_data[file]
 
-                    # Let the worker probe the embedder before wiping the cache so a
-                    # broken embedder leaves the existing index intact and clears the
-                    # worker's in-process zvec handle cache.
+                    # The worker probes the embedder before it wipes, so a broken embedder leaves
+                    # the existing index intact. The wipe runs in the worker because that process
+                    # owns the zvec handle cache.
                     try:
                         result = embeddings_service.maintain_folder_index(
                             ctx,

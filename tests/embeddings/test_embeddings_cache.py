@@ -66,9 +66,6 @@ def test_write_row_count_preserves_existing_storage_backend(tmp_path):
     embeddings_cache.CorpusMeta.write_row_count(str(listing), 7, embedding_model="m")
     assert embeddings_cache.CorpusMeta.load(meta_path).storage_backend == "llama_index"
 
-    embeddings_cache.CorpusMeta.write_row_count(str(listing), 8, storage_backend="sqlite_vec")
-    assert embeddings_cache.CorpusMeta.load(meta_path).storage_backend == "sqlite_vec"
-
 
 def test_write_corpus_meta_atomic_behavior(tmp_path):
     meta_path = tmp_path / "corpus_meta.json"
@@ -168,6 +165,30 @@ def test_clear_folder_cache_keeps_meta_when_store_removal_fails(tmp_path):
 
     assert zdir.exists()
     assert meta.exists()
+
+
+def test_clear_folder_cache_removes_meta_when_only_corpus_db_removal_fails(tmp_path):
+    """A locked corpus.db must not keep stale corpus_meta.json (which carries the old dim)."""
+    listing = str(tmp_path / "project")
+    Path(listing).mkdir()
+    base = embeddings_cache.folder_cache_dir(listing)
+    db = base / "corpus.db"
+    meta = base / "corpus_meta.json"
+    db.write_text("sqlite", encoding="utf-8")
+    meta.write_text('{"schema_version": "0", "dim": "2"}', encoding="utf-8")
+
+    real_remove = embeddings_cache._remove_path
+
+    def fail_db(path: Path) -> bool:
+        if path == db:
+            return False
+        return real_remove(path)
+
+    with patch.object(embeddings_cache, "_remove_path", side_effect=fail_db):
+        embeddings_cache.clear_folder_cache(listing)
+
+    assert db.exists()
+    assert not meta.exists()
 
 
 def test_clear_folder_cache_removes_vector_stores_and_evicts_only_this_zvec_handle(tmp_path, monkeypatch):

@@ -196,16 +196,7 @@ if llama_index_installed():
         def _get_text_embeddings(self, texts: list[str]) -> list[list[float]]:
             from plugin.embeddings.venv.embeddings_index import embed_texts
 
-            encoded = embed_texts(self._model_name, texts)
-            vectors = encoded["vectors"]
-            indices = encoded["indices"]
-            if len(indices) == len(texts):
-                return vectors
-            dim = int(encoded["dim"] or 0)
-            aligned: list[list[float]] = [[0.0] * dim for _unused in texts]
-            for idx, vec in zip(indices, vectors):
-                aligned[idx] = vec
-            return aligned
+            return embed_texts(self._model_name, texts)["vectors"]
 
         async def _aget_query_embedding(self, query: str) -> list[float]:
             return self._get_query_embedding(query)

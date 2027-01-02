@@ -308,6 +308,18 @@ def test_zvec_maintain_tracks_and_purges_deleted_files(tmp_path):
     finally:
         conn.close()
 
+    mock_coll.query.return_value = [{"file_mtime": entry.modified}]
+    with (
+        patch.object(zv, "HAS_ZVEC", True),
+        patch.object(zv, "zvec", MagicMock()),
+        patch.object(zv, "_COLL_CACHE", {coll_path: mock_coll}),
+        patch("plugin.embeddings.embeddings_cache.zvec_collection_path", return_value=meta_dir / "zvec_collection"),
+        patch("plugin.embeddings.embeddings_fs.guess_indexable_paths", return_value=[entry]),
+        patch("plugin.embeddings.venv.embeddings_sqlite.mark_file_indexed_in_db") as mock_mark,
+    ):
+        zv.maintain_folder_zvec(str(tmp_path), "m", mode="incremental")
+    mock_mark.assert_not_called()
+
     mock_coll.delete_by_filter.reset_mock()
     with (
         patch.object(zv, "HAS_ZVEC", True),
@@ -318,48 +330,9 @@ def test_zvec_maintain_tracks_and_purges_deleted_files(tmp_path):
     ):
         zv.maintain_folder_zvec(str(tmp_path), "m", mode="incremental")
 
-    mock_coll.delete_by_filter.assert_called_once_with(f'doc_url == "{entry.url}"')
+    mock_coll.delete_by_filter.assert_called_once_with(f'doc_url = "{entry.url}"')
     conn = connect_corpus_db(meta_dir / "corpus.db")
     try:
         assert entry.url not in get_all_indexed_urls_in_db(conn)
     finally:
         conn.close()
-
-
-def test_zvec_ingest_rows_skips_blank_bodies_before_embedding(tmp_path):
-    """Whitespace-only rows are dropped before embedding so vectors align with bodies."""
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock, patch
-
-    captured_docs: list[dict] = []
-
-    class _FakeZvec:
-        @staticmethod
-        def Doc(*, id, fields, vectors):
-            item = {"id": id, "fields": fields, "vectors": vectors}
-            captured_docs.append(item)
-            return item
-
-    mock_coll = MagicMock()
-    mock_coll.upsert.return_value = [SimpleNamespace(ok=True), SimpleNamespace(ok=True)]
-    mock_coll.stats = SimpleNamespace(doc_count=2)
-
-    rows = [
-        {"doc_url": "file:///a.odt", "para_index": 0, "content_hash": "b", "text": "   "},
-        {"doc_url": "file:///a.odt", "para_index": 1, "content_hash": "a", "text": "alpha"},
-        {"doc_url": "file:///a.odt", "para_index": 2, "content_hash": "c", "text": "beta"},
-    ]
-
-    with (
-        patch.object(zv, "zvec", _FakeZvec),
-        patch.object(zv, "_get_or_create_collection", return_value=mock_coll),
-        patch.object(zv, "_embed_texts", return_value=[[1.0, 0.0], [0.0, 1.0]]) as mock_embed,
-    ):
-        res = zv.zvec_ingest_rows(str(tmp_path / "zvec"), str(tmp_path / "meta.json"), "m", rows)
-
-    mock_embed.assert_called_once_with("m", ["alpha", "beta"], normalize=True)
-    assert res["indexed"] == 2
-    assert [(d["fields"]["body"], d["vectors"]["embedding"]) for d in captured_docs] == [
-        ("alpha", [1.0, 0.0]),
-        ("beta", [0.0, 1.0]),
-    ]

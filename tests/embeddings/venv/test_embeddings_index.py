@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -76,93 +75,6 @@ def test_get_embedder_import_error_includes_install_line():
     with patch("importlib.import_module", side_effect=ImportError("No module named 'envwrap'")):
         with pytest.raises(ImportError, match=embeddings_index.EMBEDDINGS_VENV_PIP_INSTALL):
             embeddings_index.get_embedder("all-MiniLM-L6-v2")
-
-
-@pytest.mark.parametrize(
-    ("initial_meta", "remaining_count", "expected_saved"),
-    [
-        pytest.param('{"chunk_count": "1", "dim": "384"}', 0, {"chunk_count": "0", "dim": "384"}, id="removes-from-corpus"),
-        pytest.param(
-            '{"row_count": "42", "custom_host_field": "host_val", "chunk_count": "5"}',
-            3,
-            {"row_count": "42", "custom_host_field": "host_val", "chunk_count": "3"},
-            id="preserves-host-fields",
-        ),
-        pytest.param("[1, 2, 3]", 0, {"chunk_count": "0"}, id="non-dict-meta-becomes-object"),
-    ],
-)
-def test_delete_paragraphs_updates_meta(tmp_path, initial_meta, remaining_count, expected_saved):
-    meta_path = tmp_path / "corpus_meta.json"
-    meta_path.write_text(initial_meta, encoding="utf-8")
-    db_path = tmp_path / "corpus.db"
-
-    with (
-        patch("plugin.embeddings.venv.embeddings_sqlite.connect_corpus_db", return_value=MagicMock()),
-        patch("plugin.embeddings.venv.embeddings_sqlite.ensure_schema"),
-        patch("plugin.embeddings.venv.embeddings_sqlite.delete_paragraph_keys", return_value=1),
-        patch("plugin.embeddings.venv.embeddings_sqlite.corpus_chunk_count", return_value=remaining_count),
-    ):
-        result = embeddings_index.delete_paragraphs(
-            str(db_path),
-            str(meta_path),
-            [{"doc_url": "file:///a.odt", "para_index": 0}],
-        )
-    assert result["deleted"] == 1
-    assert json.loads(meta_path.read_text(encoding="utf-8")) == expected_saved
-
-
-def test_delete_paragraphs_real_db_non_default_model(tmp_path):
-    """delete_paragraphs must not fail trying to create a default-model vec table."""
-    pytest.importorskip("sqlite_vec")
-    from plugin.embeddings.venv.embeddings_sqlite import (
-        connect_corpus_db,
-        corpus_chunk_count,
-        ensure_schema,
-        upsert_chunk_with_vector,
-    )
-
-    model = "paraphrase-multilingual-MiniLM-L12-v2"
-    db_path = tmp_path / "corpus.db"
-    meta_path = tmp_path / "corpus_meta.json"
-    meta_path.write_text(json.dumps({"embedding_model": model, "chunk_count": "1", "dim": "4"}), encoding="utf-8")
-
-    conn = connect_corpus_db(db_path)
-    try:
-        ensure_schema(conn, dim=4, with_fts=True, with_vec=True, model=model)
-        upsert_chunk_with_vector(
-            conn,
-            {
-                "doc_url": "file:///a.odt",
-                "para_index": 0,
-                "char_start": 0,
-                "char_end": 5,
-                "content_hash": "h1",
-                "text": "hello",
-                "file_mtime": 1.0,
-            },
-            [1.0, 0.0, 0.0, 0.0],
-            model=model,
-            with_fts=True,
-            with_vec=True,
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-    result = embeddings_index.delete_paragraphs(
-        str(db_path),
-        str(meta_path),
-        [{"doc_url": "file:///a.odt", "para_index": 0}],
-        model_name=model,
-        build_fts=True,
-        build_vectors=True,
-    )
-    assert result["deleted"] == 1
-    conn = connect_corpus_db(db_path)
-    try:
-        assert corpus_chunk_count(conn) == 0
-    finally:
-        conn.close()
 
 
 def test_is_garbage_hit():
