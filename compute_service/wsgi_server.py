@@ -239,13 +239,14 @@ class DeadlineRequestHandler(WSGIRequestHandler):
             self.command = ""
             self.send_error(414)
             return
-        if not self.parse_request():
-            self.close_connection = True
+        # Stdlib parse_request accepts a two-word GET with headers={}, which get_environ cannot
+        # read, and takes the version from the last word before it checks the word count.
+        line = str(self.raw_requestline, "iso-8859-1").rstrip("\r\n")
+        if len(line.split()) not in (0, 3):
+            self.requestline = line
+            self.send_error(400, f"Bad request syntax ({line!r})")
             return
-        if len(self.requestline.split()) == 2:
-            # Stdlib parse_request accepts a two-word HTTP/0.9 GET with headers={};
-            # WSGIRequestHandler.get_environ expects an HTTPMessage.
-            self.send_error(400, f"Bad request syntax ({self.requestline!r})")
+        if not self.parse_request():
             self.close_connection = True
             return
         if self.command == "HEAD":

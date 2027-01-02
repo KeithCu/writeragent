@@ -221,6 +221,7 @@ def test_http_1_0_closes(extra: str) -> None:
         (b"POST /v1/execute\r\n", 400),
         (b"GET /health\r\n", 400),
         (b"GET /health HTTP/1.1 extra\r\n", 400),
+        (b"GET /health extra HTTP/0.9\r\n", 400),
         (b"GET /health HTTP/9.9\r\n", 505),
     ],
 )
