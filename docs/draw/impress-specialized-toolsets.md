@@ -574,7 +574,7 @@ These ideas came out of an Opus review of the Draw and Impress prompts and tools
 
 - **Peer protocol (review row 12).** After a peer message, stop tool use; peer work must be delivered via `document_research` `send_peer_result`; a peer result must not be acked. A multi-state protocol is enforced only by model memory. The idea is to have the runtime deliver peer results automatically at turn end and block extra tool calls while waiting. Deferred because it changes the peer-delivery runtime.
 
-Review row 14: `document_undo` now refuses with `UNDO_USER_EDIT` when the document changed after the agent's last recorded edit, or when no agent step is remembered, unless `user_asked` is true.
+Review row 14: `document_undo` now refuses with `UNDO_USER_EDIT` when the document changed after the agent's last recorded edit, or when no agent step is remembered, unless `include_user_edits` is true.
 
 ----
 

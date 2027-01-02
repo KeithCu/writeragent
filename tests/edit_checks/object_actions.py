@@ -1397,7 +1397,7 @@ def _make_history(direction: int) -> ObjAction:
         args: dict[str, Any] = {"steps": steps}
         if direction < 0:
             # The harness checks undo mechanics, not ownership.
-            args["user_asked"] = True
+            args["include_user_edits"] = True
         return Call(
             args=args,
             allowed=Allow(),

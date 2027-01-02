@@ -7,7 +7,7 @@
 
 With review mode off, these tools are the agent's only way to roll back its own bad edit;
 otherwise only the user's Ctrl+Z can. The undo stack is SHARED with the user's manual edits.
-``document_undo`` undoes only the agent's own steps unless ``user_asked`` is set; ``document_redo``
+``document_undo`` undoes only the agent's own steps unless ``include_user_edits`` is set; ``document_redo``
 still walks the shared redo list."""
 
 from __future__ import annotations
@@ -137,7 +137,7 @@ def _step_undo_manager(
 ) -> dict[str, Any]:
     requested = _undo_steps(kwargs)
     steps = requested
-    own_undo = action_key == "undone" and not kwargs.get("user_asked")
+    own_undo = action_key == "undone" and not kwargs.get("include_user_edits")
     guard: AbstractContextManager[Any] = nullcontext()
     if is_calc(ctx.doc):
         # lazy: only Calc needs the cell-entry check and view restore.
@@ -223,7 +223,7 @@ class Undo(ToolBase):
         "type": "object",
         "properties": {
             "steps": {"type": "integer", "description": "Number of steps to undo (default: 1)."},
-            "user_asked": {
+            "include_user_edits": {
                 "type": "boolean",
                 "description": (
                     "Set to true only when the user asks to undo their own manual edits. "
