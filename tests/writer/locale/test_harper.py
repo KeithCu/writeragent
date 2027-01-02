@@ -1477,6 +1477,63 @@ def test_harper_try_lint_last_stalled_code_action_keeps_errors(ensure_jobs: list
     assert ensure_jobs == ["harper-ensure-ready"] * 3
 
 
+def test_harper_try_lint_final_failure_before_diagnostics_keeps_prior_errors(ensure_jobs: list[str]) -> None:
+    """When tries 1 and 2 stall at suggestions and try 3 fails before diagnostics, keep the latest published errors."""
+    sentence = "this is text."
+    results: list[dict[str, Any] | None] = []
+    for attempt in range(3):
+        client = _bare_harper_client()
+        if attempt < 2:
+            _publish_one_diagnostic(client)
+        client.stdout_queue.put(None)
+        with patch.object(client, "_write", lambda _payload: None):
+            _ready_runtime(client)
+            results.append(harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()))
+    assert results[0] is None
+    assert results[1] is None
+    last = results[2]
+    assert last is not None
+    assert last.get("gave_up") is True
+    errors = last["errors"]
+    assert len(errors) == 1
+    assert errors[0]["wrong"] == "this"
+    assert errors[0]["suggestions"] == []
+    assert errors[0]["correct"] == ""
+    assert harper_module.runtime.failed_results == {}
+    assert ensure_jobs == ["harper-ensure-ready"] * 3
+
+
+def test_harper_try_lint_success_clears_failed_results(ensure_jobs: list[str]) -> None:
+    """A successful lint discards prior failed-retry diagnostics so later pre-diagnostic failures give up empty."""
+    sentence = "this is text."
+    client = _bare_harper_client()
+    _publish_one_diagnostic(client)
+    client.stdout_queue.put(None)
+    with patch.object(client, "_write", lambda _payload: None):
+        _ready_runtime(client)
+        assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) is None
+    assert sentence in harper_module.runtime.failed_results
+
+    next_client = MagicMock()
+    next_client.is_alive.return_value = True
+    next_client.lint.side_effect = [
+        [],
+        RuntimeError("harper crashed"),
+        RuntimeError("harper crashed"),
+        RuntimeError("harper crashed"),
+    ]
+    _ready_runtime(next_client)
+    assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) == {"errors": []}
+    assert harper_module.runtime.failed_results == {}
+
+    for _ in range(2):
+        _ready_runtime(next_client)
+        assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) is None
+    _ready_runtime(next_client)
+    assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) == {"errors": [], "gave_up": True}
+    assert ensure_jobs == ["harper-ensure-ready"] * 4
+
+
 def test_harper_try_lint_success_resets_failed_lint_count(ensure_jobs: list[str]) -> None:
     mock_client = MagicMock()
     mock_client.is_alive.return_value = True
