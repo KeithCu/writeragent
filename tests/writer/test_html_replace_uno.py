@@ -48,6 +48,7 @@ from tests.writer.doc_builders import (
     find_first,
     numbering_style_name,
     reject_all_changes,
+    reloaded_as_docx,
     reset_body,
     seed_direct_margins,
     seed_three_paras,
@@ -1770,3 +1771,97 @@ def test_inline_search_html_replace_mixed_runs_and_tag_styles_uno(ctx: Any, doc:
     kept = find_first(doc, "Net Amount")
     assert float(kept.getPropertyValue("CharHeight")) == 15.0
     assert float(kept.getPropertyValue("CharWeight")) >= 150.0
+
+
+def _docx_host_slice(html: str, old: str, new: str) -> str:
+    """Return the host-paragraph slice of a two-paragraph read, with *old* replaced by *new*."""
+    edited = html.replace(old, new)
+    cut = edited.find("After paragraph")
+    return edited[: edited.rfind("<p", 0, cut)] if cut >= 0 else edited
+
+
+def _assert_docx_custom_box(doc: Any, name: str, text: str) -> Any:
+    page = doc.getDrawPage()
+    assert page.getCount() == 1, page.getCount()
+    shape = page.getByIndex(0)
+    assert shape.getName() == name, shape.getName()
+    assert shape.getShapeType() == "com.sun.star.drawing.CustomShape", shape.getShapeType()
+    assert shape.getPropertyValue("TextBox") is True
+    assert shape.getPropertyValue("TextBoxContent").getText().getString() == text
+    assert list(doc.getTextFrames().getElementNames()) == []
+    return shape
+
+
+@native_test(nightly=True)
+@with_native_doc("writer", reuse=False)
+def test_docx_textbox_read_and_host_replace_uno(ctx: Any, doc: Any) -> None:
+    """A TextFrame saved as .docx reopens as a CustomShape whose text full reads show, so host-paragraph HTML replaces keep the live box."""
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+    for anchor in (AT_PARAGRAPH, AT_CHARACTER, AS_CHARACTER):
+        reset_body(doc, ctx, "Before paragraph", "After paragraph")
+        frame = doc.createInstance("com.sun.star.text.TextFrame")
+        frame.setPropertyValue("AnchorType", anchor)
+        frame.setSize(Size(4000, 1200))
+        host = body_paragraphs(doc.getText())[0]
+        if anchor == AS_CHARACTER:
+            doc.getText().insertTextContent(host.getEnd(), frame, False)
+        else:
+            doc.getText().insertTextContent(host.getStart(), frame, False)
+        frame.setName("MyBox")
+        frame.getText().setString("Inside box")
+
+        with reloaded_as_docx(ctx, doc) as rdoc:
+            tctx = native_writer_tool_context(rdoc, ctx)
+            undo_mgr = rdoc.getUndoManager()
+            shape = _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+            read = get_tool.execute(tctx, scope="full")
+            assert read.get("status") == "ok", (anchor, read)
+            html = read["content"]
+            assert 'id="MyBox"' in html and "Inside box" in html, (anchor, html)
+
+            full = apply_tool.execute(
+                tctx,
+                target="full_document",
+                content=html.replace("Before paragraph", "Replaced paragraph"),
+            )
+            assert full.get("status") == "ok", (anchor, full)
+            assert rdoc.getText().getString() == "Replaced paragraph\nAfter paragraph"
+            kept = _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+            assert kept.getPropertyValue("AnchorType").value == shape.getPropertyValue("AnchorType").value
+            undo_mgr.undo()
+            assert rdoc.getText().getString() == "Before paragraph\nAfter paragraph"
+            _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+
+            html = get_tool.execute(tctx, scope="full")["content"]
+            search = apply_tool.execute(
+                tctx,
+                target="search",
+                old_content="Before paragraph",
+                content=_docx_host_slice(html, "Before paragraph", "Replaced paragraph"),
+            )
+            assert search.get("status") == "ok", (anchor, search)
+            assert rdoc.getText().getString() == "Replaced paragraph\nAfter paragraph"
+            _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+            undo_mgr.undo()
+            assert rdoc.getText().getString() == "Before paragraph\nAfter paragraph"
+            _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+
+            html = get_tool.execute(tctx, scope="full")["content"]
+            edited_full = apply_tool.execute(
+                tctx, target="full_document", content=html.replace("Inside box", "Edited box"),
+            )
+            assert edited_full.get("code") == "OBJECT_IN_REPLACE_RANGE", (anchor, edited_full)
+            _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+            assert rdoc.getText().getString() == "Before paragraph\nAfter paragraph"
+
+            edited_search = apply_tool.execute(
+                tctx,
+                target="search",
+                old_content="Before paragraph",
+                content=_docx_host_slice(html, "Inside box", "Edited box"),
+            )
+            assert edited_search.get("code") == "OBJECT_IN_REPLACE_RANGE", (anchor, edited_search)
+            _assert_docx_custom_box(rdoc, "MyBox", "Inside box")
+            assert rdoc.getDrawPage().getCount() == 1
+            assert rdoc.getText().getString() == "Before paragraph\nAfter paragraph"

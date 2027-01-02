@@ -866,6 +866,56 @@ def test_simplify_drawings_rewrites_shapes_and_drops_empty_or_ole():
     assert expanded is not None and DELETED_MARK in expanded
 
 
+def test_simplify_drawings_rewrites_custom_shape_text_and_drops_empty():
+    from plugin.writer.xhtml_style_postprocess import DELETED_MARK, expand_tracked_deletions, simplify_drawings
+
+    fodt = (
+        '<office:body><office:text>'
+        '<text:p>Before<draw:custom-shape draw:name="MyBox" text:anchor-type="char">'
+        '<svg:title>BoxTitle</svg:title>'
+        '<text:p>Inside box</text:p>'
+        '<draw:enhanced-geometry draw:type="ooxml-rect">'
+        '<draw:equation draw:name="f0" draw:formula="logwidth/2"/>'
+        '</draw:enhanced-geometry>'
+        '</draw:custom-shape></text:p>'
+        '<text:p><draw:custom-shape draw:name="EmptyBox">'
+        '<text:p> </text:p>'
+        '<draw:enhanced-geometry draw:type="non-primitive"/>'
+        '</draw:custom-shape></text:p>'
+        '<text:p><draw:g draw:name="Group1"><draw:custom-shape draw:name="Inner">'
+        '<text:p>Grouped</text:p></draw:custom-shape></draw:g></text:p>'
+        '</office:text></office:body>'
+    )
+    out = simplify_drawings(fodt)
+    assert (
+        '<draw:frame draw:name="MyBox" text:anchor-type="char">'
+        '<draw:text-box><text:p>Inside box</text:p></draw:text-box></draw:frame>'
+    ) in out
+    assert "BoxTitle" not in out
+    assert "enhanced-geometry" not in out
+    assert "EmptyBox" not in out
+    assert '<draw:g draw:name="Group1">' in out
+    assert "Grouped" in out
+
+    struck = (
+        '<office:body><office:text>'
+        '<text:tracked-changes><text:changed-region text:id="ct1"><text:deletion><text:p/></text:deletion></text:changed-region></text:tracked-changes>'
+        '<text:p><text:change text:change-id="ct1"/>'
+        '<draw:custom-shape draw:name="StruckEmpty"><text:p> </text:p>'
+        '<draw:enhanced-geometry draw:type="non-primitive"/></draw:custom-shape></text:p>'
+        '<text:p>Live<draw:custom-shape draw:name="StruckBox">'
+        '<text:p>Kept</text:p>'
+        '<draw:enhanced-geometry draw:type="ooxml-rect"/></draw:custom-shape>'
+        '<text:change-end text:change-id="ct1"/></text:p>'
+        '</office:text></office:body>'
+    )
+    expanded = expand_tracked_deletions(simplify_drawings(struck))
+    assert expanded is not None and DELETED_MARK in expanded
+    assert '<draw:frame draw:name="StruckBox">' in expanded
+    assert "Kept" in expanded
+    assert "StruckEmpty" not in expanded
+
+
 def test_xhtml_to_semantic_html_drops_field_breaks_and_normalizes_following_nbsp():
     xhtml = (
         '<html><body>'

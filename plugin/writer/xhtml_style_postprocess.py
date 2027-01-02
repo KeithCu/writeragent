@@ -3180,21 +3180,45 @@ def drop_tracked_changes(fodt: str) -> str:
 
 
 # filter/source/xslt/odf2xhtml/export/xhtml/body.xsl has no template for these elements, so their
-# svg:title and text come out without a wrapper. draw:custom-shape and draw:g are dropped whole
-# (common/body.xsl), and draw:frame gets a wrapper (createDrawFrame).
+# svg:title and text come out without a wrapper. common/body.xsl drops draw:custom-shape and
+# draw:g whole; custom-shape is rewritten here so .docx text boxes (Word text boxes reopen as
+# CustomShape, oox/source/shape/WpsContext.cxx setTextBox) appear in full reads. draw:g stays
+# dropped, and draw:frame gets a wrapper (createDrawFrame).
 _BARE_SHAPES = frozenset("draw:" + n for n in (
     "rect", "line", "polyline", "polygon", "regular-polygon", "path", "circle", "ellipse",
-    "connector", "caption", "measure", "control"))
+    "connector", "caption", "measure", "control", "custom-shape"))
 _EMPTY_DRAW_LINK_RE = re.compile(r"<draw:a\b[^<>]*>\s*</draw:a>")
 _MATH_OBJECT_RE = re.compile(r"\s*<math\b")
 
 
+def _drawing_text_children(body: str) -> str:
+    """Return the ``text:*`` children of a shape body, dropping surrounding non-text siblings.
+
+    ``XMLShapeExport::ImpExportCustomShape`` (xmloff/source/draw/shapeexport.cxx) writes
+    description, events and glue points, then text, then ``ImpExportEnhancedGeometry``.
+    Those trailing geometry nodes would otherwise sit inside the rewritten ``draw:text-box``.
+    """
+    text_at = body.find("<text:")
+    if text_at < 0:
+        return ""
+    depth = 0
+    end = len(body)
+    for m in _ODF_TAG_RE.finditer(body, text_at):
+        close, tag, _attrs, empty = m.groups()
+        if depth == 0 and not tag.startswith("text:"):
+            end = m.start()
+            break
+        if not empty:
+            depth += -1 if close else 1
+    return body[text_at:end]
+
+
 def _exportable_drawing(name: str, attrs: str, body: str) -> str:
     # shapeexport.cxx writes title, events and glue points before the text.
-    text_at = body.find("<text:")
-    if name == "draw:object" or text_at < 0 or not re.sub(r"<[^<>]*>", "", body[text_at:]).strip():
+    text = _drawing_text_children(body)
+    if name == "draw:object" or not text or not re.sub(r"<[^<>]*>", "", text).strip():
         return ""
-    return "<draw:frame%s><draw:text-box>%s</draw:text-box></draw:frame>" % (attrs, body[text_at:])
+    return "<draw:frame%s><draw:text-box>%s</draw:text-box></draw:frame>" % (attrs, text)
 
 
 def simplify_drawings(fodt: str) -> str:

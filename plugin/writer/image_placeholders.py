@@ -401,6 +401,39 @@ def carries_frame_object(carried_ids: frozenset[str], name: str) -> bool:
     return bool(name) and any(key in carried_ids for key in _xhtml_id_keys(name))
 
 
+def edited_carried_custom_shape_names(model: Any, content: str) -> frozenset[str]:
+    """Return names of CustomShapes whose carried text-box wrapper inner HTML no longer matches.
+
+    StarWriter imports an edited ``draw:text-box`` wrapper as a plain TextFrame, which would
+    drop a CustomShape's geometry, fill, border and position. ``range_replace_lock`` refuses
+    that write so a host-paragraph replace can keep the live shape when the box text is unchanged.
+    """
+    if model is None or not content or "draw:text-box" not in content:
+        return frozenset()
+    draw_shapes = _draw_shapes_by_id(model)
+    edited: set[str] = set()
+    pos = 0
+    for match in _TEXTBOX_OPEN_RE.finditer(content):
+        if match.start() < pos:
+            continue
+        raw_id = html_mod.unescape(match.group(2))
+        inner_self_closing = match.group(0).rstrip().endswith("/>")
+        tag_end = _text_box_end(content, match)
+        if tag_end is None:
+            continue
+        inner_html = "" if inner_self_closing else content[match.end():tag_end]
+        pos = tag_end
+        resolved = _resolve_unique_id(raw_id, draw_shapes, kind_label="shape")
+        if resolved is None:
+            continue
+        real_name, obj = resolved
+        if uno_read(lambda: obj.getShapeType(), "") != "com.sun.star.drawing.CustomShape":
+            continue
+        if not _frame_inner_unchanged(obj, "shape", inner_html):
+            edited.add(real_name)
+    return frozenset(edited)
+
+
 def dispose_rebuilt_frames(
     text_range: Any,
     prepared: str,

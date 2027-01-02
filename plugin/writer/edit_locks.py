@@ -1107,8 +1107,10 @@ def range_replace_lock(
     table breaks, direct paragraph breaks when *content* collapses paragraphs inline or
     *expected_block_count* disagrees with a range's element count, and (when
     ``check_table_formatting=True``) formatted tables that *content* does not carry back are
-    refused with *code* naming every distinct object found. Tables in *tables* are checked whole
-    for formatting, for callers whose ranges cover only those tables' cells. Fields and formulas
+    refused with *code* naming every distinct object found. A carried CustomShape wrapper whose
+    inner text changed is refused the same way, because import would rebuild it as a plain
+    TextFrame. Tables in *tables* are checked whole for formatting, for callers whose ranges
+    cover only those tables' cells. Fields and formulas
     are matched per instance because import recreates one object per carried span or formula;
     ruby stays a boolean because Writer reports both a start and an end ``Ruby`` portion per
     annotation. When *delete_notes* is True (for HTML replacement content; plain anchor and
@@ -1139,6 +1141,16 @@ def range_replace_lock(
         tbl_obj = _table_formatting_object(tbl)
         if tbl_obj is not None:
             objects.append(tbl_obj)
+    edited_custom = image_placeholders.edited_carried_custom_shape_names(doc, content)
+    if edited_custom:
+        subject = ", ".join(
+            f"drawing shape {name!r} (Frame)" for name in sorted(edited_custom)
+        )
+        return EditLock(
+            code,
+            subject,
+            object_lock_message(subject, code=code, full_document=full_document),
+        )
     if not objects:
         return None
     if check_sections:
@@ -1221,10 +1233,25 @@ def recorded_replace_lock(
     content that carries the read's note link markup; HTML content without that markup strikes
     the note as a tracked deletion, which Reject restores. Accepting a recorded replace over an
     ``AS_CHARACTER`` or ``AT_CHARACTER`` text frame that *content* does not carry deletes the
-    frame. *code* is the error code to report (``OBJECT_IN_ANCHOR_RANGE`` for anchor ranges).
+    frame. A carried CustomShape wrapper whose inner text changed is refused because import
+    would rebuild it as a plain TextFrame. *code* is the error code to report
+    (``OBJECT_IN_ANCHOR_RANGE`` for anchor ranges).
     *check_frames* is required so each caller explicitly opts in; a nameless frame
     (``obj.name == ""``) can never be carried and always fails closed when *check_frames* is True.
     """
+    edited_custom = image_placeholders.edited_carried_custom_shape_names(doc, content)
+    if edited_custom:
+        subject = ", ".join(
+            f"drawing shape {name!r} (Frame)" for name in sorted(edited_custom)
+        )
+        where = "the document with target='full_document'" if full_document else "this range"
+        return EditLock(
+            code,
+            subject,
+            f"Cannot replace {where} while changes are recorded because it contains {subject}, "
+            "whose inner text the replacement would rebuild as a plain frame. Nothing was changed. "
+            "Keep the text-box wrapper as it was read, or edit the box with shape_upsert.",
+        )
     check_notes = not _notes_deletable(content, delete_notes)
     if not check_notes and not check_frames:
         return None
