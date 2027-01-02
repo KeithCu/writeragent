@@ -2612,9 +2612,30 @@ _IMG_TITLE_TEXT_RE = re.compile(
 )
 
 
+# LO's XHTML filter (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl, ODF text fields template)
+# sets ``title`` to ``local-name()`` of the ODF field element.
+EXPORTED_FIELD_TITLES: frozenset[str] = frozenset(
+    (
+        "author-initials author-name chapter character-count creation-date "
+        "creation-time creator date description editing-cycles editing-duration "
+        "file-name image-count initial-creator keywords modification-date "
+        "modification-time object-count page-continuation page-count "
+        "page-number paragraph-count print-date print-time printed-by "
+        "sender-city sender-company sender-country sender-email sender-fax "
+        "sender-firstname sender-initials sender-lastname sender-phone-private "
+        "sender-phone-work sender-position sender-postal-code "
+        "sender-state-or-province sender-street sender-title sheet-name "
+        "subject table-count time title user-defined word-count"
+    ).split()
+)
+_EXPORTED_FIELD_NAMES_PAT = "|".join(sorted(EXPORTED_FIELD_TITLES))
+
 # Flat-ODF writes an ordinary space after a field as <text:s/> and a real U+00A0 literally.
+# Match only titled field elements and allow zero-width markers between the field and \xa0
+# so a marker after a real U+00A0 field keeps the flag set without tripping on markers elsewhere.
 _FIELD_NBSP_RE = re.compile(
-    r'(?:<text:(?!span|s\b|tab|line-break|bookmark)[a-z-]+\b[^>]*/>|</text:(?!span|p>|h>|a>)[a-z-]+>)(?:</?text:span[^>]*>)*\xa0'
+    rf"(?:<text:(?:{_EXPORTED_FIELD_NAMES_PAT})\b[^>]*/>|</text:(?:{_EXPORTED_FIELD_NAMES_PAT})>)"
+    r"(?:</?text:span[^>]*>|<text:(?:change|bookmark|reference-mark|soft-page-break)[a-z-]*\b[^>]*/>)*\xa0"
 )
 
 

@@ -957,6 +957,11 @@ def test_has_field_nbsp():
         '<text:span text:style-name="T1"><text:date>1/1/27</text:date>'
         '</text:span><text:span text:style-name="T1">\xa0tail</text:span>'
     )
+    assert has_field_nbsp(
+        '<text:span text:style-name="T1"><text:page-number style:num-format="A"/>'
+        '</text:span><text:change-end text:change-id="ct1"/>'
+        '<text:span text:style-name="T1">\xa0tail</text:span>'
+    )
     assert not has_field_nbsp(
         '<text:span text:style-name="T1"><text:page-number style:num-format="A"/>'
         '</text:span><text:span text:style-name="T1"><text:s/>tail</text:span>'
@@ -964,6 +969,10 @@ def test_has_field_nbsp():
     assert not has_field_nbsp(
         '<text:span text:style-name="T1">plain</text:span>\xa0tail'
     )
+    assert not has_field_nbsp('Section<text:change-end text:change-id="ct1"/>\xa04')
+    assert not has_field_nbsp('Section<text:change text:change-id="ct1"/>\xa04')
+    assert not has_field_nbsp('<text:note text:note-class="footnote"></text:note>\xa0tail')
+    assert not has_field_nbsp('<text:bookmark-ref text:ref-name="b">1</text:bookmark-ref>\xa0tail')
 
 
 def test_drop_tracked_changes_keeps_body_markers_and_insertions():

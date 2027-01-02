@@ -3973,6 +3973,34 @@ def test_footer_writeback_keeps_seven_point_field_and_blank_line_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_footer_identity_write_keeps_space_after_styled_field_and_para_size_uno(ctx, doc):
+    """A footer identity write keeps an ordinary space after a styled field and a 7pt last paragraph at 7pt."""
+    style, _name = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("Pg ")
+    field = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    footer.insertTextContent(footer.getEnd(), field, False)
+    footer.createTextCursorByRange(field.getAnchor()).setPropertyValue("CharHeight", 7.0)
+    footer.insertString(footer.getEnd(), " tail", False)
+    tail = footer.createTextCursorByRange(footer.getEnd())
+    tail.goLeft(5, True)
+    tail.setPropertyValue("CharHeight", 7.0)
+    footer.insertControlCharacter(footer.getEnd(), PARAGRAPH_BREAK, False)
+    footer.insertString(footer.getEnd(), "Footer", False)
+    paras = list(iter_elements(footer.createEnumeration()))
+    paras[-1].setPropertyValue("CharHeight", 7.0)
+    got = _get(doc, ctx, "footer")
+    res = _set(doc, ctx, "footer", got["content"])
+    assert res["status"] == "ok", res
+    paras = list(iter_elements(style.getPropertyValue("FooterText").createEnumeration()))
+    assert paras[0].getString() == "Pg  tail", repr(paras[0].getString())
+    assert float(paras[-1].getPropertyValue("CharHeight")) == 7.0, paras[-1].getPropertyValue("CharHeight")
+    assert paras[-1].getPropertyState("CharHeight").value == "DIRECT_VALUE"
+
+
+@native_test(nightly=True)
+@with_native_doc("writer", reuse=False)
 def test_identity_write_keeps_space_after_styled_field_and_footer_para_size_uno(ctx, doc):
     """Identity writes keep space/NBSP after a styled field and keep 7pt footer/body paragraph size."""
     from plugin.writer.apply_document_content import ApplyDocumentContent
