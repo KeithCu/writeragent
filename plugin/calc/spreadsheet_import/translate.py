@@ -330,7 +330,7 @@ _MAX_BLANK_FLAGS = 3
 
 def _check_sumx_single_cells(node: Any, what: str) -> None:
     """Keep a function where an empty cell must not count as 0 (SUMX2MY2, SUMX2PY2, PRODUCT,
-    COUNT, COUNTA) native when a named range, which may be one empty cell, is an operand, and when
+    COUNT, COUNTA, COUNTBLANK) native when a named range, which may be one empty cell, is an operand, and when
     a single cell is chosen by IF or CHOOSE, which passes it as the cell."""
     if _ref_kind(node) == "name":
         raise _blank_test_error(what)
@@ -1411,6 +1411,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ISERROR": _calc("iserror", 1, 1),
     "LOOKUP": _calc("lookup", 2, 3),
     "MEDIAN": _numbers_agg("MEDIAN", "np.median"),
+    # Without dtype='object', a CalcRange of numbers and blanks (or one blank) becomes float64 with NaN blanks.
     "COUNTBLANK": _exact("COUNTBLANK", 1, "sum(1 for x in np.asarray({0}, dtype='object').ravel() if x is None or x == '')"),
     "ROUNDUP": _calc("roundup", 1, 2),
     "ROUNDDOWN": _calc("rounddown", 1, 2),

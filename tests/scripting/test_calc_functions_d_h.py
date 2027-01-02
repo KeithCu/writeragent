@@ -968,6 +968,7 @@ def test_date_parts_floor_like_calc(serial, part, expected):
         (-1e-17, (0.0, 0.0, 0.0)),
         (-1e-15, (23.0, 59.0, 0.0)),
         (1.0 - 1e-15, (23.0, 59.0, 0.0)),
+        (1e15 + 0.5, (12.0, 0.0, 0.0)),
     ],
 )
 def test_hour_minute_second_match_calc(val, expected):
@@ -981,6 +982,13 @@ def test_hour_minute_second_reject_blank_text_and_invalid_strings():
         assert math.isnan(fn("not-a-time"))
         assert math.isnan(fn(float("inf")))
         assert nan_error_code(fn(NA_NAN)) == nan_error_code(NA_NAN)
+
+
+def test_hour_minute_second_read_lookup_blank_as_zero():
+    blank_lookup = calc.index(CalcRange([[0.5], [None]]), 2)
+    assert calc.hour(blank_lookup) == 0.0
+    assert calc.minute(blank_lookup) == 0.0
+    assert calc.second(blank_lookup) == 0.0
 
 
 def test_d_functions_skip_an_empty_criteria_row():

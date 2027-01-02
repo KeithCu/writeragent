@@ -605,17 +605,6 @@ def test_emit_vector_pass_keeps_cells_apart_when_shared_code_nests_too_deep():
     compile(parsed.code, "<cell>", "exec")
 
 
-def test_emit_empty_string_formula_cell_is_in_text_cells():
-    cells = {
-        "A1": CellRecord(address="A1", type="formula", value="", formula='=""'),
-        "B1": CellRecord(address="B1", type="formula", value=False, formula="=IF(A1<5;TRUE();FALSE())"),
-    }
-    model = SheetModel(sheet_name="Sheet1", used_range="A1:B1", cells=cells)
-    output, report = build_converted_output_model(model, vectorize=False)
-    assert report.converted == ["B1"]
-    assert "calc.lt(" in output["B1"]
-
-
 def test_emit_self_sheet_qualified_text_cell_uses_calc_number():
     cells = {
         "A1": CellRecord(address="A1", type="constant", value=1.0, formula=None),

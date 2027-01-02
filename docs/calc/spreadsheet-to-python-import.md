@@ -80,7 +80,7 @@ These keep their Calc formula. In the first group that is a choice, because a Py
 
 | Formula | Why |
 | --- | --- |
-| `ISTEXT`, `ISNONTEXT` or `ISLOGICAL` of one cell, `=ISBLANK(A1)` alone, a named single cell tested for blank or passed to `SWITCH` (except when the switched value is logical, as in `SWITCH(TRUE();RATE;…)`), more than three `ISBLANK` tests of single cells in one formula | One empty cell reaches `=PY()` as `0` |
+| `ISTEXT`, `ISNONTEXT` or `ISLOGICAL` of one cell, `=ISBLANK(A1)` alone, `COUNTBLANK` of a named range, a named single cell tested for blank or passed to `SWITCH` (except when the switched value is logical, as in `SWITCH(TRUE();RATE;…)`), more than three `ISBLANK` tests of single cells in one formula | One empty cell reaches `=PY()` as `0` |
 | `IFERROR(A1;…)`, `IFNA(A1;…)`, `ISERROR(A1)`, `ISERR(A1)`, `ISNA(A1)` | An error in `A1` stops `=PY()` before the code runs. `IFERROR(A1/B1;0)` converts, and catches the errors its own calculation makes |
 | `SUBTOTAL`, and `AGGREGATE` with options other than 4 and 6 | They skip filtered rows and other subtotals, which `=PY()` cannot see |
 | Text written straight into `SUM`, `PRODUCT`, `MAXA` and similar; `COUNT` of a calculated range | Calc's rules there differ from those for cells |

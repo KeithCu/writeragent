@@ -83,7 +83,7 @@ def build_converted_output_model(
     report = ConversionReport()
     circular = {addr for group in model.circular_groups for addr in group}
 
-    text_cells = {addr for addr, rec in model.cells.items() if rec.type != "error" and isinstance(rec.value, str)}
+    text_cells = {addr for addr, rec in model.cells.items() if rec.type != "error" and isinstance(rec.value, str) and rec.value}
     translations = {
         addr: _translate_or_none(addr, rec.formula, model, text_cells)
         for addr, rec in sorted(model.cells.items())
