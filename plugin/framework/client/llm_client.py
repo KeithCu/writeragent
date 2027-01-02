@@ -1411,6 +1411,7 @@ class LlmClient:
         prepend_dev_build_system_prefix: bool = True,
         cancel: SendCancellation | None = None,
         status_callback: Any = None,
+        completion_out: dict[str, Any] | None = None,
     ) -> str:
         """
         Synchronous chat completion (no streaming, no tools).
@@ -1420,6 +1421,8 @@ class LlmClient:
         a cancellation scope is passed, a user stop raises
         ``ToolExecutionError(code="USER_STOPPED")`` instead of ``""``.
         Callers that omit the scope keep the string return.
+        When ``completion_out`` is passed, it receives ``finish_reason``
+        on completion.
         """
         result = self.request_with_tools(
             messages,
@@ -1440,4 +1443,6 @@ class LlmClient:
         # forms) the content string is returned, including "".
         if cancel is not None and self._stop_latched(cancel):
             raise ToolExecutionError("LLM request stopped by user.", code="USER_STOPPED")
+        if completion_out is not None:
+            completion_out["finish_reason"] = result.get("finish_reason")
         return result.get("content") or ""
