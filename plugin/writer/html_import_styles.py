@@ -34,7 +34,11 @@ from plugin.framework.errors import (
     similar_names,
     uno_read,
 )
-from plugin.framework.html_stripper import escape_prose_angle_brackets, mask_prose_angle_brackets
+from plugin.framework.html_stripper import (
+    escape_prose_angle_brackets,
+    mask_prose_angle_brackets,
+    strip_html_comments_and_raw_bodies,
+)
 from plugin.framework.uno_context import supports_service
 
 from . import html_export, html_ruby, xhtml_style_postprocess as xhtml_post
@@ -1204,22 +1208,23 @@ def content_has_block_markup(content: str | None) -> bool:
     """Return ``True`` if *content* contains block-level HTML (paragraph-defining)."""
     if not content:
         return False
-    return bool(BLOCK_MARKUP_RE.search(content))
+    return bool(BLOCK_MARKUP_RE.search(strip_html_comments_and_raw_bodies(content)))
 
 
 def content_is_block(content: str | None) -> bool:
     """Return ``True`` if *content* should be placed as separate paragraphs.
 
     Content is block-level when it contains block HTML tags or a real newline in
-    prose (newlines inside TeX math do not count, while literal ``\\n`` in math
-    prose does because it becomes a paragraph). Only real newlines make plain
-    content without math a block.
+    prose (newlines inside TeX math, comments, or script/style bodies do not count,
+    while literal ``\\n`` in math prose does because it becomes a paragraph). Only
+    real newlines make plain content without math a block.
     """
     if not content:
         return False
-    prose, formulas = math_placeholders(content, "")
-    return content_has_block_markup(content) or "\n" in (
-        expand_escapes(prose) if formulas else content
+    visible = strip_html_comments_and_raw_bodies(content)
+    prose, formulas = math_placeholders(visible, "")
+    return bool(BLOCK_MARKUP_RE.search(visible)) or "\n" in (
+        expand_escapes(prose) if formulas else visible
     )
 
 

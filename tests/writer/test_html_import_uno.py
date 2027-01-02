@@ -9269,7 +9269,8 @@ def test_html_comments_with_markup_and_script_style_uno(ctx: Any, doc: Any) -> N
         ("<p>Hello <!-- <br> --> world</p>", ["Before", "Hello world", "Target", "After"]),
         ("<!-- <br> -->Hello", ["Before", "HelloTarget", "After"]),
         ("Hello <!-- don't <br> > --> world", ["Before", "Hello worldTarget", "After"]),
-        ("Hello <!-- \n<br>\n --> world", ["Before", "Hello world", "Target", "After"]),
+        ("Hello <!-- \n<br>\n --> world", ["Before", "Hello worldTarget", "After"]),
+        ("Hello <!-- <p>x</p> --> world", ["Before", "Hello worldTarget", "After"]),
     ):
         reset_body(doc, ctx, "Before", "Target", "After")
         res = tool.execute(tctx, target="search", old_content="Target", position="before", content=content)
@@ -9294,8 +9295,7 @@ def test_html_comments_with_markup_and_script_style_uno(ctx: Any, doc: Any) -> N
             undo_mgr.clear()
             res = tool.execute(tctx, content=content, **kwargs)
             assert res["status"] == "ok", (content, kwargs, res)
-            if "position" in kwargs:
-                assert res["inserted"] is False, (content, kwargs, res)
+            assert res["inserted"] is False, (content, kwargs, res)
             assert body_texts(text) == ["Before", "Target", "After"], (content, kwargs)
             assert undo_mgr.isUndoPossible() is False, (content, kwargs, undo_mgr.getAllUndoActionTitles())
 

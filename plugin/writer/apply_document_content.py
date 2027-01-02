@@ -680,11 +680,18 @@ def _edit_insert_at(
             return rep
 
         report = session.record_mutation(mutate, proposed_preview=plain)
-    msg = "Inserted content at end." if target == "end" else "Inserted content at beginning."
+    if not report.added_content:
+        res: dict[str, Any] = {
+            "status": "ok",
+            "message": "Nothing was inserted (content is empty or adds nothing; document left unchanged).",
+            "inserted": False,
+        }
+    else:
+        msg = "Inserted content at end." if target == "end" else "Inserted content at beginning."
+        res = {"status": "ok", "message": msg}
     # Re-read the edge after the insert: SwXText::getStart/getEnd return live cursors that shift with edits.
     after = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
-    res = attach_edited_context(
-        {"status": "ok", "message": msg}, ctx.doc, collapsed_anchor(after))
+    res = attach_edited_context(res, ctx.doc, collapsed_anchor(after))
     return write_report.attach_write_report(res, report)
 
 def _cell_untracked_refusal(doc: Any, cell: Any) -> dict[str, Any] | None:

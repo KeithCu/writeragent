@@ -451,13 +451,11 @@ def test_html_comments_with_markup_stay_whole():
     assert strip_html_comments_and_raw_bodies("<script>'<!--'</script>Hello") == "<script></script>Hello"
     assert strip_html_comments_and_raw_bodies("<style>p{color:red}</style>") == "<style></style>"
     assert strip_html_comments_and_raw_bodies("  <!-- c -->  ") == "    "
-    # StreamingHTMLStripper treats comments as opaque tokens across quotes, '<', '>', and chunks.
-    assert strip_html_tags("Hello <!-- don't <br> > --> world") == "Hello  world"
+    assert strip_html_comments_and_raw_bodies("<!--> Hello <!-- x -->") == " Hello "
     assert text_has_real_html_tag("<!-- don't -->") is True
-    assert strip_html_tags("<!---->ok") == "ok"
-    assert strip_html_tags("<!-- <script> -->ok") == "ok"
-    assert strip_html_tags("<script><!--</script>ok") == "ok"
-    assert strip_html_tags("<!-- unclosed") == "<!-- unclosed"
+    assert text_has_real_html_tag("Hello <!-- x <b>bold</b>") is True
+    assert text_has_real_html_tag("Use a <!--> b <i>it</i>") is True
     s = StreamingHTMLStripper()
-    assert s.feed("a<!-- don't -") + s.feed("->b") + s.finalize() == "ab"
-    assert s.dropped_real_tag is True
+    emitted = [s.feed(part) for part in ("Start <!-- ", "x" * 300, " end.")]
+    assert "".join(emitted) == "Start <!-- " + "x" * 300 + " end."
+    assert s.finalize() == ""

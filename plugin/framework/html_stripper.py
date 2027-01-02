@@ -183,10 +183,11 @@ def _scan_markup(
             if char == "<":
                 if run_start < i - 1:
                     yield text[run_start : i - 1], None
-                # Treat closed HTML comments as one opaque token so inner '<', '>',
-                # quotes, or length past _TAG_BUFFER_LIMIT do not split them into prose.
+                # Treat closed HTML comments (including <!--> and <!--->) as one opaque token
+                # so inner '<', '>', quotes, or length past _TAG_BUFFER_LIMIT do not split them
+                # into prose; matches HTMLParser::GetNextToken (svtools/source/svhtml/parhtml.cxx).
                 if text.startswith("<!--", i - 1):
-                    end = text.find("-->", i + 3)
+                    end = text.find("-->", i + 1)
                     if end != -1:
                         comment_end = end + 3
                         yield text[i - 1 : comment_end], _COMMENT_TAG
@@ -270,8 +271,9 @@ def mask_prose_angle_brackets(text: str) -> str:
 def strip_html_comments_and_raw_bodies(text: str) -> str:
     """Drop HTML comments whole and drop ``<script>`` / ``<style>`` element bodies.
 
-    Keeps the ``<script>`` / ``<style>`` tags themselves so callers still see that
-    markup was present while treating their bodies as non-visible.
+    Keeps the ``<script>`` / ``<style>`` tags themselves so ``content_adds_nothing``
+    still sees that markup was present (otherwise ``"  <script>x</script>  "``
+    would collapse to bare spaces and count as text).
     """
     if not text or "<" not in text:
         return text
@@ -297,8 +299,6 @@ class StreamingHTMLStripper:
     _quote: str
     _skipped: int
     _exempt_quote: bool
-    # True while scanning an HTML comment (<!-- ... -->) outside script/style.
-    _in_comment: bool
     # ``script`` / ``style`` whose element text is discarded, else "".
     _discard_until: str
     # Body held until the close tag, a blank line, or _DISCARD_BODY_LIMIT.
@@ -312,7 +312,6 @@ class StreamingHTMLStripper:
         self._quote = ""
         self._skipped = 0
         self._exempt_quote = False
-        self._in_comment = False
         self._discard_until = ""
         self._discard_body = ""
         self._entity_tail = ""
@@ -370,13 +369,7 @@ class StreamingHTMLStripper:
         # crosshair: off
         out: list[str] = []
         for char in chunk:
-            if self._in_comment:
-                self.tag_buffer += char
-                if char == ">" and len(self.tag_buffer) >= 7 and self.tag_buffer.endswith("-->"):
-                    self.dropped_real_tag = True
-                    self.tag_buffer = ""
-                    self._in_comment = False
-            elif not self.tag_buffer:
+            if not self.tag_buffer:
                 if char == "<":
                     self.tag_buffer = "<"
                     self._skipped = 0
@@ -414,11 +407,7 @@ class StreamingHTMLStripper:
             elif char == ">":
                 self._end_tag(out)
             else:
-                if not self._discard_until and self.tag_buffer == "<!-" and char == "-":
-                    self.tag_buffer = "<!--"
-                    self._in_comment = True
-                else:
-                    self._push_tag_char(char, out)
+                self._push_tag_char(char, out)
         return "".join(out)
 
     def _note_discarded_body(self, text: str, out: list[str]) -> None:
@@ -465,7 +454,6 @@ class StreamingHTMLStripper:
         self._quote = ""
         self._skipped = 0
         self._exempt_quote = False
-        self._in_comment = False
         self._discard_until = ""
         self._discard_body = ""
         emitted = _unescape_entities(self._entity_tail + held)
@@ -474,16 +462,15 @@ class StreamingHTMLStripper:
 
 
 def text_has_real_html_tag(text: str) -> bool:
-    """True when *text* contains a tag :func:`strip_html_tags` would remove.
+    """True when *text* contains a real HTML tag, comment, or declaration.
 
-    Same machine as the live stream, so a generic token the stripper keeps
-    is not reported as HTML left in the hidden document.
+    Uses :func:`_scan_markup` so generic tokens such as ``List<String>`` are
+    not reported as HTML, while unclosed comments and ``<!-->`` do not hide
+    tags that follow them.
     """
     if not text or "<" not in text:
         return False
-    stripper = StreamingHTMLStripper()
-    stripper.feed(text)
-    return stripper.dropped_real_tag
+    return any(tag is not None and tag.is_real for _run, tag in _scan_markup(text))
 
 
 # Crude regex strip for short, trusted fragments (labels, anchors, our own export output);
