@@ -305,7 +305,7 @@ def paragraph_chunks_from_path(path: str, *, doc_url: str | None = None, file_mt
 
 
 def chunk_to_index_row(chunk: ParagraphChunk, *, chunk_id: int | None = None) -> dict[str, Any]:
-    """Dict shape for venv index_paragraphs / ingest."""
+    """Dict shape for venv corpus ingest."""
     row: dict[str, Any] = {
         "doc_url": chunk.doc_url,
         "para_index": chunk.para_index,

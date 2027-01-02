@@ -513,6 +513,7 @@ def _bare_backend(
     backend._active_cancel = None
     backend._closed = False
     backend._inflight_token = None
+    backend._inflight_method = None
     backend._session_id = None
     backend._session_url = None
     backend._session_mcp_url = None
@@ -525,6 +526,7 @@ def _bare_backend(
     backend._send_lock = threading.Lock()
     backend._pending_permissions = {}
     backend._session_cancel_notified = False
+    backend._spawned_cmd = None
     backend._answer_buf = []
     backend._agent_log_path = None
     backend._agent_log_offset = 0
@@ -894,6 +896,7 @@ class TestStopAndShutdown:
         backend = _bare_backend()
         backend._session_id = "sess-1"
         backend._inflight_token = object()
+        backend._inflight_method = "session/prompt"
         backend._prompt_done.clear()
         conn = MagicMock()
         conn.is_alive = True
@@ -905,9 +908,51 @@ class TestStopAndShutdown:
         conn.stop.assert_not_called()
         assert backend._conn is conn
 
+    def test_stop_during_session_new_does_not_cancel_the_old_session(self):
+        backend = _bare_backend()
+        backend._session_id = "old-session-1"
+        backend._session_url = "file:///old.odt"
+        backend._ready = True
+        conn = _mock_conn()
+        entered = threading.Event()
+        release = threading.Event()
+
+        def send_request(method, params=None, timeout=120):
+            if method == "session/new":
+                entered.set()
+                if not release.wait(timeout=5):
+                    raise TimeoutError("session/new timed out")
+                return {"sessionId": "new-session-2"}
+            raise AssertionError(method)
+
+        conn.send_request.side_effect = send_request
+        backend._conn = conn
+        backend._ensure_connection = lambda cancel=None: None
+        q = queue.Queue()
+        worker = threading.Thread(
+            target=lambda: backend.send(
+                queue=q,
+                user_message="hi",
+                document_context=None,
+                document_url="file:///new.odt",
+            )
+        )
+        worker.start()
+        assert entered.wait(timeout=5)
+        try:
+            with patch.object(backend, "_arm_cancel_grace"):
+                backend.stop()
+            notify_methods = [call.args[0] for call in conn.send_notification.call_args_list]
+            assert "session/cancel" not in notify_methods
+        finally:
+            release.set()
+            worker.join(timeout=5)
+        assert worker.is_alive() is False
+
     def test_stop_cancel_uses_the_inflight_connection_and_session(self):
         backend = _bare_backend()
         backend._inflight_token = object()
+        backend._inflight_method = "session/prompt"
         backend._prompt_done.clear()
         backend._session_id = "sess-old"
 
@@ -1179,6 +1224,7 @@ class TestStopAndShutdown:
         conn1.stop.side_effect = lambda: release.set()
         backend._conn = conn1
         backend._ready = True
+        backend._spawned_cmd = (backend._binary_path, list(backend._extra_args))
 
         conn2 = _mock_conn()
         conn2.is_alive = True
@@ -1658,6 +1704,7 @@ class TestStartupWait:
         conn = _startup_conn()
         backend._conn = conn
         backend._ready = False
+        backend._spawned_cmd = (backend._binary_path, list(backend._extra_args))
         with patch("plugin.acp.acp_backend.ACPConnection", side_effect=AssertionError("spawned")):
             backend._ensure_connection()
         conn.start.assert_not_called()
@@ -1703,6 +1750,57 @@ class TestStartupWait:
             with pytest.raises(RuntimeError, match="cli: not found"):
                 backend._ensure_connection()
         conn.stop.assert_called()
+
+    def test_shutdown_before_slot_assign_does_not_spawn(self):
+        backend = self._backend()
+        conn = _startup_conn()
+
+        def factory(*args, **kwargs):
+            backend.shutdown()
+            return conn
+
+        with patch("plugin.acp.acp_backend.ACPConnection", side_effect=factory):
+            backend._ensure_connection()
+        conn.start.assert_not_called()
+        assert backend._conn is None
+        assert backend._closed is True
+
+    def test_changed_args_stop_the_old_child_and_spawn(self):
+        spawned: list[MagicMock] = []
+
+        def conn_factory(*args, **kwargs):
+            conn = _startup_conn()
+            spawned.append(conn)
+            return conn
+
+        with (
+            patch("plugin.framework.config.get_config", side_effect=_config_get(path="/bin/old", args="--v1")),
+            patch("os.path.isfile", return_value=True),
+            patch("os.access", return_value=True),
+            patch("shutil.which", return_value=None),
+            patch("plugin.acp.acp_backend.ACPConnection", side_effect=conn_factory),
+        ):
+            backend = HermesBackend()
+            backend._ensure_connection()
+            first = backend._conn
+            assert first is spawned[0]
+            assert backend._ready is True
+
+        with (
+            patch("plugin.framework.config.get_config", side_effect=_config_get(path="/bin/new", args="--v2")),
+            patch("os.path.isfile", return_value=True),
+            patch("os.access", return_value=True),
+            patch("shutil.which", return_value=None),
+            patch("plugin.acp.acp_backend.ACPConnection", side_effect=conn_factory),
+        ):
+            assert backend.is_available(None) is True
+            backend._ensure_connection()
+
+        first.stop.assert_called()
+        assert len(spawned) == 2
+        assert backend._conn is spawned[1]
+        spawned[1].start.assert_called()
+        assert backend._ready is True
 
 
 class TestUnknownAcpRequest:
@@ -2274,6 +2372,7 @@ class TestReplyAndCancelDoNotSwallow:
         backend._conn = conn
         backend._session_id = "sess-1"
         backend._inflight_token = object()
+        backend._inflight_method = "session/prompt"
         conn.send_notification.side_effect = TypeError("not json")
         with pytest.raises(TypeError, match="not json"):
             backend.stop()
@@ -2909,6 +3008,17 @@ class TestAntigravityTerminatedBanner:
         err = next(e for e in _drain(q) if e[0] == StreamQueueKind.ERROR)
         assert _AGENT_TERMINATED in err[1]["message"]
         assert "STALE" not in err[1]["message"]
+
+    def test_executor_error_at_end_of_large_append_is_read(self, tmp_path):
+        from plugin.acp.acp_backend import _last_agent_executor_error
+
+        log_path = tmp_path / "agy-acp.log"
+        log_path.write_bytes(b"agent executor error: STALE\n")
+        offset = log_path.stat().st_size
+        with log_path.open("ab") as log_file:
+            log_file.write(b"x" * (300 * 1024))
+            log_file.write(b"agent executor error: real failure at end\n")
+        assert _last_agent_executor_error(str(log_path), offset) == "real failure at end"
 
     def test_missing_log_falls_back_to_banner(self):
         backend = _antigravity_backend()

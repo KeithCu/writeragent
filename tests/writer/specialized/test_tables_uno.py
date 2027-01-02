@@ -6182,6 +6182,64 @@ def test_table_set_cell_append_keeps_word_paragraph_mark_look_uno(ctx):
 
 
 @native_test
+def test_table_set_cell_one_char_last_run_keeps_look_uno(ctx):
+    """Replacing a one-character last run keeps that run's look; one Undo restores it; a later append still sees the paragraph-mark hint."""
+    mark = "<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"
+    wdoc = load_word_docx(
+        ctx,
+        [[
+            mark + word_run("A"),
+            mark + word_run("Filled", "<w:b/>") + word_run("4"),
+            mark + word_run("Filled", "<w:b/>") + word_run("4"),
+        ]],
+    )
+    try:
+        wdoc.setPropertyValue("RecordChanges", False)
+        tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+        tbl = wdoc.getTextTables().getByIndex(0)
+        name = tbl.getName()
+        um = wdoc.getUndoManager()
+        letter = tbl.getCellByName("A1")
+        filled_x = tbl.getCellByName("B1")
+        filled_5 = tbl.getCellByName("C1")
+        assert letter.getString() == "A"
+        assert _visible_cell_runs(letter) == [("A", 100.0)]
+        assert _visible_cell_runs(filled_x) == [("Filled", 150.0), ("4", 100.0)]
+
+        res = TableSetCell().execute(tool_ctx, name=name, cell="A1", text="Ax")
+        assert res["status"] == "ok", res
+        assert letter.getString() == "Ax"
+        assert all(weight != 150.0 for _text, weight in _visible_cell_runs(letter)), _visible_cell_runs(letter)
+        um.undo()
+        assert letter.getString() == "A"
+        assert _visible_cell_runs(letter) == [("A", 100.0)]
+
+        res = TableSetCell().execute(tool_ctx, name=name, cell="A1", text="Ax")
+        assert res["status"] == "ok", res
+        end = letter.createTextCursor()
+        end.gotoEnd(False)
+        assert float(end.getPropertyValue("CharWeight")) == 150.0, end.getPropertyValue("CharWeight")
+        res = TableSetCell().execute(tool_ctx, name=name, cell="A1", text="Ax more")
+        assert res["status"] == "ok", res
+        assert letter.getString() == "Ax more"
+        assert all(weight != 150.0 for _text, weight in _visible_cell_runs(letter)), _visible_cell_runs(letter)
+
+        res = TableSetCell().execute(tool_ctx, name=name, cell="B1", text="Filled4x")
+        assert res["status"] == "ok", res
+        assert filled_x.getString() == "Filled4x"
+        bold = [text for text, weight in _visible_cell_runs(filled_x) if weight == 150.0]
+        assert bold == ["Filled"], _visible_cell_runs(filled_x)
+
+        res = TableSetCell().execute(tool_ctx, name=name, cell="C1", text="Filled5")
+        assert res["status"] == "ok", res
+        assert filled_5.getString() == "Filled5"
+        bold = [text for text, weight in _visible_cell_runs(filled_5) if weight == 150.0]
+        assert bold == ["Filled"], _visible_cell_runs(filled_5)
+    finally:
+        TestingFactory.close_doc(wdoc)
+
+
+@native_test
 @with_native_doc("writer", reuse=False)
 def test_table_set_cell_keeps_paragraph_line_breaks_uno(ctx, doc):
     """table_set_cell keeps a paragraph's line breaks and one Undo restores the cell."""

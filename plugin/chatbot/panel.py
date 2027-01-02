@@ -577,7 +577,7 @@ class SendButtonListener(BaseActionListener):
         """
         abort_turn(self)
         self.session = session
-        self.client = None  # Force client recreation if needed, though they usually share same config
+        self.client = None  # Drop the prior session's client reference.
 
     def hide_popup(self) -> None:
         popup = self.slash_popup
@@ -801,12 +801,14 @@ class SendButtonListener(BaseActionListener):
     def _append_response(self, text: str, is_thinking: bool = False, role: str = "assistant", *, literal: bool = False) -> None:
         """Project ``text`` onto the session, then draw that list.
 
-        Chunks land only while this turn is alive. Stop writes its line
+        Chunks land while this turn can still paint. Stop aborts first, then
+        the drain flushes the batcher, so that tail still has to fold here.
+        After close_stopped a later chunk is dropped. Stop writes its line
         through the turn, so a stop string after abort is not a special
-        paint. A message list with no live turn is not written.
+        paint. A message list with no current turn is not written.
         """
-        turn = running_turn(self)
-        if turn is None or turn.session is not self.session:
+        turn = current_turn(self)
+        if turn is None or not turn.can_paint_stream(self) or turn.session is not self.session:
             return
         with suppress_disposed("_append_response", logger=log):
             widget = self.rich_text_widget
@@ -831,7 +833,7 @@ class SendButtonListener(BaseActionListener):
                 def _paint_from_list() -> None:
                     # Captured at send time. A post that runs after Stop or a
                     # new send dropped this turn must not fold into the next one.
-                    if running_turn(self) is not turn:
+                    if current_turn(self) is not turn or not turn.can_paint_stream(self):
                         return
                     assert clean_text is not None
                     if not turn.fold_chunk(self, clean_text, role):

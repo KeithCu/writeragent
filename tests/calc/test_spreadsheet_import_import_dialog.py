@@ -153,3 +153,28 @@ def test_long_lists_of_cells_that_stayed_are_cut():
     assert lines[1] == "A1, A3, A5, A7, A9, A11, … (20): INDIRECT is not converted here"
     assert len(lines) == 14
     assert lines[-1] == "… and 3 more reasons"
+
+
+def test_dialog_shows_user_text_for_protected_sheet(monkeypatch):
+    import plugin.calc.spreadsheet_import.import_dialog as dlg_mod
+    from plugin.framework.errors import CalcError
+
+    doc, dlg, shown = MagicMock(), MagicMock(), MagicMock()
+    doc.isReadonly.return_value = False
+    monkeypatch.setattr(dlg_mod, "get_desktop", lambda _ctx: SimpleNamespace(getCurrentComponent=lambda: doc))
+    monkeypatch.setattr(dlg_mod, "is_calc", lambda _doc: True)
+    monkeypatch.setattr(dlg_mod, "CalcBridge", MagicMock())
+    monkeypatch.setattr(dlg_mod, "msgbox", shown)
+    monkeypatch.setattr(dlg_mod, "load_writeragent_dialog_detail", lambda _name, _ctx: (dlg, None))
+    monkeypatch.setattr(dlg_mod, "run_dialog_with_listeners", lambda _dlg, ok, _cancel: ok.actionPerformed(None))
+    monkeypatch.setattr(
+        dlg_mod,
+        "run_sheet_conversion",
+        MagicMock(side_effect=CalcError("Ask the user before unprotecting it with sheet_protect.", code="CELLS_PROTECTED")),
+    )
+
+    dlg_mod.show_import_dialog(object())
+
+    shown.assert_called_once()
+    assert "sheet_protect" not in shown.call_args.args[2]
+    assert "protected" in shown.call_args.args[2]

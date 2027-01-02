@@ -470,6 +470,10 @@ class PersistentEditor:
         self._flush_seq: int = 0
         # Highest flush seq the child has answered. A reuse stamped with a later seq still has leftover frames.
         self._answered_flush_seq: int = 0
+        # Child whose ready event the spawner is waiting for, so a second edit waits on the same start instead of loading early.
+        self._starting_proc: subprocess.Popen[bytes] | None = None
+        # Monotonic deadline of that start so waiting commands do not outlive the spawner's budget.
+        self._start_deadline: float = 0.0
 
         self.sessions: dict[str, EditorSessionState] = {}
         self.focused_id: str | None = None
@@ -540,6 +544,25 @@ class PersistentEditor:
         if proc is None:
             return False
         return proc.poll() is None
+
+    @property
+    def is_starting(self) -> bool:
+        """True while the spawner is waiting for ``ready`` from the current child."""
+        return self._starting_proc is not None and self._proc is self._starting_proc
+
+    def begin_start(self, proc: subprocess.Popen[bytes], *, timeout_sec: float) -> None:
+        """Record *proc* and its ready deadline for the duration of the spawner's wait."""
+        self._starting_proc = proc
+        self._start_deadline = time.monotonic() + timeout_sec
+
+    def end_start(self, proc: subprocess.Popen[bytes]) -> None:
+        """Clear the starting marker when *proc* is still the active start attempt."""
+        if self._starting_proc is proc:
+            self._starting_proc = None
+
+    def start_wait_remaining(self) -> float:
+        """Seconds left before the current start attempt's ready deadline expires."""
+        return max(0.0, self._start_deadline - time.monotonic())
 
     def start(self, proc: subprocess.Popen[bytes]) -> None:
         """Start the stderr drain and pipe reader threads for the spawned process."""
@@ -1516,8 +1539,11 @@ def launch_monaco_editor(
     """Start or reuse the web editor child and send *load_message*.
 
     Returns True when the editor matches the request: the load was sent, the
-    user kept the current buffer, or a save-then-load was queued. Returns False
-    only when the child failed to start or the load could not be sent.
+    user kept the current buffer, a save-then-load was queued, or a later
+    command loaded during this call's start (this call's content was not
+    loaded). Returns False only when the child failed to start or the load
+    could not be sent; when this call waited on another command's start that
+    failed, it returns False with no error box and no skip flag.
     A failed start of a child this call spawned also makes
     ``monaco_editor_available`` return False until restart or an editor/venv
     setting change. A load failure on a reused window, or a start whose wait
@@ -1559,7 +1585,17 @@ def launch_monaco_editor(
         return True
 
     if _PERSISTENT_EDITOR.is_running:
-        log.info("editor_host: reusing running editor background process")
+        if _PERSISTENT_EDITOR.is_starting:
+            # This command runs inside the spawner's pump and waits for that same start.
+            # This wait cannot pump (process_events_to_idle skips a nested pump in vcl_pumping.py),
+            # so LibreOffice does not repaint until ready, the child's exit, or the spawner's
+            # deadline; cleanup, the skip flag, and the error box stay with the spawner.
+            log.info("editor_host: waiting for starting editor background process")
+            if not _PERSISTENT_EDITOR.wait_for_ready(ctx, timeout_sec=_PERSISTENT_EDITOR.start_wait_remaining()):
+                log.info("editor_host: editor start failed while waiting; falling back to the built-in editor")
+                return False
+        else:
+            log.info("editor_host: reusing running editor background process")
     else:
         # End the dead child's buffers before spawning so the same target cannot reuse their
         # session id (which the late disconnect handler would then end under the new child),
@@ -1573,8 +1609,13 @@ def launch_monaco_editor(
             return _launch_fail(_("Could not start the Python editor."), "Python editor spawn failed", failure_detail(exc=e))
 
         _PERSISTENT_EDITOR.start(proc)
+        _PERSISTENT_EDITOR.begin_start(proc, timeout_sec=45.0)
+        try:
+            ready = _PERSISTENT_EDITOR.wait_for_ready(ctx, timeout_sec=_PERSISTENT_EDITOR.start_wait_remaining())
+        finally:
+            _PERSISTENT_EDITOR.end_start(proc)
 
-        if not _PERSISTENT_EDITOR.wait_for_ready(ctx, timeout_sec=45.0):
+        if not ready:
             detail = _PERSISTENT_EDITOR.read_stderr_tail()
             # terminate_persistent_editor ends the sessions and kills the child;
             # a live child with no session would make the next open skip wait_for_ready.
@@ -1589,6 +1630,11 @@ def launch_monaco_editor(
     if not _PERSISTENT_EDITOR.is_running:
         detail = _PERSISTENT_EDITOR.read_stderr_tail()
         return _launch_fail(_("The Python editor exited before it could load your code."), "Python editor exited early", detail)
+
+    if attempt is not None and _PERSISTENT_EDITOR.focused() is not None:
+        # terminate_persistent_editor() above ended every session, so a session here means a later
+        # edit command waited on this start and has already loaded its content.
+        return True
 
     # Re-read stored text before _activate_load ends the old session, and outside the
     # IPC try block so a read failure leaves an open session untouched.

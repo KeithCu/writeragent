@@ -30,13 +30,11 @@ from plugin.calc.address_utils import (
     format_range_address,
     is_cell_token,
     parse_address,
-    quote_sheet_name,
-    split_sheet_prefix,
 )
 from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcRangeBase
-from plugin.calc.bridge import CalcBridge, NamedRangeHit, filter_agent_sheet_names, is_agent_visible_sheet
+from plugin.calc.bridge import CalcBridge, NamedRangeHit, is_agent_visible_sheet
 from plugin.calc.calc_utils import CELL_CONTENT_FLAGS, range_args
-from plugin.calc.formula_dialect import FormulaDialects, make_cell_address, to_api
+from plugin.calc.formula_dialect import FormulaDialects, make_cell_address, to_api, unreadable_content_error
 from plugin.calc.manipulator import (
     SheetRefs,
     check_editable,
@@ -119,16 +117,19 @@ _SYNTAX_ERROR_CODES = frozenset({501, 507, 508, 509, 510, 511, 520, 539})
 
 
 def _defined_name_char_ok(ch: str, *, start: bool) -> bool:
-    """Match ScCompiler::IsCharFlagAllConventions for CharName (start) or Name.
+    """Match Calc's formula identifier rules for defined-name characters.
 
-    CharName is a letter or '_'; Name also allows digits and '?' (Excel).
-    '.' is Name too, but IsNameValid rejects it first. '_' and '?' are ASCII,
-    so one expression covers non-ASCII too (CharClass::isLetterNumeric):
-    letters may start a name, digits may not.
+    ``ScCompiler`` gives ``?`` ``ScCharFlags::Name`` but not
+    ``ScCharFlags::Ident`` (``sc/source/core/tool/compiler.cxx:141``), so Calc's
+    formula parser rejects names containing ``?`` with ``Err:509`` even though
+    ``ScRangeData::IsNameValid`` accepts them for Excel compatibility.
+    ``.`` is ``Name`` too, but ``IsNameValid`` rejects it first (checked in
+    ``_defined_name_error``). ``_`` is ASCII, so one expression covers non-ASCII
+    too (``CharClass::isLetterNumeric``): letters may start a name, digits may not.
     """
     if start:
         return ch.isalpha() or ch == "_"
-    return ch.isalnum() or ch in "_?"
+    return ch.isalnum() or ch == "_"
 
 
 def _is_calc_cell_ref_name(name: str) -> bool:
@@ -220,80 +221,6 @@ def _parse_base_address(doc: Any, base_cell: str | None, sheet_obj: Any = None) 
         col_idx, row_idx = parse_address(address)
 
     return make_cell_address(sheet_idx, col_idx, row_idx)
-
-
-def _part_begins_like_sheet_name(part: str) -> bool:
-    """True when an unread formula part looks like it was meant as a sheet prefix."""
-    text = part.strip()
-    if split_sheet_prefix(text)[0] is not None:
-        return True
-    body = text[1:] if text.startswith("$") else text
-    if body.startswith("'"):
-        return True
-    # ``$bob`` is an absolute sheet marker plus a name. ``$a$3x`` is a broken cell.
-    return bool(text.startswith("$") and body[:1].isalpha() and "$" not in body and not any(ch.isdigit() for ch in body))
-
-
-def _unread_part_followed_by_bang(part: str, content: str) -> bool:
-    """True when *part* is used as an Excel-style ``Sheet!`` prefix in *content*.
-
-    The parser returns unread parts in lower case, so the search ignores case.
-    """
-    haystack = content.lower()
-    needle = part.lower()
-    start = 0
-    while needle:
-        idx = haystack.find(needle, start)
-        if idx < 0:
-            return False
-        end = idx + len(needle)
-        if end < len(haystack) and haystack[end] == "!":
-            return True
-        start = idx + 1
-    return False
-
-
-def _quoted_sheet_spelling(content: str, sheets: list[str]) -> str | None:
-    """Rewrite *content* so every sheet name that needs quotes is quoted.
-
-    Longer names run first so ``Q1 Data 2`` is not rewritten as ``Q1 Data``.
-    A sheet name is replaced only where a reference can start, so a missing
-    sheet such as ``Q9 Data 2`` is not rewritten as a join of a cell and
-    ``Data 2``, and a sheet name inside a string literal is left alone.
-    """
-    rewritten = content
-    for sheet in sorted(sheets, key=len, reverse=True):
-        quoted = quote_sheet_name(sheet)
-        if quoted == sheet:
-            continue
-        def _quote_match(match: re.Match[str], quoted: str = quoted) -> str:
-            return match.group(1) + quoted
-
-        rewritten = re.sub(
-            r"(^|[$=(;,:+\-*/^&<>~{|]\s*)" + re.escape(sheet) + r"(?=[.!])",
-            _quote_match,
-            rewritten,
-        )
-    if rewritten == content:
-        return None
-    return rewritten
-
-
-def _unreadable_content_error(doc: Any, content: str, parts: list[str], pos: Any) -> tuple[str, dict[str, Any]]:
-    """INVALID_PARAM text for unread named-range content, plus sheet-list details."""
-    named = ", ".join('"%s"' % part for part in parts)
-    message = _("Could not read %s in the named range content.") % named
-    details: dict[str, Any] = {}
-    if any(_part_begins_like_sheet_name(part) or _unread_part_followed_by_bang(part, content) for part in parts):
-        available = filter_agent_sheet_names(doc.getSheets().getElementNames())
-        message += " " + _("Available: %s.") % ", ".join(available)
-        spelling = _quoted_sheet_spelling(content, available)
-        if spelling is not None:
-            api_spelling = to_api(doc, spelling, pos)
-            if not FormulaDialects(doc).unreadable_parts(api_spelling, pos):
-                message += " " + _("Use %s.") % spelling
-        details["available"] = available
-    return message, details
 
 
 def _formula_syntax_warning(doc: Any, nr: Any, name: str, sheet_obj: Any) -> Diagnostic | None:
@@ -486,7 +413,7 @@ class NamedRangeAdd(ToolCalcRangeBase):
         content = to_api(doc, content, pos)
         unread = FormulaDialects(doc).unreadable_parts(content, pos)
         if unread:
-            message, details = _unreadable_content_error(doc, content, unread, pos)
+            message, details = unreadable_content_error(doc, content, unread, pos, where=_("the named range content"))
             return self._tool_error(message, code="INVALID_PARAM", **details)
         container.addNewByName(name, content, pos, type_mask)
         warning = _formula_syntax_warning(doc, container.getByName(name), name, sheet_obj)
@@ -574,7 +501,7 @@ class NamedRangeEdit(ToolCalcRangeBase):
             api_content = to_api(doc, content.strip(), ref_pos)
             unread = FormulaDialects(doc).unreadable_parts(api_content, ref_pos)
             if unread:
-                message, details = _unreadable_content_error(doc, api_content, unread, ref_pos)
+                message, details = unreadable_content_error(doc, api_content, unread, ref_pos, where=_("the named range content"))
                 return self._tool_error(message, code="INVALID_PARAM", **details)
             pending.append((nr.setContent, api_content))
         if type_mask is not None:
@@ -763,7 +690,31 @@ class NamedRangeCreateFromTitles(ToolCalcRangeBase):
         cell_range = bridge.resolve_range_or_address(range_str)
         range_addr = cell_range.getRangeAddress()
 
-        container, effective_scope, _unused_sheet = _resolve_container(ctx.doc, scope)
+        # ScDocFunc::CreateNames (sc/source/ui/docshell/docfunc.cxx:5411-5416) skips
+        # creation when the range has only one row/column along the title axis, and
+        # ScNamedRangesObj::addNewFromTitles discards the false return value.
+        if border in ("top", "bottom") and int(range_addr.StartRow) == int(range_addr.EndRow):
+            return self._tool_error(
+                f"Range '{range_str}' needs at least 2 rows to create names from the '{border}' border.",
+                code="INVALID_PARAM",
+            )
+        if border in ("left", "right") and int(range_addr.StartColumn) == int(range_addr.EndColumn):
+            return self._tool_error(
+                f"Range '{range_str}' needs at least 2 columns to create names from the '{border}' border.",
+                code="INVALID_PARAM",
+            )
+
+        container, effective_scope, target_sheet = _resolve_container(ctx.doc, scope)
+        # ScDocFunc::CreateNames (sc/source/ui/docshell/docfunc.cxx:5421-5477) reads
+        # existing names from the source range's sheet and writes them to the target
+        # sheet, which overwrites the target sheet's local names on a cross-sheet scope.
+        if target_sheet is not None and int(target_sheet.getRangeAddress().Sheet) != int(range_addr.Sheet):
+            source_sheet_name = ctx.doc.getSheets().getByIndex(int(range_addr.Sheet)).getName()
+            return self._tool_error(
+                f"Cannot create sheet-local names in scope '{effective_scope}' from range '{range_str}' on sheet '{source_sheet_name}'. "
+                f"Use scope='global' or scope='{source_sheet_name}'.",
+                code="INVALID_PARAM",
+            )
         container.addNewFromTitles(range_addr, border_map[border])
 
         log.info("Named ranges created from titles: [%s] range=%s border=%s", effective_scope, range_str, border)

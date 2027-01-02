@@ -68,6 +68,9 @@ class FakeMcpServer:
         self.unknown_session_status = 404
         self.raw_reply: tuple[int, str, bytes] | None = None
         self.endless_cursor = False
+        self.fixed_cursor: str | None = None
+        self.two_pages = False
+        self.forget_after_page_1 = False
         self.bare_cr = False
         self.server_request_same_id = False
         self.oversized = False
@@ -247,6 +250,16 @@ class FakeMcpServer:
             }
         if method == "tools/list":
             tools = self.custom_tools if self.custom_tools is not None else TOOLS
+            if self.fixed_cursor is not None:
+                return {"result": {"tools": tools[:1], "nextCursor": self.fixed_cursor}}
+            if self.two_pages:
+                cursor = (body.get("params") or {}).get("cursor")
+                if not cursor:
+                    if self.forget_after_page_1:
+                        self.forget_after_page_1 = False
+                        self.forget_sessions = True
+                    return {"result": {"tools": tools[:1], "nextCursor": "p2"}}
+                return {"result": {"tools": tools[1:2]}}
             if self.endless_cursor:
                 self._page += 1
                 return {"result": {"tools": tools[:1], "nextCursor": f"page-{self._page}"}}
@@ -1834,3 +1847,76 @@ def test_remote_mcp_tool_forwards_colliding_parameter_names():
     assert smol_result["status"] == "ok"
 
     assert received == [("query", args), ("query", args)]
+
+
+def test_notify_cancelled_uses_dedicated_thread():
+    with patch.object(mcp_client, "run_in_background") as mock_bg:
+        mcp_client._notify_cancelled("http://127.0.0.1:9/mcp", {}, 1)
+    assert mock_bg.call_count == 1
+    assert mock_bg.call_args.kwargs.get("dedicated") is True
+
+
+def test_is_response_rejects_bool_ids():
+    assert mcp_client._is_response({"jsonrpc": "2.0", "id": 1, "result": {}}, 1) is True
+    assert mcp_client._is_response({"jsonrpc": "2.0", "id": True, "result": {}}, 1) is False
+    assert mcp_client._is_response({"jsonrpc": "2.0", "id": 1.0, "result": {}}, 1) is True
+    assert mcp_client._is_response({"jsonrpc": "2.0", "id": False, "result": {}}, 0) is False
+
+
+@pytest.mark.parametrize(
+    ("extra", "secret_part"),
+    [
+        ({"headers": {"X-Note": "caf\u2014e-secret"}}, "caf\u2014e-secret"),
+        ({"token": "tok\u2014secret"}, "tok\u2014secret"),
+    ],
+)
+def test_non_latin1_header_value_is_config_error_not_uncertain(fake, extra, secret_part):
+    conn = McpServerConnection({"name": "claw", "url": fake.url, "trust": "full", **extra})
+    for _idx in range(4):
+        with pytest.raises(McpClientError) as exc_info:
+            conn.call_tool("nextcloud_list_files", {"path": "/Docs"})
+        assert exc_info.value.code == "MCP_CLIENT_CONFIG"
+        assert secret_part not in str(exc_info.value)
+    assert fake.requests == []
+
+
+def test_render_call_result_truncates_oversized_meta():
+    big_meta = {"trace": "HEAD" + "x" * (mcp_client.MAX_RESULT_CHARS + 50) + "TAIL"}
+    rendered = render_call_result({"content": [{"type": "text", "text": "ok"}], "_meta": big_meta})
+    assert isinstance(rendered["_meta"], str)
+    assert "MCP META TRUNCATED" in rendered["_meta"]
+    assert rendered["_meta"].startswith('{"trace": "HEAD')
+    assert rendered["_meta"].endswith('TAIL"}')
+
+    small_meta = {"com.example/trace": "123"}
+    assert render_call_result({"content": [{"type": "text", "text": "ok"}], "_meta": small_meta})["_meta"] == small_meta
+
+
+def test_fetch_tools_stops_on_repeated_cursor(fake):
+    fake.fixed_cursor = "same-cursor"
+    tools = McpServerConnection(_server(fake)).list_tools()
+    list_cursors = [
+        (body.get("params") or {}).get("cursor")
+        for _h, body in fake.requests
+        if body.get("method") == "tools/list"
+    ]
+    assert list_cursors == [None, "same-cursor"]
+    assert len(tools) == 1
+
+
+def test_fetch_tools_restarts_pagination_after_session_rebuild(fake):
+    fake.sessions = True
+    fake.two_pages = True
+    fake.forget_after_page_1 = True
+    McpServerConnection(_server(fake)).list_tools()
+    seq = [(body.get("method"), (body.get("params") or {}).get("cursor")) for _h, body in fake.requests]
+    assert seq == [
+        ("initialize", None),
+        ("notifications/initialized", None),
+        ("tools/list", None),
+        ("tools/list", "p2"),
+        ("initialize", None),
+        ("notifications/initialized", None),
+        ("tools/list", None),
+        ("tools/list", "p2"),
+    ]

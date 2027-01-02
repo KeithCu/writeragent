@@ -23,7 +23,9 @@ from plugin.writer.table_grid import (
     is_table_cell,
     parse_cell_number,
     bind_other_table_formulas,
+    merge_block_cell_names,
     prepare_formulas_for_band_delete,
+    prepare_formulas_for_table_delete,
     protected_merge_covers_band,
     refresh_table_formulas,
     _table_geom,
@@ -796,3 +798,79 @@ def test_word_totals_zero_guard_excludes_and_respects_field_auto_update() -> Non
     fields_off.refresh.assert_not_called()
     assert len(warns_off) == 1
     assert "B4" in warns_off[0] and "Totals" in warns_off[0] and "$1,500.50" in warns_off[0] and "now 0" in warns_off[0]
+
+
+def test_merge_block_cell_names_expands_horizontal_and_vertical_merges() -> None:
+    """merge_block_cell_names follows corner horizontal edges and downward RowSpan, including covered boxes."""
+    horiz = FakeTable(
+        2,
+        3,
+        name="H",
+        cell_names=["A1", "B1", "A2", "B2", "C2"],
+        seps_by_row={0: [6666], 1: [3333, 6666]},
+    )
+    assert merge_block_cell_names(horiz, "A1", "A2") == ["A1", "A2", "B2"]
+
+    vert = FakeTable(
+        3,
+        2,
+        name="V",
+        cell_names=["A1", "B1", "B2", "A3", "B3"],
+        row_spans={"A1": 2},
+        covered={"A2"},
+    )
+    assert merge_block_cell_names(vert, "A1", "B1") == ["A1", "B1", "A2", "B2"]
+
+
+def test_prepare_formulas_for_table_delete_warns_restores_and_skips_nested_child() -> None:
+    """Whole-table delete saves referring native formulas (including refs to nested children) once, warns, and skips formulas inside deleted tables."""
+
+    def _formula_table(name: str, initial: str) -> tuple[FakeTable, list[str]]:
+        state = [initial]
+        cell = SimpleNamespace(
+            CellName="A1",
+            getType=lambda: SimpleNamespace(value="FORMULA"),
+            getFormula=lambda: state[0],
+            setFormula=lambda v: state.__setitem__(0, v),
+            getPropertyValue=lambda prop: 1 if prop == "RowSpan" else False,
+        )
+        tbl = FakeTable(1, 1, name=name)
+        tbl.getCellByName = lambda _n: cell
+        return tbl, state
+
+    src = FakeTable(2, 1, name="Src")
+    summary, sum_formula = _formula_table("Sum", "sum <Src.A1:A2>")
+    ref_child, ref_child_formula = _formula_table("RefChild", "sum <Child.A1:A1>")
+    ref_both, ref_both_formula = _formula_table("RefBoth", "sum <Src.A1:A2> + sum <Child.A1:A1>")
+    child, _child_formula = _formula_table("Child", "sum <Src.A1:A2>")
+
+    doc, fields, undo_actions = _make_band_delete_doc(
+        {"Src": src, "Sum": summary, "RefChild": ref_child, "RefBoth": ref_both, "Child": child}, []
+    )
+    with patch("plugin.writer.table_grid.writer_nesting", return_value=({}, {"Src": {"A1": ["Child"]}}, {})):
+        state = prepare_formulas_for_table_delete(doc, "Src")
+
+    assert state is not None
+    assert state.has_referring is True
+    assert [tbl for _cell, tbl in state.native_broken] == ["Sum", "RefChild", "RefBoth"]
+    assert len(undo_actions) == 1
+
+    # Simulate LibreOffice breaking all surviving formulas after deleting Src (and nested Child).
+    sum_formula[0] = "sum <Src.?:?>"
+    ref_child_formula[0] = "sum <Child.?:?>"
+    ref_both_formula[0] = "sum <Src.?:?> + sum <Child.?:?>"
+    finish_formulas_after_band_delete(doc, state)
+    assert len(undo_actions) == 2
+    warns = warnings_after_band_delete(state, "table")
+    assert len(warns) == 3
+    assert any("Sum" in w and "table" in w for w in warns)
+    assert any("RefChild" in w and "Child.?:?" in w for w in warns)
+    assert any("RefBoth" in w for w in warns)
+
+    # Undo restores every original formula and refreshes.
+    with patch("plugin.writer.table_grid.flush_writer_layout"):
+        undo_actions[0].undo()
+    assert sum_formula[0] == "sum <Src.A1:A2>"
+    assert ref_child_formula[0] == "sum <Child.A1:A1>"
+    assert ref_both_formula[0] == "sum <Src.A1:A2> + sum <Child.A1:A1>"
+    fields.refresh.assert_called()

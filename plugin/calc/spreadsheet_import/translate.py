@@ -52,10 +52,18 @@ _CELL_PART_RE = re.compile(r"^(.*[.!])?(\$?[A-Za-z]{1,3}\$?\d+)$")
 
 
 class _CodegenState:
-    def __init__(self, cell_addr: str, names: Mapping[str, str] | None = None, text_cells: Collection[str] = ()) -> None:
+    def __init__(
+        self,
+        cell_addr: str,
+        names: Mapping[str, str] | None = None,
+        text_cells: Collection[str] = (),
+        sheet_name: str = "",
+    ) -> None:
         self.cell_addr: str = cell_addr
         # Cells of the formula's own sheet that hold text now, as "A1".
         self.text_cells: Collection[str] = text_cells
+        # Name of the formula's own sheet, so a self-qualified ref like Sheet1.B1 matches text_cells.
+        self.sheet_name: str = sheet_name
         # Named ranges by upper-case name -> absolute address ("$Sheet1.$A$1:$A$9"), when known.
         self.names: Mapping[str, str] = names or {}
         # Map _range_key(plain range) -> index in data array.
@@ -199,7 +207,7 @@ def _is_logical_node(node: Any) -> bool:
 # that matters (ISNUMBER, text arguments, &, a comparison with "") the cell is passed as the
 # one-cell range A1:A1, whose empty cell arrives as None (see _blank_cell). ISBLANK of one cell
 # passes Calc's own ISBLANK(A1). A named single cell keeps the native formula.
-_SINGLE_CELL_BLANK_TESTS = frozenset({"ISBLANK", "ISNUMBER", "ISTEXT"})
+_SINGLE_CELL_BLANK_TESTS = frozenset({"ISBLANK", "ISNONTEXT", "ISNUMBER", "ISTEXT"})
 # Text arguments of text functions, by position (None: every argument). A logical value there
 # is the number 1 or 0. CONCAT and CONCATENATE join like &, so a single cell among their
 # arguments keeps the native formula, as it does for & (a blank would join as "0").
@@ -218,11 +226,11 @@ _SUMX_NUMBERS_ONLY = frozenset({"SUMX2MY2", "SUMX2PY2"})
 # its numbers and skips text, a computed TRUE is 1 and computed text is #VALUE!.
 _SUM_LIKE = frozenset({"SUM", "PRODUCT"})
 # Functions where an empty single cell must not count as 0: the cell is passed as A1:A1.
-# PRODUCT(A1;2) is 2 and COUNT(A1) is 0 when A1 is empty.
+# PRODUCT(A1;2) is 2, COUNT(A1) is 0, and COUNTBLANK(A1) is 1 when A1 is empty.
 # The *A functions read a referenced cell's text as 0 but a direct text by the document's conversion
 # setting, so a single cell is passed as a range for the helper to tell them apart.
 _A_FUNCTIONS = frozenset({"AVERAGEA", "MAXA", "MINA", "STDEVA", "STDEVPA", "VARA", "VARPA"})
-_CELL_AS_RANGE = frozenset({"PRODUCT", "COUNT", "COUNTA"}) | _A_FUNCTIONS
+_CELL_AS_RANGE = frozenset({"PRODUCT", "COUNT", "COUNTA", "COUNTBLANK"}) | _A_FUNCTIONS
 # COUNT and COUNTA skip, or count, an argument whose computation fails: COUNT(1/0;2) is 1 and
 # COUNTA(1/0) is 1. A computed argument is passed as a function so its error can be caught.
 _COUNT_FUNCTIONS = frozenset({"COUNT", "COUNTA"})
@@ -322,7 +330,7 @@ _MAX_BLANK_FLAGS = 3
 
 def _check_sumx_single_cells(node: Any, what: str) -> None:
     """Keep a function where an empty cell must not count as 0 (SUMX2MY2, SUMX2PY2, PRODUCT,
-    COUNT, COUNTA) native when a named range, which may be one empty cell, is an operand, and when
+    COUNT, COUNTA, COUNTBLANK) native when a named range, which may be one empty cell, is an operand, and when
     a single cell is chosen by IF or CHOOSE, which passes it as the cell."""
     if _ref_kind(node) == "name":
         raise _blank_test_error(what)
@@ -380,7 +388,10 @@ def _holds_text(node: Any, state: _CodegenState) -> bool:
             return any(_holds_text(branch, state) for branch in list(node.args or [])[_BRANCH_ARGS[name]])
         return name in _TEXT_RESULT_FUNCTIONS
     if _ref_kind(node) == "cell":
-        return str(node.address).replace("$", "").upper() in state.text_cells
+        sheet, local = split_sheet_prefix(str(node.address))
+        if sheet is not None and sheet.casefold() != state.sheet_name.casefold():
+            return False
+        return local.replace("$", "").upper() in state.text_cells
     return _is_text_literal(node)
 
 
@@ -791,9 +802,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     first = node.args[0] if node.args else None
     if name in _SINGLE_CELL_BLANK_TESTS and _ref_kind(first) == "name":
         raise _blank_test_error(name)
-    if name in ("ISTEXT", "ISLOGICAL") and _ref_kind(first) == "cell":
+    if name in ("ISTEXT", "ISNONTEXT", "ISLOGICAL") and _ref_kind(first) == "cell":
         # A ="" cell is text to Calc but arrives as None like an empty cell, and a TRUE() cell
-        # arrives as the number 1, so ISTEXT and ISLOGICAL of one cell keep the native formula.
+        # arrives as the number 1, so ISTEXT, ISNONTEXT and ISLOGICAL of one cell keep the native formula.
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a single cell stays native")
     if name == "ISBLANK" and isinstance(first, RangeNode) and _ref_kind(first) == "cell" and len(node.args or []) == 1:
         if node is state.root:
@@ -1235,9 +1246,6 @@ _EXCEL_2010_NAMES = {
     "WEIBULL.DIST": "WEIBULL",
 }
 
-# date.toordinal() of 1899-12-30, the day Calc serial number 0 stands for.
-_SERIAL_EPOCH_ORDINAL = 693594
-
 # Calc function name -> emitter. Each emitter takes the arguments already spelled as Python
 # (data, data[i], literals) and returns one expression; a wrong argument count raises
 # TranslationError("UNSUPPORTED_ARITY"). Every calc.NAME( an emitter writes must be in
@@ -1369,9 +1377,9 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "BESSELJ": _calc("besselj", 2, 2),
     # Date & Time
     "DATE": _calc("date", 3, 3),
-    "HOUR": _exact("HOUR", 1, f"np.float64((dt.datetime.fromordinal({_SERIAL_EPOCH_ORDINAL}) + dt.timedelta(days=np.float64({{0}}))).hour)"),
-    "MINUTE": _exact("MINUTE", 1, f"np.float64((dt.datetime.fromordinal({_SERIAL_EPOCH_ORDINAL}) + dt.timedelta(days=np.float64({{0}}))).minute)"),
-    "SECOND": _exact("SECOND", 1, f"np.float64((dt.datetime.fromordinal({_SERIAL_EPOCH_ORDINAL}) + dt.timedelta(days=np.float64({{0}}))).second)"),
+    "HOUR": _calc("hour", 1, 1),
+    "MINUTE": _calc("minute", 1, 1),
+    "SECOND": _calc("second", 1, 1),
     "DATEVALUE": _calc("datevalue", 1, 1),
     "TIMEVALUE": _calc("timevalue", 1, 1),
     # Conditional Aggregates
@@ -1403,7 +1411,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ISERROR": _calc("iserror", 1, 1),
     "LOOKUP": _calc("lookup", 2, 3),
     "MEDIAN": _numbers_agg("MEDIAN", "np.median"),
-    "COUNTBLANK": _exact("COUNTBLANK", 1, "sum(1 for x in np.asarray({0}).ravel() if x is None or x == '')"),
+    # Without dtype='object', a CalcRange of numbers and blanks (or one blank) becomes float64 with NaN blanks.
+    "COUNTBLANK": _exact("COUNTBLANK", 1, "sum(1 for x in np.asarray({0}, dtype='object').ravel() if x is None or x == '')"),
     "ROUNDUP": _calc("roundup", 1, 2),
     "ROUNDDOWN": _calc("rounddown", 1, 2),
     "ROUNDSIG": _calc("roundsig", 2, 2),
@@ -1720,10 +1729,11 @@ def _emit_with_ranges(
     flags: list[str] | None = None,
     names: Mapping[str, str] | None = None,
     text_cells: Collection[str] = (),
+    sheet_name: str = "",
 ) -> tuple[_CodegenState, str]:
     """Register the formula's ranges in order (or exactly the ranges in *keep*, then the ISBLANK
     flags in *flags*), then emit the code."""
-    state = _CodegenState(cell_addr, names, text_cells)
+    state = _CodegenState(cell_addr, names, text_cells, sheet_name)
     if keep is None:
         for node in ast:
             if isinstance(node, RangeNode):
@@ -1788,6 +1798,7 @@ def translate_formula(
     search_mode: str = "",
     names: Mapping[str, str] | None = None,
     text_cells: Collection[str] = (),
+    sheet_name: str = "",
 ) -> TranslationResult:
     """Parse and codegen one Calc formula to ``result = …`` Python.
 
@@ -1806,6 +1817,7 @@ def translate_formula(
 
     ``text_cells`` are the cells of the formula's own sheet that hold text ("A1"): arithmetic on
     one of them reads the number in the text, and a comparison with one uses Calc's rules.
+    ``sheet_name`` is the formula's own sheet so a self-qualified ref matches ``text_cells``.
     """
     if not formula or not formula.strip().startswith("="):
         return TranslationResult(ok=False, reason="PARSE_ERROR")
@@ -1826,21 +1838,21 @@ def translate_formula(
         has_function = found_function
         if functions_only and not found_function:
             return TranslationResult(ok=False, has_function=False)
-        state, body = _emit_with_ranges(ast, cell_addr, None, names=names, text_cells=text_cells)
+        state, body = _emit_with_ranges(ast, cell_addr, None, names=names, text_cells=text_cells, sheet_name=sheet_name)
         # Emit again when intersection added a range (a bare data spelled before it may now
         # mean the list of ranges) or left one unread.
         if state.used != set(state._ranges) or len(state._ranges) != len({_range_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)}):
             # An intersected range is not read: emit again without it so =PY() is not passed it. The
             # cells read instead are registered up front too, so every reference is spelled data[i].
             keep = _in_formula_order([name for name in state._range_names if _range_key(name) in state.used], ast)
-            state, body = _emit_with_ranges(ast, cell_addr, keep, names=names, text_cells=text_cells)
+            state, body = _emit_with_ranges(ast, cell_addr, keep, names=names, text_cells=text_cells, sheet_name=sheet_name)
         if len(state.flag_names) > _MAX_BLANK_FLAGS:
             raise TranslationError("UNSUPPORTED_FUNCTION", f"more than {_MAX_BLANK_FLAGS} single cells tested for blank stay native")
         if state.flag_names:
             # The ISBLANK flags follow the ranges, so emit again with all of them known: every
             # argument is then spelled data[i] at its final place.
             keep = [name for name in state._range_names if _range_key(name) in state.used]
-            state, body = _emit_with_ranges(ast, cell_addr, keep, state.flag_names, names=names, text_cells=text_cells)
+            state, body = _emit_with_ranges(ast, cell_addr, keep, state.flag_names, names=names, text_cells=text_cells, sheet_name=sheet_name)
     except TranslationError as exc:
         return TranslationResult(ok=False, reason=exc.reason, has_function=has_function, function=exc.function)
     except IndexError:

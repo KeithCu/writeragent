@@ -11,6 +11,7 @@
 import os
 import re
 import tempfile
+from unittest.mock import patch
 import zipfile
 
 import uno
@@ -491,3 +492,28 @@ def test_cleared_chart_title_is_switched_off_uno(ctx, doc):
     res = _execute_calc_tool(doc, ctx, "chart_upsert", {"name": "Ch", "title": "", "subtitle": ""})
     assert res["status"] == "ok", res
     assert (model.HasMainTitle, model.HasSubTitle) == (False, False)
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_chart_create_undo_and_failed_create_uno(ctx, doc):
+    """Create records one undo step that removes the chart; failed create leaves no chart or undo entry."""
+    sheet = doc.getSheets().getByIndex(0)
+    _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:B3"], "values": [["A", 10], ["B", 20], ["C", 30]]})
+    titles_before = undo_titles(doc)
+
+    with patch("plugin.calc.charts._apply_chart_styling", side_effect=RuntimeError("boom styling")):
+        failed = _execute_calc_tool(doc, ctx, "chart_upsert", {"data_range": "A1:B3", "chart_type": "column", "name": "Bad"})
+    assert failed["status"] == "error", failed
+    assert tuple(sheet.getCharts().getElementNames()) == ()
+    assert undo_titles(doc) == titles_before
+
+    created = _execute_calc_tool(doc, ctx, "chart_upsert", {"data_range": "A1:B3", "chart_type": "column", "title": "T"})
+    assert created["status"] == "ok", created
+    assert undo_titles(doc) == ("WriterAgent: Insert chart", *titles_before)
+    assert tuple(sheet.getCharts().getElementNames()) == (created["name"],)
+
+    doc.getUndoManager().undo()
+    assert tuple(sheet.getCharts().getElementNames()) == ()
+    assert sheet.getCellRangeByName("A1").getString() == "A"
+    assert undo_titles(doc) == titles_before

@@ -830,3 +830,41 @@ def test_insert_html_at_measured_anchor_returns_writer_on_refusal():
 
     assert rh._idle_writers == [temp_doc]
     mock_bridge_cls.return_value.get_cell_by_address.assert_not_called()
+
+
+def test_insert_cell_html_protected_sheet_refuses_covered_merged_cell():
+    from plugin.calc.cells import InsertCellHtml
+
+    calc_doc, cell, desktop, _temp_doc, calc_ctrl, _writer_ctrl = _cell_and_docs()
+    sheet = cell.getSpreadsheet()
+    sheet.isProtected.return_value = True
+    sheet.getName.return_value = "Sheet1"
+    # Anchor B4 (col=1, row=3) sits inside merged range A3:B4 (anchor col=0, row=2).
+    cell.getCellAddress.return_value.Column = 1
+    cell.getCellAddress.return_value.Row = 3
+    merged_cursor = MagicMock()
+    merged_cursor.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, StartRow=2, EndColumn=1, EndRow=3)
+    sheet.createCursorByRange.return_value = merged_cursor
+    fake_undo = FakeUndoManager()
+    calc_doc.getUndoManager.return_value = fake_undo
+
+    with (
+        patch("plugin.calc.rich_html.get_desktop", return_value=desktop),
+        patch("plugin.calc.rich_html.CalcBridge") as mock_bridge_cls,
+        patch("plugin.calc.rich_html.html_import") as mock_fmt,
+        patch("plugin.calc.rich_html._top_level_elements", return_value=[_FakePara("HiddenText")]),
+        patch("plugin.calc.rich_html.range_has_locked_cell", return_value=False),
+        patch("plugin.calc.manipulator.range_has_locked_cell", return_value=False),
+        patch("plugin.calc.cells.refuse_while_user_types"),
+    ):
+        mock_bridge_cls.return_value.get_cell_by_address.return_value = cell
+        mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html
+        ctx = SimpleNamespace(doc=calc_doc, ctx=MagicMock())
+        res = InsertCellHtml().execute_safe(ctx, cell="B4", html="<p>HiddenText</p>")
+
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert "covered merged cell" in res["message"]
+    assert not cell.getText().setString.called
+    assert not calc_ctrl.insertTransferable.called
+    assert fake_undo.entered == []

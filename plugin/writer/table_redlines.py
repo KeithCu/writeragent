@@ -549,7 +549,7 @@ def delete_band_tracked(doc: Any, uno_ctx: Any, table: Any, name: str, axis: str
         )
 
 
-def _require_no_protected_cells(doc: Any, table: Any, *, from_clear: bool = False) -> None:
+def require_no_protected_cells(doc: Any, table: Any, *, from_clear: bool = False) -> None:
     """Refuse to delete a table that has, or sits inside, a protected cell or protected section.
 
     LibreOffice's Delete Table does nothing then (SwDoc::DeleteRowCol, ndtbl.cxx; SwEditShell::Delete,
@@ -581,7 +581,7 @@ def delete_writer_table(
     has, so RecordChanges is on before the tracked path runs. A second review wrapper here would
     nest sessions and tag the redlines twice.
     """
-    _require_no_protected_cells(doc, table, from_clear=from_clear)
+    require_no_protected_cells(doc, table, from_clear=from_clear)
     if uno_read(lambda: is_recording_changes(doc), False):
         spans = redline_spans(doc)
         if _table_pending_insertion(doc, table, name, spans):

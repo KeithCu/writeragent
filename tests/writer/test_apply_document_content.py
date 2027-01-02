@@ -1868,3 +1868,18 @@ def test_position_before_or_after_nothing_inserted_reports_false(position: str, 
     assert res["position"] == position
     assert "snapped_to_paragraph" not in res
     assert "nothing was inserted" in res["message"].lower()
+
+
+def test_multiline_plain_anchor_escapes_angle_brackets_but_keeps_entities() -> None:
+    """Multi-line plain anchor text escapes literal < and > (including after expand_escapes) while preserving &copy;."""
+    params = ApplyDocumentContent()._parse_edit_params(
+        _edit_ctx(),
+        {
+            "target": "search",
+            "start_anchor": "START",
+            "end_anchor": "END",
+            "content": r"a<b\tand c>d" + "\nR&D &copy; 2027",
+        },
+    )
+    assert not isinstance(params, dict), params
+    assert params.content == "<p>a&lt;b\tand c&gt;d</p>\n<p>R&D &copy; 2027</p>"

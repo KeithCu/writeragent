@@ -1630,6 +1630,9 @@ def test_put_flushes_pending_chunks_before_control_item():
     turn.abort()
     assert raw_q.empty()
     assert turn.put((StreamQueueKind.CHUNK, "more")) is False
+    bq.flush()
+    assert raw_q.get_nowait() == (StreamQueueKind.CHUNK, "tail")
+    assert raw_q.empty()
 
 
 def test_new_turn_starts_clean_without_copying_previous_turn_client():
@@ -1756,6 +1759,110 @@ def test_turn_session_or_stop():
 
     abort_turn(host)
     assert turn_session_or_stop(host) is None
+
+
+def test_stop_flush_keeps_sealed_batcher_tail():
+    """Stop abort must not drop the 250 ms buffer before flush_pending runs."""
+    from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
+    from plugin.framework.async_stream import DrainOutcome, run_stream_drain_loop
+    from plugin.framework.send_cancellation import SendCancellation
+    from plugin.framework.stream_batch import BatchingStreamQueue
+
+    class Session:
+        def __init__(self) -> None:
+            self.messages: list[dict[str, str]] = [{"role": "user", "content": "q"}]
+
+    class Host:
+        def __init__(self) -> None:
+            self.session = Session()
+            self._orphan_send_outcome = None
+
+    host = Host()
+    turn = begin_send_turn(host)
+    raw_q: queue.Queue = queue.Queue()
+    batcher = BatchingStreamQueue(raw_q, batch_interval=10.0)
+    turn.queue = raw_q
+    turn.batcher = batcher
+
+    applied: list[str] = []
+    batcher.put((StreamQueueKind.CHUNK, "Hello "))
+    batcher.flush()
+    first = raw_q.get_nowait()
+    applied.append(first[1])
+
+    batcher.put((StreamQueueKind.CHUNK, "world!"))
+    abort_turn(host)
+    batcher.put((StreamQueueKind.CHUNK, " late"))
+
+    scope = SendCancellation()
+    scope.cancel()
+    outcome = DrainOutcome()
+    run_stream_drain_loop(
+        raw_q,
+        None,
+        outcome,
+        lambda text, is_thinking: applied.append(text),
+        on_stream_done=lambda item: True,
+        on_stopped=lambda: None,
+        on_error=lambda err: None,
+        cancel=scope,
+        flush_pending=batcher.flush,
+    )
+    assert applied == ["Hello ", "world!"]
+    assert turn.put((StreamQueueKind.CHUNK, "after")) is False
+    batcher.discard()
+
+
+def test_drop_turn_discards_pending_batcher_tail():
+    """drop_turn must drop a sealed tail so a later flush cannot emit it."""
+    from plugin.chatbot.tool_loop_actions import begin_send_turn, drop_turn
+    from plugin.framework.stream_batch import BatchingStreamQueue
+
+    class Session:
+        def __init__(self) -> None:
+            self.messages: list[dict[str, str]] = [{"role": "user", "content": "q"}]
+
+    class Host:
+        def __init__(self) -> None:
+            self.session = Session()
+            self._orphan_send_outcome = None
+
+    host = Host()
+    turn = begin_send_turn(host)
+    raw_q: queue.Queue = queue.Queue()
+    batcher = BatchingStreamQueue(raw_q, batch_interval=10.0)
+    turn.queue = raw_q
+    turn.batcher = batcher
+    batcher.put((StreamQueueKind.CHUNK, "old tail"))
+    drop_turn(host)
+    batcher.flush()
+    assert raw_q.empty()
+
+
+def test_begin_send_turn_discards_previous_pending_batcher_tail():
+    """A new send must drop the previous turn's sealed tail."""
+    from plugin.chatbot.tool_loop_actions import begin_send_turn
+    from plugin.framework.stream_batch import BatchingStreamQueue
+
+    class Session:
+        def __init__(self) -> None:
+            self.messages: list[dict[str, str]] = [{"role": "user", "content": "q"}]
+
+    class Host:
+        def __init__(self) -> None:
+            self.session = Session()
+            self._orphan_send_outcome = None
+
+    host = Host()
+    first = begin_send_turn(host)
+    raw_q: queue.Queue = queue.Queue()
+    batcher = BatchingStreamQueue(raw_q, batch_interval=10.0)
+    first.queue = raw_q
+    first.batcher = batcher
+    batcher.put((StreamQueueKind.CHUNK, "old tail"))
+    begin_send_turn(host)
+    batcher.flush()
+    assert raw_q.empty()
 
 
 # Discussion #2268: image_get's _mcp_image reached the model as ~300k chars of base64 tool text.

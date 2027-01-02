@@ -1028,3 +1028,39 @@ def test_refused_table_edits_name_zeroed_word_totals_uno(ctx):
             assert "Mixed" + label in res["message"] and "$1,500.50" in res["message"], (label, res)
     finally:
         TestingFactory.close_doc(doc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_delete_warns_and_restores_native_formula_on_undo_uno(ctx, doc):
+    """Untracked table_delete warns about a referring native formula in another table and restores it across Undo/Redo/Undo."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+    insert_named_table(doc, "Src", 2, 1, {"A1": "10", "A2": "20"})
+    summary = insert_named_table(doc, "Sum", 1, 1)
+    summary.getCellByName("A1").setFormula("sum <Src.A1:A2>")
+    doc.getTextFields().refresh()
+    um.clear()
+
+    def _read():
+        cell = doc.getTextTables().getByName("Sum").getCellByName("A1")
+        return str(cell.getFormula()), str(cell.getString())
+
+    assert run_on_vcl_main(ctx, _read) == ("sum <Src.A1:A2>", "30")
+
+    res = run_on_vcl_main(ctx, lambda: TableDelete().execute_safe(tool_ctx, name="Src"))
+    assert res["status"] == "ok", res
+    warns = res.get("warnings") or []
+    assert any("A1" in w and "Sum" in w for w in warns), res
+
+    def _undo():
+        um.undo()
+        return _read()
+
+    def _redo():
+        um.redo()
+        return _read()
+
+    assert run_on_vcl_main(ctx, _undo) == ("sum <Src.A1:A2>", "30")
+    assert run_on_vcl_main(ctx, _redo)[0] == "sum <Src.?:?>"
+    assert run_on_vcl_main(ctx, _undo) == ("sum <Src.A1:A2>", "30")
