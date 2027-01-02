@@ -369,11 +369,16 @@ def apply_settings_result(
             # into the map it reads under the config lock; copying the map here
             # and replacing it in the batch would drop a key another writer
             # stores for a different endpoint between this read and that write.
+            # Trim before the ref check so spaces-only text is treated as empty
+            # and a padded keystore ref is still recognized and skipped. Keys
+            # saved by earlier versions may hold spaces, so trim saved_endpoint
+            # to match typed_key; leave current_endpoint raw so OK on the same
+            # endpoint rewrites a padded stored key trimmed.
             slot = endpoint_for_slot_write(
                 typed_key,
                 saved_endpoint,
                 current_endpoint,
-                api_key_field_text(saved_endpoint),
+                api_key_field_text(saved_endpoint).strip(),
                 api_key_field_text(current_endpoint),
             )
             if slot is not None:
