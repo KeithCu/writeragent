@@ -1053,6 +1053,8 @@ def test_sorted_lookup_keeps_distinct_large_integers():
 
 def test_pearson_covar_large_values_and_computed_nan():
     assert pearson_covar([1e100, 2e100], [1e100, 2e100], correlation=True) == 1.0
+    assert pearson_covar([1e-85, 2e-85], [1e-85, 2e-85], correlation=True) == 1.0
+    assert math.isnan(pearson_covar([1e160, 2e160], [1, 2], correlation=True))
     computed = pearson_covar(np.array([math.nan, 2.0, 3.0]), np.array([1.0, 2.0, 3.0]), correlation=True)
     assert math.isnan(computed)
     blanks = pearson_covar(
@@ -1061,3 +1063,26 @@ def test_pearson_covar_large_values_and_computed_nan():
         correlation=True,
     )
     assert blanks == 1.0
+    second_blank = pearson_covar(
+        CalcRange([[1.0], [2.0], [3.0]]),
+        CalcRange([[math.nan], [2.0], [3.0]]),
+        correlation=True,
+    )
+    assert second_blank == 1.0
+
+
+def test_reshaping_helpers_return_range_blanks_as_none():
+    # A blank of a multi-cell numeric CalcRange arrives as a plain NaN; shaping helpers
+    # must return it as None so QUOTIENT and PEARSON still treat it as a blank.
+    r = CalcRange([[1.0, 2.0], [math.nan, 4.0], [3.0, 6.0]])
+    assert calc.choosecols(r, 1)[1][0] is None
+    assert calc.take(r, 3, 1)[1][0] is None
+    filtered = calc.filter(r, CalcRange([[1.0], [1.0], [1.0]]))
+    assert filtered[1][0] is None
+    sorted_rows = calc.sort(r, 1)
+    assert any(row[0] is None for row in sorted_rows)
+    unique_rows = calc.unique(r)
+    assert any(row[0] is None for row in unique_rows)
+    assert calc.pearson(calc.choosecols(r, 1), calc.choosecols(r, 2)) == 1.0
+    quotients = calc.quotient(calc.take(r, 3, 1), 1)
+    assert quotients[1][0] == 0.0

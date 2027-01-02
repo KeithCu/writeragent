@@ -373,7 +373,7 @@ def test_sort_sortby_dtype_object_and_ties():
 
 
 def test_rsq_slope_steyx_paired_clean():
-    # Clean paired arrays mask out NaNs consistently across rsq, slope, steyx
+    # rsq follows pearson_covar (a NaN in a list is an error, a blank of a multi-cell range is skipped); slope and steyx use clean_paired_arrays.
     assert calc.rsq(
         CalcRange([[2.0], [4.0], [float("nan")], [8.0]]),
         CalcRange([[1.0], [2.0], [5.0], [4.0]]),

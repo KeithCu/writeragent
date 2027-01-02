@@ -1093,6 +1093,9 @@ def test_vlookup_column_given_as_the_text_true():
     # poi-lookup-test-cases VL-oddArgs B18: the column index cell holds the text TRUE, which Calc reads as 1.
     table = [[47.0, "a"], [48.0, "b"]]
     assert calc.vlookup(47.0, table, "TRUE", False) == 47.0
+
+
+def test_vlookup_sorted_keeps_distinct_large_integers():
     # Distinct integers in [2**48, 2**53) stay unequal under Calc's approxEqual.
     assert calc.vlookup(10**15, [[10**15, "a"], [10**15 + 1, "b"]], 2, True) == "a"
 

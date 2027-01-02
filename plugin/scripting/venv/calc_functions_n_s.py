@@ -38,6 +38,7 @@ from .calc_functions_util import (
     OMITTED,
     VALUE_NAN,
     approx_floor,
+    arg_cells,
     as_nonzero,
     base_to_dec,
     build_holiday_set,
@@ -1123,8 +1124,9 @@ def _calc_sort_key(val: Any) -> tuple[int, Any]:
 
 def sort(range_arr: Any, sort_index: int | float = 1, sort_order: int | float = 1, by_col: bool = False) -> list[Any] | float:
     # dtype=object so a mixed range stays mixed. Stable sort with reverse=
-    # keeps tie order; reversing the index afterwards flips ties.
-    arr = np.asarray(range_arr, dtype=object)
+    # keeps tie order; reversing the index afterwards flips ties. A blank of a
+    # multi-cell CalcRange is None so the result still carries a blank.
+    arr = arg_cells(range_arr)
     if arr.size == 0:
         return []
     # Text, blank, and a bare number are 0-d. arr.shape[1] then raised
