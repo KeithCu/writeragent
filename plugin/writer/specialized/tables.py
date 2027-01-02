@@ -20,6 +20,7 @@ _T = TypeVar("_T")
 from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 from plugin.doc.text_helpers import (
     FAILED,
+    KeepViewSelection,
     TrackedDeletions,
     cell_paragraphs,
     get_string_without_tracked_deletions,
@@ -66,7 +67,9 @@ from plugin.writer.replace_refusals import (
 )
 
 from ..match_location import describe_match_location
+from ..paragraph_edges import paragraph_boundary_cursor
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
+from ..search_normalize import is_word_char
 from ..specialized_base import ToolWriterTableBase, enum_param
 from ..table_grid import BandDeleteFormulaState, CellValueBackup, TableFormulaRefresh, WordTotalsZeroGuard, band_cell_names, band_insert_formula_notes, bind_other_table_formulas, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, protected_merge_covers_band, row_spanning_cells, text_tables, warnings_after_band_delete, warnings_after_refused_band_delete, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_table_cells, table_dims
@@ -1339,6 +1342,25 @@ class TableSplitCell(ToolWriterTableBase):
         return result
 
 
+def _table_insert_target(text: Any, cursor: Any) -> Any:
+    """Return *cursor*, or the start of its paragraph when *cursor* follows a word character.
+
+    ``SwXTextTable::attach`` (``sw/source/core/unocore/unotbl.cxx``) calls
+    ``SplitNode`` whenever the target is past content index 0, which splits a
+    word the user is typing and moves the caret away from it. Inserting at the
+    paragraph start skips ``SplitNode``, leaving the paragraph and its pending
+    redlines intact while ``KeepViewSelection`` keeps the caret on that word.
+    """
+    probe = text.createTextCursorByRange(cursor.getStart())
+    if probe.isStartOfParagraph() or not probe.goLeft(1, True):
+        return cursor
+    prev_char = probe.getString()
+    if prev_char and is_word_char(prev_char[-1]):
+        target, _moved = paragraph_boundary_cursor(text, cursor, "before")
+        return target
+    return cursor
+
+
 class TableInsert(ToolWriterTableBase):
     name: str | None = "table_insert"
     description: str = (
@@ -1442,7 +1464,7 @@ class TableInsert(ToolWriterTableBase):
                         host.insertTextContent(host.getEnd(), table, False)
                 else:
                     text = doc.getText()
-                    target = cursor if cursor is not None else text.getEnd()
+                    target = _table_insert_target(text, cursor) if cursor is not None else text.getEnd()
                     with TablesKeptApart(doc):
                         text.insertTextContent(target, table, False)
 
@@ -1453,7 +1475,9 @@ class TableInsert(ToolWriterTableBase):
 
             uno_ctx = resolve_uno_context(ctx)
             zero_guard = WordTotalsZeroGuard.capture(doc)
-            _unused, recording = record_write(doc, uno_ctx, _apply)
+            controller = uno_read(lambda: doc.getCurrentController(), None) if cursor is not None else None
+            with KeepViewSelection(controller):
+                _unused, recording = record_write(doc, uno_ctx, _apply)
 
             res: dict[str, Any] = {
                 "status": "ok",

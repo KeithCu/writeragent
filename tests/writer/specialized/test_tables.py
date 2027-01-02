@@ -655,25 +655,143 @@ def test_table_insert_unknown_parent_or_cell():
     assert bad_cell["status"] == "error" and "Its cells are:" in bad_cell["message"]
 
 
-class _FakeViewCursor(str):
+class _FakeRange:
+    def __init__(self, text_val, start, end=None, label=None):
+        self.text_val = text_val
+        self.start = start
+        self.end = start if end is None else end
+        self.label = label
+
     def getStart(self):
-        return self
+        return _FakeRange(self.text_val, self.start, self.start, self.label)
 
     def getText(self):
-        cursor = SimpleNamespace(getPropertyValue=lambda _prop: None)
-        return SimpleNamespace(createTextCursorByRange=lambda _rng: cursor)
+        return SimpleNamespace(
+            createTextCursorByRange=lambda _rng: SimpleNamespace(getPropertyValue=lambda _prop: None),
+        )
+
+
+class _FakeModelCursor:
+    def __init__(self, text_val, pos, label):
+        self._text = text_val
+        self._pos = pos
+        self._sel_start = pos
+        self._label = label
+
+    def isStartOfParagraph(self):
+        return self._pos == 0
+
+    def goLeft(self, count, expand):
+        if self._pos < count:
+            return False
+        self._pos -= count
+        if not expand:
+            self._sel_start = self._pos
+        return True
+
+    def gotoStartOfParagraph(self, expand):
+        self._pos = 0
+        if not expand:
+            self._sel_start = 0
+
+    def getString(self):
+        return self._text[self._pos : self._sel_start]
+
+    @property
+    def target_name(self):
+        return "PARA_START" if self._pos == 0 else self._label
+
+
+def _make_cursor_body(text_val):
+    body = FakeBodyText()
+    body.createTextCursorByRange = lambda rng: _FakeModelCursor(rng.text_val, rng.start, rng.label)
+    return body
 
 
 def test_table_insert_body_uses_view_cursor_or_end():
-    doc = FakeWriterDoc({}, view_cursor=_FakeViewCursor("VIEW"))
+    body = _make_cursor_body("Alpha beta")
+    view_cursor = _FakeRange("Alpha beta", 6, label="VIEW")
+    doc = FakeWriterDoc({}, body=body, view_cursor=view_cursor)
     res = TableInsert().execute(SimpleNamespace(doc=doc, selection_pin=None), rows=1, columns=1)
     assert res["status"] == "ok"
     assert res["nesting"]["is_nested"] is False
-    assert doc._body.inserts[-1][0] == "VIEW"
+    assert doc._body.inserts[-1][0] is view_cursor
     doc_no_view = FakeWriterDoc({}, view_error=RuntimeError("no controller"))
     res_end = TableInsert().execute(SimpleNamespace(doc=doc_no_view, selection_pin=None), rows=1, columns=1)
     assert res_end["status"] == "ok"
     assert doc_no_view._body.inserts[-1][0] == "BODY_END"
+
+
+@pytest.mark.parametrize(
+    ("text_val", "start", "end", "snaps"),
+    [
+        ("qxu", 3, 3, True),
+        ("alpha qxu xzu", 8, 8, True),
+        ("cafe\u0301", 5, 5, True),
+        ("Alpha b", 7, 7, True),
+        ("Alpha beta", 7, 9, True),
+        ("Alpha beta", 6, 6, False),
+        ("Alpha beta", 6, 10, False),
+        ("After.", 6, 6, False),
+        ("Tail", 0, 0, False),
+        ("", 0, 0, False),
+    ],
+)
+def test_table_insert_snaps_to_paragraph_start_only_after_word_char(text_val, start, end, snaps):
+    body = _make_cursor_body(text_val)
+    view_cursor = _FakeRange(text_val, start, end, label="VIEW")
+    saved_sel = object()
+    selected = []
+    record_changes = {"on": True}
+    doc = FakeWriterDoc({}, body=body, view_cursor=view_cursor)
+    doc.getPropertyValue = lambda prop: record_changes["on"] if prop == "RecordChanges" else None
+    doc.setPropertyValue = lambda prop, val: record_changes.__setitem__("on", val) if prop == "RecordChanges" else None
+    doc.getCurrentController = lambda: SimpleNamespace(
+        getViewCursor=lambda: view_cursor,
+        getSelection=lambda: saved_sel,
+        select=selected.append,
+        getPropertyValue=lambda _p: 1,
+    )
+
+    res = TableInsert().execute(SimpleNamespace(doc=doc, selection_pin=None), rows=2, columns=2)
+    assert res["status"] == "ok", res
+    inserted_target = body.inserts[-1][0]
+    if snaps:
+        assert isinstance(inserted_target, _FakeModelCursor)
+        assert inserted_target.target_name == "PARA_START"
+    else:
+        assert inserted_target is view_cursor
+    assert selected == [saved_sel]
+    assert record_changes["on"] is True
+
+
+def test_table_insert_nested_and_doc_end_do_not_restore_selection():
+    selected = []
+    parent = FakeParentTable(2, 2, name="Parent")
+    doc_nested = FakeWriterDoc({"Parent": parent})
+    doc_nested.getCurrentController = lambda: SimpleNamespace(
+        getViewCursor=lambda: _FakeRange("x", 1),
+        getSelection=lambda: object(),
+        select=selected.append,
+        getPropertyValue=lambda _p: 1,
+    )
+    res_nested = TableInsert().execute(
+        SimpleNamespace(doc=doc_nested, selection_pin=None), rows=1, columns=1, parent="Parent", cell="A1"
+    )
+    assert res_nested["status"] == "ok"
+    assert selected == []
+
+    doc_end = FakeWriterDoc({})
+    doc_end.getCurrentController = lambda: SimpleNamespace(
+        getViewCursor=lambda: None,
+        getSelection=lambda: object(),
+        select=selected.append,
+        getPropertyValue=lambda _p: 1,
+    )
+    res_end = TableInsert().execute(SimpleNamespace(doc=doc_end, selection_pin=None), rows=1, columns=1)
+    assert res_end["status"] == "ok"
+    assert doc_end._body.inserts[-1][0] == "BODY_END"
+    assert selected == []
 
 
 def test_table_delete_unknown_name_lists_open_tables():

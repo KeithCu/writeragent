@@ -1147,6 +1147,56 @@ def test_table_insert_uses_pinned_caret_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_table_insert_while_typing_keeps_word_and_caret_uno(ctx, doc):
+    """Inserting a table while typing at word end or mid-word keeps the word whole and the caret on it."""
+    text = doc.getText()
+    controller = doc.getCurrentController()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _body_items():
+        items = []
+        enum = text.createEnumeration()
+        while enum_has_more(enum):
+            el = enum.nextElement()
+            items.append("<TABLE>" if el.supportsService("com.sun.star.text.TextTable") else el.getString())
+        return items
+
+    for record in (False, True):
+        for initial, offset, typed, expected in (
+            ("qxu", 3, "zkwvjqxzu", "qxuzkwvjqxzu"),
+            ("qxu", 2, "zkw", "qxzkwu"),
+        ):
+            text.setString("")
+            doc.setPropertyValue("RecordChanges", record)
+            try:
+                cur = text.createTextCursor()
+                text.insertString(cur, initial, False)
+                cur.gotoStart(False)
+                cur.goRight(offset, False)
+                controller.getViewCursor().gotoRange(cur, False)
+
+                res = TableInsert().execute(tctx, rows=2, columns=2)
+                assert res["status"] == "ok", (record, initial, offset, res)
+                assert doc.getPropertyValue("RecordChanges") is record
+                if record:
+                    assert res.get("tracked") is True
+                text.insertString(controller.getViewCursor(), typed, False)
+                assert _body_items() == ["<TABLE>", expected], (record, initial, offset)
+                if record:
+                    doc.setPropertyValue("RecordChanges", False)
+                    reject_all_changes(doc, ctx)
+                    assert doc.getTextTables().getCount() == 0, (record, initial, offset)
+                else:
+                    # Undo the typed text, then the table insert.
+                    doc.getUndoManager().undo()
+                    doc.getUndoManager().undo()
+                    assert _body_items() == [initial], (record, initial, offset)
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
 @with_native_doc("writer")
 def test_table_insert_refuses_cursor_in_header_uno(ctx, doc):
     """A caret in a page header or footer gets a coded refusal naming the header/footer tool."""
