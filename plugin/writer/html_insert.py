@@ -267,6 +267,9 @@ def insert_inline_at_cursor(
             bookmark_markers=placed.markers,
             missing_pictures=missing_pictures,
             dropped_datetimes=prepped.dropped_datetimes,
+            # Judged from the HTML rather than cursor movement, because a bookmark or floating
+            # picture can be added without moving the cursor; an unusual fragment LibreOffice
+            # drops (e.g. <style> or <img> without src) therefore still counts as added.
             added_content=not html_import.content_adds_nothing(prepped.html),
         )
 
