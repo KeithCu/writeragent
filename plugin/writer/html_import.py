@@ -117,7 +117,7 @@ from .bookmark_restore import (
 from .html_export import strip_html_boilerplate
 from .images.image_tools import store_imported_pictures
 from .nbsp_normalize import normalize_imported_nbsp
-from .range_copy import attach_bookmark, is_list_rule, iter_paragraph_bookmarks, table_is_struck
+from .range_copy import attach_bookmark, bookmark_portion_kind, is_list_rule, table_is_struck
 from .math.html_math_segment import (
     MATH_TOKEN_RE,
     MathSegment,
@@ -1787,22 +1787,22 @@ def _remove_marker_keeping_point_bookmarks(model: Any, text_obj: Any, mark: Any)
     """Delete a ``\\u200b`` isolation marker without losing point bookmarks at its start.
 
     ``MarkManager::isDeleteMark`` (``sw/source/core/doc/docbm.cxx:975-1046``) treats a collapsed
-    bookmark at the start of a deleted range as inside it. The ``hasByName`` check skips
-    re-attaching cross-reference heading or numbered-item bookmarks that ``isDeleteMark`` already
-    keeps inside one paragraph (``docbm.cxx:1025-1028``), which would otherwise create a duplicate
-    "Copy 1" bookmark.
+    bookmark at the start of a deleted range as inside it. The marker's whole paragraph is read
+    because a clipped enumeration shifts right past supplementary-plane characters earlier in
+    the paragraph (``lcl_CreatePortions``, ``sw/source/core/unocore/unoportenum.cxx:1361``),
+    the same bug ``format_preserving_replace._replace_untracked_astral_clipped`` works around.
     """
     names = [
-        bm.name
-        for para in iter_elements(mark.createEnumeration())
-        for bm in iter_paragraph_bookmarks(para)[0]
-        if bm.kind == "point" and bm.offset == 0
+        portion.getPropertyValue("Bookmark").getName()
+        for para in iter_elements(paragraph_cursor(text_obj, mark).createEnumeration())
+        for portion, ptype in iter_portions(para.createEnumeration())
+        if ptype == "Bookmark"
+        and bookmark_portion_kind(portion) == "point"
+        and text_obj.compareRegionStarts(portion.getStart(), mark.getStart()) == 0
     ]
     mark.setString("")
-    bookmarks = model.getBookmarks()
     for name in names:
-        if not bookmarks.hasByName(name):
-            attach_bookmark(model, text_obj, mark, None, name)
+        attach_bookmark(model, text_obj, mark, None, name)
 
 
 def cursor_in_list(cursor: Any) -> bool:

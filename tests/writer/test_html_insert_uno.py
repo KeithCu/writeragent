@@ -1948,3 +1948,22 @@ def test_insert_inline_at_cursor_keeps_point_bookmarks_uno(ctx: Any, doc: Any) -
     assert text.getString() == "Hello xworld", text.getString()
     assert doc.getBookmarks().hasByName("foo"), list(doc.getBookmarks().getElementNames())
     assert bookmark_offset(doc, "foo") == 7
+
+    # 3. Same cases after an emoji (supplementary-plane char shifts clipped enumerations).
+    _reset_plain_body(doc, ctx, "\U0001f600 Hello world")
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("BM")
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    text.insertTextContent(caret, bm, False)
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    html_insert.insert_inline_at_cursor(doc, ctx, caret, "<b>x</b>")
+    assert text.getString() == "\U0001f600 Hello xworld", text.getString()
+    assert doc.getBookmarks().hasByName("BM"), list(doc.getBookmarks().getElementNames())
+    assert bookmark_offset(doc, "BM") == 8
+
+    _reset_plain_body(doc, ctx, "\U0001f600 Hello world")
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    html_insert.insert_inline_at_cursor(doc, ctx, caret, '<b>x</b><a id="foo"></a>')
+    assert text.getString() == "\U0001f600 Hello xworld", text.getString()
+    assert doc.getBookmarks().hasByName("foo"), list(doc.getBookmarks().getElementNames())
+    assert bookmark_offset(doc, "foo") == 9
