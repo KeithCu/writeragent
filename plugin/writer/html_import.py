@@ -1410,8 +1410,8 @@ def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]
 # Western, Asian and complex-script items are separate in LibreOffice
 # (sw/inc/hintids.hxx:215,226,231). Font, size, colour, highlight, background,
 # shading and small caps always come from the deleted text. Bold, italic,
-# underline and strikethrough come from it only when old_content and the
-# anchors were plain.
+# underline, strikethrough, character style and superscript/subscript come from
+# it only when old_content and the anchors were plain.
 _DELETED_OWN_LOOK = (
     ("CharFont",),
     ("CharHeight",),
@@ -1426,6 +1426,8 @@ _DELETED_EMPHASIS_LOOK = (
     ("CharWeight",),
     ("CharPosture",),
     ("CharStrikeout",),
+    ("CharStyleName",),
+    ("CharEscapement",),
 )
 
 
@@ -1577,6 +1579,72 @@ def _apply_missing_char_props(
         log.exception("apply surviving neighbor char props failed")
 
 
+def _isolate_marker_char_formatting(model: Any, span: Any, keep: Mapping[str, Any]) -> None:
+    """Match *span* to *keep* and clear extra run formatting without losing paragraph ``Char*`` on Undo.
+
+    ``setPropertiesToDefault`` on a partial paragraph calls ``SwTextNode::FormatToTextAttr``
+    (``sw/source/core/doc/docfmt.cxx:369-383``). When the paragraph node itself holds direct
+    ``Char*`` items (``aCharFormatSetRange``, ``sw/source/core/txtnode/thints.cxx:2575``), that
+    helper clears them via ``ClearItemsFromAttrSet`` (``sw/source/core/docnode/node.cxx:1787``)
+    without notifying ``SwRegHistory``, so undoing a preceding delete loses the paragraph's font
+    and size. In that case, write each differing property directly onto *span* (``"Standard"`` to
+    clear ``CharStyleName``, and the paragraph node, paragraph style, or pool default for other
+    direct run properties) instead of calling ``setPropertiesToDefault``. When the paragraph node
+    holds no direct ``Char*`` items, ``FormatToTextAttr`` is a no-op and
+    ``reset_direct_char_formatting`` avoids leaving zero-length autoformat hints at the markers.
+    """
+    names = tuple(n for n in (writable_char_names(span) or ()) if n not in _SKIP_DIRECT_CHAR_PROPS)
+    if not names:
+        return
+    para = next(iter_elements(span.createEnumeration()), None)
+    if para is None:
+        reset_direct_char_formatting(span, keep)
+        return
+    para_states = para.getPropertyStates(names)
+    if not any(st.value == "DIRECT_VALUE" for st in para_states):
+        reset_direct_char_formatting(span, keep)
+        return
+
+    want_style = keep.get("CharStyleName") or "Standard"
+    cur_style = span.getPropertyValue("CharStyleName") or ""
+    cur_styles = span.getPropertyValue("CharStyleNames") or ()
+    if want_style == "Standard":
+        if cur_style or cur_styles:
+            span.setPropertyValue("CharStyleName", "Standard")
+    elif cur_style != want_style or len(cur_styles) > 1:
+        span.setPropertyValue("CharStyleName", want_style)
+
+    p_style = model.getStyleFamilies().getByName("ParagraphStyles").getByName(
+        span.getPropertyValue("ParaStyleName")
+    )
+    keep_style_alive(p_style)
+    style_info = p_style.getPropertySetInfo()
+    span_states = span.getPropertyStates(names)
+    defaults = span.getPropertyDefaults(names)
+
+    for name, ss, ps, default_val in zip(names, span_states, para_states, defaults):
+        if name == "CharStyleName":
+            continue
+        if name in keep:
+            # CharColor carries the alpha; writing CharTransparence too can turn automatic colour white.
+            if name == "CharTransparence" and "CharColor" in keep:
+                continue
+            target = keep[name]
+        elif ss.value == "DIRECT_VALUE":
+            if name.endswith("ComplexColor") or name == "CharTransparence":
+                continue
+            if ps.value == "DIRECT_VALUE":
+                target = para.getPropertyValue(name)
+            elif style_info.hasPropertyByName(name):
+                target = p_style.getPropertyValue(name)
+            else:
+                target = default_val
+        else:
+            continue
+        if target is not None and span.getPropertyValue(name) != target:
+            span.setPropertyValue(name, target)
+
+
 @final
 class IsolateInlineImportCursor:
     """Bracket *cursor* with two markers matching surviving neighbours so HTML import does not inherit run formatting.
@@ -1586,15 +1654,17 @@ class IsolateInlineImportCursor:
     (``sw/source/filter/html/swhtml.cxx:570-596``) reads ``GetParaAttr`` at the split point,
     spreading bold or italic onto plain text in the imported fragment. Resetting a collapsed
     cursor expands to the surrounding word or URL (``SwDoc::ResetAttrs``,
-    ``sw/source/core/doc/docfmt.cxx:280-325``), so a 2-char non-collapsed selection is reset
-    to the surviving neighbour's direct look instead, applied to un-overridden imported runs,
-    and both markers are removed afterward. *deleted_keep* is the uniform direct look of
-    the deleted range: a partial-paragraph replace writes its own character look over the
-    neighbour intersection, and a deletion that emptied the whole paragraph uses it alone
-    with no markers. *deleted_mixed* names properties that the deleted runs do not share,
-    so those groups keep the neighbour look for that script. *keep_deleted_emphasis* is false when
-    ``old_content`` or an anchor had HTML tags, so bold, italic, underline and
-    strikethrough then stay with the neighbour rule.
+    ``sw/source/core/doc/docfmt.cxx:280-325``), and resetting a partial paragraph with
+    ``setPropertiesToDefault`` loses paragraph-node ``Char*`` attributes across Undo, so a
+    2-char non-collapsed selection is matched to the kept direct look by direct property writes
+    instead, applied to un-overridden imported runs, and both markers are removed afterward.
+    *deleted_keep* is the uniform direct look of the deleted range: a partial-paragraph replace
+    writes its own character look over the neighbour intersection, and a deletion that emptied
+    the whole paragraph uses it alone with no markers. *deleted_mixed* names properties that
+    the deleted runs do not share, so those groups keep the neighbour look for that script.
+    *keep_deleted_emphasis* is false when ``old_content`` or an anchor had HTML tags, so bold,
+    italic, underline, strikethrough, character style and superscript/subscript then stay with
+    the neighbour rule.
     Implemented as a class rather than ``@contextmanager`` because generator
     context managers rewrite PyUNO exceptions via ``exc.__traceback__``
     (``docs/framework/exception-policy.md``, enforced by
@@ -1651,7 +1721,7 @@ class IsolateInlineImportCursor:
         self._text_obj.insertString(self._cursor, "\u200b\u200b", False)
         span = self._text_obj.createTextCursorByRange(self._cursor.getEnd())
         span.goLeft(2, True)
-        reset_direct_char_formatting(span, self._keep)
+        _isolate_marker_char_formatting(self._model, span, self._keep)
         right_mark = self._text_obj.createTextCursorByRange(span.getEnd())
         right_mark.goLeft(1, True)
         self._right_mark = right_mark

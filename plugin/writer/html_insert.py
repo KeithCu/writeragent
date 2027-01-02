@@ -579,7 +579,7 @@ def _insert_at_selection(
         start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms or kept_fields is not None else None
         if needs_import:
             # A selection has no old_content that could ask for emphasis to go, so bold,
-            # italic, underline and strikethrough stay unless the new HTML turns them off.
+            # italic, underline, strikethrough, character style and escapement stay unless the new HTML turns them off.
             with html_import.IsolateInlineImportCursor(
                 model,
                 cursor.getText(),
