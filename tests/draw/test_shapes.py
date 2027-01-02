@@ -1547,11 +1547,13 @@ def test_shape_connect_group_align_distribute_by_name():
     left.getPosition.return_value = MagicMock(X=0, Y=0)
     left.getSize.return_value = MagicMock(Width=100, Height=100)
     left.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    left.getPropertyValue.side_effect = lambda prop: 0 if prop == "RotateAngle" else MagicMock()
     right = MagicMock()
     right.Name = "Right"
     right.getPosition.return_value = MagicMock(X=500, Y=0)
     right.getSize.return_value = MagicMock(Width=100, Height=100)
     right.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    right.getPropertyValue.side_effect = lambda prop: 0 if prop == "RotateAngle" else MagicMock()
 
     page_shapes = [left, right]
     page = MagicMock()
@@ -2213,7 +2215,9 @@ def test_shape_align_and_distribute_refuse_inline_page_shapes():
         s = MagicMock()
         s.Name = f"S{i}"
         s.getPosition.return_value = SimpleNamespace(X=x, Y=y)
+        s.setPosition.side_effect = lambda pt, shape=s: setattr(shape.getPosition, "return_value", SimpleNamespace(X=pt.X, Y=pt.Y))
         s.getSize.return_value = SimpleNamespace(Width=1000, Height=1000)
+        s.getPropertyValue.side_effect = lambda prop: 0 if prop == "RotateAngle" else None
         shapes.append(s)
 
     page = MagicMock()
@@ -2250,8 +2254,9 @@ def test_shape_align_and_distribute_refuse_inline_page_shapes():
         assert shapes[1].setPosition.call_args.args[0].Y == 100
         assert shapes[2].setPosition.call_args.args[0].Y == 100
 
-        for s in shapes:
+        for s, (x, y) in zip(shapes, [(0, 100), (3000, 700), (6000, 900)]):
             s.setPosition.reset_mock()
+            s.getPosition.return_value = SimpleNamespace(X=x, Y=y)
 
         res_dist_v = DistributeShapes().execute(ctx, indices=[0, 1, 2], axis="vertical")
         assert res_dist_v["status"] == "ok"
@@ -3686,3 +3691,173 @@ def test_group_crash_refusal_checks_only_lowest_member_for_anchor() -> None:
 
     assert res is not None
     assert "shape Hidden (0)" in res["message"]
+
+
+def test_shape_align_and_undo_preserve_flipped_custom_shape_position() -> None:
+    from types import SimpleNamespace
+
+    class _RecordingUM:
+        def __init__(self) -> None:
+            self._undo: list[Any] = []
+            self._redo: list[Any] = []
+
+        def isLocked(self) -> bool:
+            return False
+
+        def enterUndoContext(self, _title: str) -> None:
+            pass
+
+        def leaveUndoContext(self) -> None:
+            pass
+
+        def addUndoAction(self, action: Any) -> None:
+            self._undo.append(action)
+            self._redo.clear()
+
+        def undo(self) -> None:
+            action = self._undo.pop()
+            action.undo()
+            self._redo.append(action)
+
+        def redo(self) -> None:
+            action = self._redo.pop()
+            action.redo()
+            self._undo.append(action)
+
+    class _FlippedShape:
+        """Emulates a flipped Draw CustomShape whose getPosition() is offset from GetLogicRect."""
+
+        def __init__(self, name: str, logic_x: int, logic_y: int, w: int, h: int, offset: tuple[int, int]) -> None:
+            self.Name = name
+            self._logic = (logic_x, logic_y)
+            self._size = (w, h)
+            self._offset = offset
+
+        def getShapeType(self) -> str:
+            return "com.sun.star.drawing.CustomShape"
+
+        def getPosition(self) -> SimpleNamespace:
+            return SimpleNamespace(X=self._logic[0] + self._offset[0], Y=self._logic[1] + self._offset[1])
+
+        def setPosition(self, pt: Any) -> None:
+            self._logic = (pt.X, pt.Y)
+
+        def getSize(self) -> SimpleNamespace:
+            return SimpleNamespace(Width=self._size[0], Height=self._size[1])
+
+        def getPropertyValue(self, prop: str) -> Any:
+            if prop == "RotateAngle":
+                return 0
+            if prop == "CustomShapeGeometry":
+                return (SimpleNamespace(Name="MirroredY", Value=True),) if any(self._offset) else ()
+            return None
+
+    ref = _FlippedShape("Ref", 2000, 9000, 4000, 2000, (0, 0))
+    flipped = _FlippedShape("FY", 8000, 9000, 4000, 2000, (-4000, -2000))
+    page = MagicMock()
+    page.getCount.return_value = 2
+    page.getByIndex.side_effect = lambda i: [ref, flipped][i]
+    fake_um = _RecordingUM()
+    doc = MagicMock()
+    doc.supportsService.return_value = False
+    doc.getUndoManager.return_value = fake_um
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    def _geom(shape: Any) -> dict[str, Any]:
+        return {"x": shape._logic[0], "y": shape._logic[1], "width": shape._size[0], "height": shape._size[1]}
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.shape_geometry", side_effect=_geom),
+        patch("plugin.draw.shapes._outside_page", return_value=False),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = AlignShapes().execute(ctx, indices=["Ref", "FY"], alignment="left")
+        assert res["status"] == "ok"
+        assert flipped._logic == (2000, 9000)
+
+        fake_um.undo()
+        assert flipped._logic == (8000, 9000)
+
+        fake_um.redo()
+        assert flipped._logic == (2000, 9000)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "edit_kwargs", "expected_pts"),
+    [
+        ((1000, 8000), (5000, 5000), {"width": 6000}, ((1000, 8000), (7000, 5000))),
+        ((8000, 14000), (5000, 12000), {"height": 3000}, ((8000, 14000), (5000, 17000))),
+        ((8000, 14000), (5000, 12000), {"x": 9000, "width": 6000}, ((9000, 14000), (15000, 12000))),
+    ],
+)
+def test_shape_upsert_edit_preserves_reversed_line_direction(
+    start: tuple[int, int],
+    end: tuple[int, int],
+    edit_kwargs: dict[str, int],
+    expected_pts: tuple[tuple[int, int], tuple[int, int]],
+) -> None:
+    from types import SimpleNamespace
+
+    line = MagicMock()
+    line.Name = "RevLine"
+    line.getShapeType.return_value = "com.sun.star.drawing.LineShape"
+    line.getPosition.return_value = SimpleNamespace(X=min(start[0], end[0]), Y=min(start[1], end[1]))
+    line.getSize.return_value = SimpleNamespace(Width=abs(end[0] - start[0]), Height=abs(end[1] - start[1]))
+    line.getPropertyValue.side_effect = lambda name: (
+        ((SimpleNamespace(X=start[0], Y=start[1]), SimpleNamespace(X=end[0], Y=end[1])),)
+        if name == "PolyPolygon"
+        else None
+    )
+
+    page = MagicMock()
+    page.getCount.return_value = 1
+    page.getByIndex.return_value = line
+    doc = MagicMock()
+    doc.supportsService.return_value = False
+    doc.getUndoManager.return_value = None
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes._write_points") as write_pts,
+        patch("plugin.draw.shapes._apply_shape_properties", return_value=[]),
+        patch("plugin.draw.shapes._outside_page", return_value=False),
+        patch("plugin.draw.shapes.shape_bbox", return_value=None),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = UpsertShape().execute(ctx, action="edit", name="RevLine", **edit_kwargs)
+
+    assert res["status"] == "ok"
+    write_pts.assert_called_once_with(line, expected_pts, doc=doc)
+
+
+def test_shape_upsert_corner_radius_preserves_writer_and_draw_mirror_flags() -> None:
+    from types import SimpleNamespace
+    import plugin.draw.shapes as shapes_mod
+
+    shape = MagicMock()
+    shape.getSize.return_value = SimpleNamespace(Width=4000, Height=2000)
+    shape.getPropertyValue.side_effect = lambda name: (
+        (
+            SimpleNamespace(Name="Type", Value="round-rectangle"),
+            SimpleNamespace(Name="MirroredX", Value=True),
+            SimpleNamespace(Name="MirroredY", Value=True),
+        )
+        if name == "CustomShapeGeometry"
+        else None
+    )
+
+    with patch("plugin.draw.shapes.write_custom_shape_geometry") as write_geom:
+        shapes_mod._apply_corner_radius(shape, 500)
+
+    write_geom.assert_called_once()
+    written = {p.Name: p.Value for p in write_geom.call_args.args[1]}
+    assert written["Type"] == "round-rectangle"
+    assert written["MirroredX"] is True
+    assert written["MirroredY"] is True
+    assert "AdjustmentValues" in written

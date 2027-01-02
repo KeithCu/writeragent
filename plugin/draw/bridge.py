@@ -22,6 +22,8 @@ from functools import partial
 import logging
 from typing import TYPE_CHECKING, Any
 
+from com.sun.star.awt import Point
+
 
 from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, WriterCompoundUndo, add_undo_action, is_undo_locked
 from plugin.draw.layouts import BLANK_LAYOUT_ID
@@ -1385,7 +1387,17 @@ class DrawBridge:
             for shape in dependent:
                 shape.setPropertyValue("IsPlaceholderDependent", False)
             for shape in shapes:
-                shape.setPosition(shape.getPosition())
+                # SvxCustomShape::getPosition returns the unmirrored top-left
+                # (svx/source/unodraw/unoshap2.cxx:1626-1705) while inherited
+                # SvxShape::setPosition shifts GetLogicRect (unoshape.cxx:1033-1055).
+                # Calling setPosition with the offset shifts by (unmirrored - logic);
+                # subtracting that measured error moves back and primes maPosition.
+                pos = shape.getPosition()
+                shape.setPosition(pos)
+                after = shape.getPosition()
+                err_x, err_y = after.X - pos.X, after.Y - pos.Y
+                if err_x or err_y:
+                    shape.setPosition(Point(pos.X - err_x, pos.Y - err_y))
                 shape.setSize(shape.getSize())
                 src.remove(shape)
                 try:
