@@ -2842,13 +2842,17 @@ def press_record(*, listener: Any = None) -> None:
 
     Dispatching ``RECORD_CLICKED`` when the label is Send does not match the
     URP click, which already requires the Record label. A real short click is
-    mouse press then release (``actionPerformed`` is swallowed when that release
-    already dispatched).
+    mouse press, ActionEvent, then release (the in-press ActionEvent is
+    swallowed and release dispatches ``RECORD_CLICKED``).
     """
     _require_debug()
     sl = _sl(listener)
     if sl is not None:
         notify_record_mouse_pressed(sl)
+        if sl._record_gesture.holding:
+            action = getattr(sl, "on_action_performed", None)
+            if callable(action):
+                action(None)
         notify_record_mouse_released(sl)
         return
     _send_event_or_urp(SendEventKind.RECORD_CLICKED, listener=None)
