@@ -38,7 +38,7 @@ from plugin.doc.text_helpers import FAILED, KeepViewSelection, is_writer_layout_
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import execute_dispatch, uno_any
+from plugin.framework.uno_context import execute_dispatch, uno_any, uno_same
 
 log = logging.getLogger(__name__)
 
@@ -467,7 +467,7 @@ def graphic_objects_in_selection(doc: Any) -> list[tuple[str, Any]]:
                     continue
                 obj = writer_layout_master(obj, doc)
                 name = _graphic_object_name(obj)
-                if name:
+                if name and not any(uno_same(obj, seen) for _unused, seen in graphics_from_sel):
                     graphics_from_sel.append((name, obj))
             if graphics_from_sel:
 

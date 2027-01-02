@@ -329,6 +329,38 @@ def test_graphic_objects_in_selection_maps_layout_copy_to_master():
     assert pairs == [("HeaderPic", master)]
 
 
+def test_graphic_objects_in_selection_deduplicates_same_master_keeps_distinct_same_name():
+    copy1 = FakeGraphicShape("HeaderPic")
+    copy2 = FakeGraphicShape("HeaderPic")
+    master_a1 = FakeGraphicShape("HeaderPic")
+    master_a2 = FakeGraphicShape("HeaderPic")
+    master_b = FakeGraphicShape("HeaderPic")
+    master_a1.uno_id = "master-a"
+    master_a2.uno_id = "master-a"
+    master_b.uno_id = "master-b"
+
+    def _same(left, right):
+        return getattr(left, "uno_id", id(left)) == getattr(right, "uno_id", id(right))
+
+    controller = FakeController(selection=FakeSelection([copy1, copy2]))
+    doc = FakeWriterDoc({"HeaderPic": master_a1})
+    doc.controller = controller
+
+    with (
+        patch("plugin.doc.visual_helpers.uno_same", side_effect=_same),
+        patch("plugin.doc.visual_helpers.writer_layout_master", side_effect=[master_a1, master_a2]),
+    ):
+        pairs = visual_helpers.graphic_objects_in_selection(doc)
+    assert pairs == [("HeaderPic", master_a1)]
+
+    with (
+        patch("plugin.doc.visual_helpers.uno_same", side_effect=_same),
+        patch("plugin.doc.visual_helpers.writer_layout_master", side_effect=[master_a1, master_b]),
+    ):
+        distinct_pairs = visual_helpers.graphic_objects_in_selection(doc)
+    assert distinct_pairs == [("HeaderPic", master_a1), ("HeaderPic", master_b)]
+
+
 def test_graphic_objects_in_selection_empty():
     controller = FakeController(selection=None)
     doc = FakeWriterDoc({})
