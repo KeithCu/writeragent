@@ -1579,6 +1579,7 @@ def _apply_missing_char_props(
         log.exception("apply surviving neighbor char props failed")
 
 
+# LibreOffice Undo bug: https://github.com/KeithCu/EngineBugs/issues/37
 def _isolate_marker_char_formatting(model: Any, span: Any, keep: Mapping[str, Any]) -> None:
     """Match *span* to *keep* and clear extra run formatting without losing paragraph ``Char*`` on Undo.
 
