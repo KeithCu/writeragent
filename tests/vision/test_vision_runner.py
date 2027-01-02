@@ -34,6 +34,22 @@ def test_resolve_vision_image_selection_returns_raw_bytes():
         assert resolve_vision_image(ctx, doc, "") == (graphic, raw)
 
 
+def test_resolve_vision_image_stamps_export_at_72_dpi():
+    from plugin.tests.testing_utils import png_bytes
+    from plugin.vision.vision_common import neutral_ocr_image_bytes
+
+    ctx = MagicMock()
+    doc = MagicMock()
+    graphic = MagicMock()
+    raw = png_bytes(8, 4)
+    with patch("plugin.doc.visual_helpers.selected_graphic_object", return_value=graphic), patch(
+        "plugin.vision.vision_runner.export_graphic_object_to_bytes", return_value=raw
+    ):
+        _obj, data = resolve_vision_image(ctx, doc, "")
+    assert data == neutral_ocr_image_bytes(raw)
+    assert data != raw
+
+
 def test_resolve_vision_image_selection_raises_when_no_selection():
     ctx = MagicMock()
     doc = MagicMock()

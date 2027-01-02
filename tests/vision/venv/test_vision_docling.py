@@ -668,6 +668,40 @@ def test_load_models_then_extract_reuses_one_converter():
     created[0].convert.assert_called_once()
 
 
+def test_convert_image_bytes_stamps_72_dpi_before_docling():
+    from plugin.tests.testing_utils import png_bytes
+    from plugin.vision.vision_common import neutral_ocr_image_bytes
+
+    raw = png_bytes(8, 4)
+    captured: list[bytes] = []
+    converter = MagicMock()
+
+    def _convert(stream):
+        captured.append(stream.stream.getvalue())
+        return SimpleNamespace(document=MagicMock())
+
+    converter.convert.side_effect = _convert
+    base_models = MagicMock()
+    base_models.DocumentStream.side_effect = lambda **kw: SimpleNamespace(**kw)
+    image_file_mod = MagicMock(LOAD_TRUNCATED_IMAGES=False)
+
+    def fake_import(name):
+        if name == "docling.datamodel.base_models":
+            return base_models
+        if name == "PIL.ImageFile":
+            return image_file_mod
+        raise ImportError(name)
+
+    with (
+        patch.object(docling_mod, "_get_docling_converter", return_value=converter),
+        patch.object(docling_mod.importlib, "import_module", side_effect=fake_import),
+    ):
+        docling_mod._convert_image_bytes(raw, {})
+
+    assert captured == [neutral_ocr_image_bytes(raw)]
+    assert captured[0] != raw
+
+
 def test_load_models_builds_pipeline_with_code_formula_enrichment():
     docling_mod._converter_cache.clear()
     base_models = MagicMock()

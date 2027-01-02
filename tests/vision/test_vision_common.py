@@ -19,11 +19,13 @@ from plugin.vision.vision_common import (
     docling_document_timeout,
     is_css_inline_import_error,
     merge_vision_params,
+    neutral_ocr_image_bytes,
     resolve_engine,
     root_exception_message,
     table_from_span_cells,
     table_to_tsv_lines,
 )
+from plugin.tests.testing_utils import png_bytes
 
 
 def test_detect_vision_input_format_pdf_magic():
@@ -32,6 +34,58 @@ def test_detect_vision_input_format_pdf_magic():
     assert detect_vision_input_format(b"%PDF-1.4", {"format": "image"}) == "image"
     assert detect_vision_input_format(b"not-pdf", {"format": "pdf"}) == "pdf"
     assert detect_vision_input_format(b"%PDF", {"format": "auto"}) == "pdf"
+
+
+def _png_phys(data: bytes) -> tuple[int, int, int] | None:
+    pos = 8
+    while pos + 12 <= len(data):
+        length = int.from_bytes(data[pos : pos + 4], "big")
+        kind = data[pos + 4 : pos + 8]
+        body = data[pos + 8 : pos + 8 + length]
+        if kind == b"pHYs" and length == 9:
+            return int.from_bytes(body[0:4], "big"), int.from_bytes(body[4:8], "big"), body[8]
+        pos += 12 + length
+    return None
+
+
+def _jpeg_jfif_density(data: bytes) -> tuple[int, int, int] | None:
+    pos = 2
+    while pos + 4 <= len(data) and data[pos] == 0xFF:
+        marker = data[pos + 1]
+        if marker == 0xDA:
+            return None
+        seglen = int.from_bytes(data[pos + 2 : pos + 4], "big")
+        payload = data[pos + 4 : pos + 2 + seglen]
+        if marker == 0xE0 and payload[:5] == b"JFIF\0" and len(payload) >= 12:
+            return payload[7], int.from_bytes(payload[8:10], "big"), int.from_bytes(payload[10:12], "big")
+        pos += 2 + seglen
+    return None
+
+
+def _jpeg_with_jfif(units: int, xdensity: int, ydensity: int) -> bytes:
+    payload = b"JFIF\0\x01\x01" + bytes((units,)) + xdensity.to_bytes(2, "big") + ydensity.to_bytes(2, "big") + b"\x00\x00"
+    app0 = b"\xff\xe0" + (len(payload) + 2).to_bytes(2, "big") + payload
+    return b"\xff\xd8" + app0 + b"\xff\xda\x00\x08scan\xff\xd9"
+
+
+def test_neutral_ocr_image_bytes_stamps_png_and_jpeg_at_72_dpi():
+    png = png_bytes(8, 4)
+    stamped_png = neutral_ocr_image_bytes(png)
+    assert _png_phys(stamped_png) == (2835, 2835, 1)
+    assert stamped_png != png
+
+    low = _jpeg_with_jfif(1, 2, 2)
+    high = _jpeg_with_jfif(1, 300, 300)
+    assert _jpeg_jfif_density(neutral_ocr_image_bytes(low)) == (1, 72, 72)
+    assert _jpeg_jfif_density(neutral_ocr_image_bytes(high)) == (1, 72, 72)
+
+    bare = b"\xff\xd8\xff\xda\x00\x08scan\xff\xd9"
+    assert _jpeg_jfif_density(neutral_ocr_image_bytes(bare)) == (1, 72, 72)
+
+    pdf = b"%PDF-1.4 fake"
+    assert neutral_ocr_image_bytes(pdf) is pdf
+    junk = b"not-an-image"
+    assert neutral_ocr_image_bytes(junk) is junk
 
 
 def test_removed_vision_keys_in_config_do_not_block_other_vision_settings(tmp_path):

@@ -31,6 +31,7 @@ from plugin.vision.vision_common import (
     docling_too_old,
     error_result,
     is_css_inline_import_error,
+    neutral_ocr_image_bytes,
     normalize_coord_origin,
     ocr_module_package,
     ok_result,
@@ -355,6 +356,10 @@ def _convert_image_bytes(image: Any, params: dict[str, Any]) -> Any:
         raise ValueError("image must be raw bytes")
 
     input_format = detect_vision_input_format(image, params)
+    # Script-supplied images skip the host export stamp; bound DPI here so a
+    # tiny or huge tag cannot blow up _ImagePageBackend.get_size.
+    if input_format != "pdf":
+        image = neutral_ocr_image_bytes(bytes(image))
     norm = DoclingPipelineParams.from_params(params, input_format=input_format)
     converter = _get_docling_converter(norm)
     base_models = importlib.import_module("docling.datamodel.base_models")

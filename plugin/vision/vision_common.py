@@ -10,6 +10,8 @@ from dataclasses import dataclass
 import logging
 import math
 import re
+import struct
+import zlib
 from typing import Any
 
 from plugin.framework.constants import TESSERACT_PROGRAMS
@@ -44,6 +46,16 @@ VISION_IMAGE_MAX_BYTES = 15 * 1024 * 1024
 
 # PDF magic so corpus / nearby-file bytes can skip the image OCR raster path.
 _PDF_MAGIC = b"%PDF"
+
+# Docling sizes an image page as pixels * 72 / dpi (_ImagePageBackend.get_size in
+# docling/backend/image_backend.py). 72 DPI makes one pixel one point, so
+# regions[].box stay in pixels of the exported image and OCR scale 3 cannot
+# inflate a low-DPI crop into a huge bitmap. PNG pHYs is pixels per metre;
+# 2835 is the integer Pillow and LibreOffice write for 72 DPI.
+_OCR_EXPORT_DPI = 72
+_OCR_PNG_PPM = 2835
+_PNG_SIG = b"\x89PNG\r\n\x1a\n"
+_JFIF_APP0 = b"JFIF\0"
 
 # Config keys merged from Settings → vision.* before template param overrides.
 VISION_CONFIG_KEYS = ("ocr_backend", "quality", "images_scale", "text_score", "force_full_page_ocr", "document_timeout", "artifacts_path", "delete_image_after_insert")
@@ -212,6 +224,97 @@ def resolve_engine(params: dict[str, Any]) -> str:
     if engine not in ENGINES:
         raise ValueError(f"Unknown vision engine {engine!r}; expected one of {sorted(ENGINES)}")
     return engine
+
+
+def _png_chunk(kind: bytes, body: bytes) -> bytes:
+    crc = zlib.crc32(kind + body) & 0xFFFFFFFF
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+
+
+def _neutral_png_bytes(data: bytes) -> bytes:
+    """Replace or insert a 72 DPI pHYs chunk; return *data* unchanged if the PNG walk fails."""
+    pos = len(_PNG_SIG)
+    chunks: list[tuple[bytes, bytes]] = []
+    saw_iend = False
+    while pos + 12 <= len(data):
+        length = int.from_bytes(data[pos : pos + 4], "big")
+        kind = data[pos + 4 : pos + 8]
+        end = pos + 12 + length
+        if end > len(data):
+            return data
+        body = data[pos + 8 : pos + 8 + length]
+        crc = int.from_bytes(data[pos + 8 + length : end], "big")
+        if (zlib.crc32(kind + body) & 0xFFFFFFFF) != crc:
+            return data
+        if not chunks and kind != b"IHDR":
+            return data
+        if kind != b"pHYs":
+            chunks.append((kind, body))
+        pos = end
+        if kind == b"IEND":
+            saw_iend = True
+            break
+    if not chunks or not saw_iend:
+        return data
+    phys = struct.pack(">IIB", _OCR_PNG_PPM, _OCR_PNG_PPM, 1)
+    out = [_PNG_SIG]
+    for kind, body in chunks:
+        out.append(_png_chunk(kind, body))
+        if kind == b"IHDR":
+            out.append(_png_chunk(b"pHYs", phys))
+    return b"".join(out)
+
+
+def _neutral_jpeg_bytes(data: bytes) -> bytes:
+    """Set JFIF density to 72 DPI, inserting APP0 when the file has none.
+
+    Returns *data* unchanged if the marker walk fails.
+    """
+    if len(data) < 4:
+        return data
+    out = [data[:2]]
+    pos = 2
+    end_pos = len(data)
+    saw_jfif = False
+    while True:
+        if pos + 2 > end_pos or data[pos] != 0xFF:
+            return data
+        marker = data[pos + 1]
+        if marker == 0xFF:
+            return data
+        if marker == 0xDA:
+            if not saw_jfif:
+                out.insert(
+                    1,
+                    b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x01"
+                    + struct.pack(">HH", _OCR_EXPORT_DPI, _OCR_EXPORT_DPI)
+                    + b"\x00\x00",
+                )
+            out.append(data[pos:])
+            return b"".join(out)
+        if pos + 4 > end_pos:
+            return data
+        seg_len = int.from_bytes(data[pos + 2 : pos + 4], "big")
+        seg_end = pos + 2 + seg_len
+        if seg_len < 2 or seg_end > end_pos:
+            return data
+        payload = data[pos + 4 : seg_end]
+        if marker == 0xE0 and payload.startswith(_JFIF_APP0) and len(payload) >= 12:
+            payload = payload[:7] + b"\x01" + struct.pack(">HH", _OCR_EXPORT_DPI, _OCR_EXPORT_DPI) + payload[12:]
+            out.append(bytes((0xFF, marker)) + (len(payload) + 2).to_bytes(2, "big") + payload)
+            saw_jfif = True
+        else:
+            out.append(data[pos:seg_end])
+        pos = seg_end
+
+
+def neutral_ocr_image_bytes(data: bytes) -> bytes:
+    """Stamp PNG pHYs or JPEG JFIF density at 72 DPI; leave PDF and other bytes unchanged."""
+    if data.startswith(_PNG_SIG):
+        return _neutral_png_bytes(data)
+    if data[:2] == b"\xff\xd8":
+        return _neutral_jpeg_bytes(data)
+    return data
 
 
 def detect_vision_input_format(data: Any, params: dict[str, Any] | None = None) -> str:

@@ -25,6 +25,7 @@ from plugin.vision.vision_common import (
     VISION_IMAGE_MAX_BYTES,
     error_result,
     merge_vision_params,
+    neutral_ocr_image_bytes,
 )
 from plugin.writer.images.image_tools import export_graphic_object_to_bytes
 
@@ -91,7 +92,9 @@ def resolve_vision_image(ctx: Any, doc: Any, image_name: str, graphic: Any | Non
             code="IMAGE_NOT_FOUND",
             details={"image_name": image_name},
         )
-    return graphic_obj, image_bytes
+    # Bake stores the scratch page as the file resolution, and a passthrough JPEG
+    # keeps its JFIF density. 72 DPI keeps Docling's page in pixels of this export.
+    return graphic_obj, neutral_ocr_image_bytes(image_bytes)
 
 
 def _validate_helper(helper: str) -> str:

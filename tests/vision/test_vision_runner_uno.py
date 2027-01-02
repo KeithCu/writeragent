@@ -292,7 +292,12 @@ def test_resolve_vision_image_jpeg_passthrough_and_quality_85_uno(ctx: Any, doc:
         doc.getCurrentController().select(graphic)
 
         obj, exported = resolve_vision_image(ctx, doc, "")
-        assert exported == jpg_bytes
+        # Pixel scan is the original JPEG; JFIF density is rewritten to 72 DPI.
+        assert exported[exported.index(b"\xff\xda") :] == jpg_bytes[jpg_bytes.index(b"\xff\xda") :]
+        jfif = next(payload for marker, payload in _jpeg_segments(exported) if marker == 0xE0 and payload[:5] == b"JFIF\0")
+        assert jfif[7] == 1
+        assert int.from_bytes(jfif[8:10], "big") == 72
+        assert int.from_bytes(jfif[10:12], "big") == 72
 
         default_dqt = next(payload for marker, payload in _jpeg_segments(jpg_bytes) if marker == 0xDB)
         fallback = export_graphic_object_to_bytes(ctx, obj, jpeg_fallback_max_bytes=1)
