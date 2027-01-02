@@ -28,6 +28,7 @@ from .calc_functions_util import (
     calc_iso_ceiling,
     map_number_args,
     date_part,
+    time_part,
     ILLEGAL_ARGUMENT_NAN,
     CalcErrorValue,
     CalcErrorToken,
@@ -153,6 +154,7 @@ __all__ = [
     "min_or_zero",
     "mina",
     "minifs",
+    "minute",
     "minverse",
     "mirr",
     "mmult",
@@ -827,6 +829,12 @@ def lognormdist(x: Any, mean: Any, stdev: Any, c: Any = 1) -> float:
     else:
         res = math.exp(-0.5 * z * z) / (x_val * s * math.sqrt(2.0 * math.pi))
     return finite_or_nan(res)
+
+
+@propagate_errors
+def minute(serial: Any) -> float:
+    """MINUTE of a time serial, or of text Calc reads as a time or number."""
+    return time_part(serial, "minute")
 
 
 @propagate_errors
