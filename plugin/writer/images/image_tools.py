@@ -933,14 +933,22 @@ def _store_graphic_to_bytes(gp: Any, graphic: Any, mime: str) -> bytes:
             pass
 
 
-# export_graphic_object_to_bytes raises RuntimeError when the context, ServiceManager
-# or GraphicProvider is missing. The checks are explicit raises, not assert, because
-# python -O strips asserts and the failure would surface later as an unclear AttributeError.
+MIRROR_PROPS = ("HoriMirroredOnEvenPages", "HoriMirroredOnOddPages", "VertMirrored")
+
+
+def is_at_page(graphic: Any) -> bool:
+    """True when graphic is anchored AT_PAGE."""
+    return visual_helpers.anchor_type_index(visual_helpers.safe_get_property(graphic, "AnchorType")) == 2
+
+
 def _writer_anchor_page(doc: Any, obj: Any) -> int | None:
-    """1-based page number of a Writer graphic's anchor, or None if unavailable."""
-    page_no = visual_helpers.safe_get_property(obj, "AnchorPageNo")
-    if isinstance(page_no, int) and not isinstance(page_no, bool) and page_no > 0:
-        return page_no
+    """1-based physical page number of a Writer graphic's anchor, or None if unavailable."""
+    # LibreOffice keeps a stale AnchorPageNo after changing away from AT_PAGE
+    # (SwFormatAnchor::PutValue, sw/source/core/layout/atrfrm.cxx:1827).
+    if is_at_page(obj):
+        page_no = visual_helpers.safe_get_property(obj, "AnchorPageNo")
+        if isinstance(page_no, int) and not isinstance(page_no, bool) and page_no > 0:
+            return page_no
     anchor = uno_read(lambda: obj.getAnchor(), None)
     ctrl = uno_read(lambda: doc.getCurrentController(), None)
     vc = uno_read(lambda: ctrl.getViewCursor(), None) if ctrl is not None else None
@@ -958,14 +966,15 @@ def writer_mirror_axes(doc: Any, obj: Any) -> tuple[bool, bool]:
 
     Writer swaps Left/Right or Top/Bottom when applying ``GraphicCrop`` to a mirrored picture
     (``sw/source/core/graphic/ndgrf.cxx:795-808``). When ``HoriMirroredOnEvenPages`` and
-    ``HoriMirroredOnOddPages`` differ, the anchor's page number picks which flag applies
-    (``sw/source/core/doc/notxtfrm.cxx:373``, ``sw/source/core/graphic/grfatr.cxx:43-55``).
+    ``HoriMirroredOnOddPages`` differ, the anchor's physical page number picks which flag
+    applies (``OnRightPage()`` in ``sw/source/core/graphic/ndgrf.cxx:753``,
+    ``sw/source/core/inc/frame.hxx:757``, ``sw/source/core/graphic/grfatr.cxx:43-55``).
     Draw, Impress, and Calc shapes lack these properties and keep unswapped crop edges
     (``svx/source/svdraw/svdograf.cxx:509-517``).
     """
-    h_even = bool(visual_helpers.safe_get_property(obj, "HoriMirroredOnEvenPages", False))
-    h_odd = bool(visual_helpers.safe_get_property(obj, "HoriMirroredOnOddPages", False))
-    mirror_v = bool(visual_helpers.safe_get_property(obj, "VertMirrored", False))
+    h_even, h_odd, mirror_v = (
+        bool(visual_helpers.safe_get_property(obj, prop, False)) for prop in MIRROR_PROPS
+    )
     if h_even == h_odd:
         return h_odd, mirror_v
     page = _writer_anchor_page(doc, obj)
@@ -974,6 +983,9 @@ def writer_mirror_axes(doc: Any, obj: Any) -> tuple[bool, bool]:
     return (h_even if page % 2 == 0 else h_odd), mirror_v
 
 
+# export_graphic_object_to_bytes raises RuntimeError when the context, ServiceManager
+# or GraphicProvider is missing. The checks are explicit raises, not assert, because
+# python -O strips asserts and the failure would surface later as an unclear AttributeError.
 def export_graphic_object_to_bytes(
     ctx: Any,
     obj: Any,
@@ -1010,8 +1022,7 @@ def export_graphic_object_to_bytes(
     if gp is None:
         raise RuntimeError("export_graphic_object_to_bytes: GraphicProvider is missing")
     if visible_only and not any(
-        bool(visual_helpers.safe_get_property(obj, prop, False))
-        for prop in ("HoriMirroredOnEvenPages", "HoriMirroredOnOddPages", "VertMirrored")
+        bool(visual_helpers.safe_get_property(obj, prop, False)) for prop in MIRROR_PROPS
     ):
         crop = visual_helpers.safe_get_property(obj, "GraphicCrop")
         actual_size = visual_helpers.safe_get_property(obj, "ActualSize")

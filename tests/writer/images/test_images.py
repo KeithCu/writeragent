@@ -1417,6 +1417,7 @@ def test_image_crop_and_highlight_uses_mirrored_crop_edges(h_even, h_odd, vert, 
         "HoriMirroredOnEvenPages": h_even,
         "HoriMirroredOnOddPages": h_odd,
         "VertMirrored": vert,
+        "AnchorType": 2,
         "AnchorPageNo": page_no,
     }
     obj.getPropertyValue.side_effect = props.get

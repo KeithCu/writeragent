@@ -596,11 +596,6 @@ class ImageListNearbyFiles(ToolWriterImageBase):
 # ------------------------------------------------------------------
 
 
-def _is_at_page(graphic: Any) -> bool:
-    """True when graphic is anchored AT_PAGE."""
-    return visual_helpers.anchor_type_index(visual_helpers.safe_get_property(graphic, "AnchorType")) == 2
-
-
 def _paragraph_index_for(
     doc_svc: Any,
     anchor: Any,
@@ -688,7 +683,7 @@ class ImageList(ToolWriterImageBase):
                         except Exception as exc:
                             reraise_if_disposed(exc)
                     elif is_writer:
-                        if _is_at_page(graphic):
+                        if image_tools.is_at_page(graphic):
                             page_no = visual_helpers.safe_get_property(graphic, "AnchorPageNo", 0)
                             try:
                                 p = int(page_no)
@@ -1195,7 +1190,7 @@ class ImageCropAndHighlight(ToolWriterImageBase):
         try:
             width_px, height_px = visual_helpers.pixel_size(source)
             try:
-                if crop is not None and (crop.Left > 0 or crop.Top > 0 or crop.Right > 0 or crop.Bottom > 0):
+                if image_mark.has_positive_crop(crop):
                     mirror_h, mirror_v = image_tools.writer_mirror_axes(ctx.doc, obj)
                 else:
                     mirror_h = mirror_v = False
@@ -1237,7 +1232,16 @@ class ImageCropAndHighlight(ToolWriterImageBase):
             return _invalid_param_error(str(e))
 
         def _mutate() -> dict[str, Any] | None:
+            saved_flips = [
+                (prop, bool(visual_helpers.safe_get_property(obj, prop, False)))
+                for prop in image_tools.MIRROR_PROPS
+                if visual_helpers.has_uno_property(obj, prop)
+            ]
             obj.setPropertyValue("Graphic", baked)
+            # ReRead resets the mirror attribute (sw/source/core/doc/DocumentContentOperationsManager.cxx:3333-3336).
+            for prop, value in saved_flips:
+                if value and not visual_helpers.safe_set_property(obj, prop, value):
+                    return self._tool_error("Failed to restore image flip.", code="SET_FLIP_FAILED")
             # The old crop referred to the old picture; the region is already cut out of the new one.
             if visual_helpers.has_uno_property(obj, "GraphicCrop"):
                 if not visual_helpers.safe_set_property(obj, "GraphicCrop", GraphicCrop()):

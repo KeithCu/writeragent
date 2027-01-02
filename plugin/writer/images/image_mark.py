@@ -111,6 +111,11 @@ def _measured_size(actual_size: Any, graphic: Any) -> tuple[int, int] | None:
     return int(actual_size.Width), int(actual_size.Height)
 
 
+def has_positive_crop(crop: Any) -> bool:
+    """True when *crop* trims at least one edge (negative values only pad)."""
+    return crop is not None and (crop.Left > 0 or crop.Top > 0 or crop.Right > 0 or crop.Bottom > 0)
+
+
 def visible_region(
     crop: Any,
     actual_size: Any,
@@ -132,7 +137,7 @@ def visible_region(
     (``sw/source/core/graphic/ndgrf.cxx:795-808``), so swap them back to locate the visible pixels
     inside the raw, unmirrored *graphic*."""
     width_px, height_px = visual_helpers.pixel_size(graphic)
-    if crop is None or not (crop.Left > 0 or crop.Top > 0 or crop.Right > 0 or crop.Bottom > 0):
+    if not has_positive_crop(crop):
         return 0, 0, width_px, height_px
     measured = _measured_size(actual_size, graphic)
     if measured is None:

@@ -321,10 +321,6 @@ class UnsupportedResultTypeError(ValueError):
     """The result holds a value of a type that has no wire form (an instance, a module, a matplotlib artist)."""
 
 
-def _too_many_items_error(count: int) -> ValueError:
-    return ValueError(f"Result has too many items ({count:,}; limit is {_MAX_ITERATOR_ITEMS:,}).")
-
-
 def to_wire(
     obj: Any,
     *,
@@ -432,8 +428,6 @@ def to_wire(
                 if isinstance(val, (set, frozenset)):
                     elements = [_walk(item, depth + 1, is_packing_root=True) for item in val]
                     return _set_or_list(val, elements)
-                if isinstance(val, (list, tuple)) and len(val) > _MAX_ITERATOR_ITEMS:
-                    raise _too_many_items_error(len(val))
                 if isinstance(val, list):
                     rebuilt_list = [_walk(item, depth + 1, is_packing_root=False) for item in val]
                     if is_packing_root and not _tree_blocks_grid_pack(rebuilt_list):
@@ -513,8 +507,6 @@ def to_wire(
                         "Use itertools.islice to take part of it."
                     )
                 return _walk(items, depth + 1, is_packing_root)
-            if len(seq) > _MAX_ITERATOR_ITEMS:
-                raise _too_many_items_error(len(seq))
             return _walk(list(seq), depth + 1, is_packing_root)
 
         converted_scalar = _temporal_cell_to_stdlib(val, pd_mod)
