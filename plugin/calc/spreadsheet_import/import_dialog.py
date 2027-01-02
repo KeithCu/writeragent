@@ -12,6 +12,7 @@ from typing import Any, Literal, TYPE_CHECKING
 
 from plugin.calc.address_utils import format_address, parse_address
 from plugin.calc.bridge import CalcBridge
+from plugin.calc.manipulator import not_editable_user_text
 from plugin.calc.spreadsheet_import.pipeline import run_sheet_conversion
 from plugin.chatbot.dialogs import (
     DismissDialogListener,
@@ -155,8 +156,12 @@ def show_import_dialog(ctx: Any, frame: Any = None) -> None:
                     )
                     dlg.endDialog(1)
                 except Exception as e:
-                    log.exception("Sheet conversion failed inside dialog")
-                    msgbox(ctx, _("Error"), _("Conversion failed: {0}").format(e))
+                    user_text = not_editable_user_text(e)
+                    if user_text is not None:
+                        msgbox(ctx, _("Error"), user_text)
+                    else:
+                        log.exception("Sheet conversion failed inside dialog")
+                        msgbox(ctx, _("Error"), _("Conversion failed: {0}").format(e))
                     dlg.endDialog(0)
 
         run_dialog_with_listeners(dlg, _OkListener(), DismissDialogListener(dlg, 0))

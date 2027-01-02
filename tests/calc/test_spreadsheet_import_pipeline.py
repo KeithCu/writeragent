@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from plugin.calc.calc_utils import restore_copied_formulas
 from plugin.calc.python.formula_edit import PyFormula
 from plugin.calc.spreadsheet_import.pipeline import (
     _unique_sheet_name,
@@ -18,7 +19,16 @@ from plugin.calc.spreadsheet_import.pipeline import (
     run_sheet_conversion,
     selection_range_address,
 )
+from plugin.framework.errors import CalcError
 from tests.doc_stubs import CalcDocStub, CalcSheetStub, CalcSheetsStub
+
+
+def _stub_copy_refs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CalcDocStub lacks FormulaParser/NamedRanges/ConditionalFormats; keep formula restore only."""
+    monkeypatch.setattr(
+        "plugin.calc.spreadsheet_import.preserve.restore_copied_sheet_refs",
+        lambda _doc, src, dst, *, retarget_self=True: (restore_copied_formulas(src, dst, retarget_self=retarget_self), []),
+    )
 
 
 def test_fetch_actual_values_bulk_read():
@@ -26,13 +36,28 @@ def test_fetch_actual_values_bulk_read():
     sheet.getCellRangeByPosition.return_value.getDataArray.return_value = (
         ("Q1 2026", 0.0, "", None),
     )
+    sheet.getCellByPosition.return_value.getError.return_value = 0
     addresses = ["A1", "B1", "C1", "D1"]
 
     res = fetch_actual_values(sheet, addresses)
 
     assert res == {"A1": "Q1 2026", "B1": 0.0, "C1": "", "D1": None}
     sheet.getCellRangeByPosition.assert_called_once_with(0, 0, 3, 0)
-    sheet.getCellByPosition.assert_not_called()
+    # Only the None entry queries getError; non-None cells stay on the bulk fast path.
+    sheet.getCellByPosition.assert_called_once_with(3, 0)
+
+
+def test_fetch_actual_values_resolves_formula_error_codes():
+    sheet = MagicMock()
+    sheet.getCellRangeByPosition.return_value.getDataArray.return_value = (
+        (None, None, None, None),
+    )
+    errors = {(0, 0): 532, (1, 0): 519, (2, 0): 32767, (3, 0): 0}
+    sheet.getCellByPosition.side_effect = lambda c, r: SimpleNamespace(getError=lambda: errors[(c, r)])
+
+    res = fetch_actual_values(sheet, ["A1", "B1", "C1", "D1"])
+
+    assert res == {"A1": "#DIV/0!", "B1": "#VALUE!", "C1": "#N/A", "D1": None}
 
 
 def test_fetch_actual_values_empty():
@@ -48,7 +73,8 @@ def test_unique_sheet_name():
     assert _unique_sheet_name(sheets, "OtherSheet") == "OtherSheet"
 
 
-def test_run_sheet_conversion_unique_target_sheet():
+def test_run_sheet_conversion_unique_target_sheet(monkeypatch):
+    _stub_copy_refs(monkeypatch)
     sheet1 = CalcSheetStub("Sheet1", data=[[10.0]])
     existing_py_import = CalcSheetStub("PythonImport")
     doc = CalcDocStub(sheets=[sheet1, existing_py_import], active_sheet="Sheet1")
@@ -99,6 +125,7 @@ def _verify_sheet_and_doc(monkeypatch, c1_formula: str):
 
 
 def test_run_sheet_conversion_restores_formula_on_verification_failure(monkeypatch):
+    _stub_copy_refs(monkeypatch)
     # A1=10.0, B1="=ABS(A1)" (cached 999.0 -> fails), C1="=ABS(A1)" (cached 10.0 -> passes).
     sheet1, doc = _verify_sheet_and_doc(monkeypatch, "=ABS(A1)")
     monkeypatch.setattr(
@@ -123,6 +150,7 @@ def test_run_sheet_conversion_restores_formula_on_verification_failure(monkeypat
 
 
 def test_run_sheet_conversion_re_verifies_after_restore(monkeypatch):
+    _stub_copy_refs(monkeypatch)
     # Pass 1: B1 mismatches and is restored; C1 passes on pass 1 (10.0) but mismatches on pass 2 (20.0)
     # after B1's restore triggers recalculation, so C1 is also restored.
     sheet1, doc = _verify_sheet_and_doc(monkeypatch, "=ABS(B1)")
@@ -169,6 +197,7 @@ def _labeled_sheet_and_doc(monkeypatch, *, selection: str = "A1:C2", formula: st
 
 
 def test_run_sheet_conversion_shared_mode_omits_input_names(monkeypatch):
+    _stub_copy_refs(monkeypatch)
     monkeypatch.setattr("plugin.calc.spreadsheet_import.pipeline.python_session_mode", lambda: "shared")
     sheet1, doc = _labeled_sheet_and_doc(monkeypatch)
 
@@ -182,6 +211,7 @@ def test_run_sheet_conversion_shared_mode_omits_input_names(monkeypatch):
 
 
 def test_run_sheet_conversion_isolated_selection_reads_headers_outside_selection(monkeypatch):
+    _stub_copy_refs(monkeypatch)
     monkeypatch.setattr("plugin.calc.spreadsheet_import.pipeline.python_session_mode", lambda: "isolated")
     sheet1, doc = _labeled_sheet_and_doc(monkeypatch, selection="C2:C2")
 
@@ -195,6 +225,7 @@ def test_run_sheet_conversion_isolated_selection_reads_headers_outside_selection
 
 
 def test_run_sheet_conversion_shared_mode_writes_if_block_without_names(monkeypatch):
+    _stub_copy_refs(monkeypatch)
     monkeypatch.setattr("plugin.calc.spreadsheet_import.pipeline.python_session_mode", lambda: "shared")
     sheet1, doc = _labeled_sheet_and_doc(monkeypatch, formula="=IF(A2>B2;ABS(A2);B2)")
 
@@ -213,6 +244,7 @@ def test_run_sheet_conversion_shared_mode_writes_if_block_without_names(monkeypa
 
 
 def test_run_sheet_conversion_statements_false_keeps_one_expression(monkeypatch):
+    _stub_copy_refs(monkeypatch)
     monkeypatch.setattr("plugin.calc.spreadsheet_import.pipeline.python_session_mode", lambda: "shared")
     sheet1, doc = _labeled_sheet_and_doc(monkeypatch, formula="=IF(A2>B2;ABS(A2);B2)")
 
@@ -232,3 +264,37 @@ def test_run_sheet_conversion_statements_false_keeps_one_expression(monkeypatch)
     assert parsed is not None
     assert "if data[0] > data[1]:" not in parsed.code
     assert parsed.code == "np.abs(calc.num(data[0], 1)) if data[0] > data[1] else data[1]"
+
+
+def test_run_sheet_conversion_refuses_read_only_doc(monkeypatch):
+    sheet1 = CalcSheetStub("Sheet1", data=[[10.0]])
+    doc = CalcDocStub(sheets=[sheet1], active_sheet="Sheet1")
+    monkeypatch.setattr(doc, "isReadonly", lambda: True)
+
+    with pytest.raises(CalcError) as exc_info:
+        run_sheet_conversion(doc, sheet1, output_mode="in_place", verify=False)
+
+    assert exc_info.value.code == "READ_ONLY"
+
+
+def test_run_sheet_conversion_in_place_checks_protected_sheet(monkeypatch):
+    sheet1 = CalcSheetStub("Sheet1", data=[[-5.0, 5.0], [1.0, 2.0]])
+    sheet1.getCellByPosition(1, 0).setFormula("=ABS(A1)")
+    doc = CalcDocStub(sheets=[sheet1], active_sheet="Sheet1")
+    monkeypatch.setattr(sheet1, "isProtected", lambda: True)
+
+    checked: list[object] = []
+
+    def _refuse_locked(_doc, *, cell_range=None, allow_unlocked=True):
+        if cell_range is not None:
+            checked.append(cell_range)
+            raise CalcError("protected", code="CELLS_PROTECTED")
+
+    monkeypatch.setattr("plugin.calc.spreadsheet_import.pipeline.check_editable", _refuse_locked)
+
+    with pytest.raises(CalcError) as exc_info:
+        run_sheet_conversion(doc, sheet1, output_mode="in_place", vectorize=False, verify=False)
+
+    assert exc_info.value.code == "CELLS_PROTECTED"
+    assert len(checked) == 1
+    assert sheet1.getCellByPosition(1, 0).getFormula() == "=ABS(A1)"

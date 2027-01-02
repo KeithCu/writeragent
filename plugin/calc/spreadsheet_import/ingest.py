@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 from plugin.calc.address_utils import A1_CELL_RE, format_address, format_range, split_sheet_prefix
 from plugin.calc.bridge import used_range_address
-from plugin.calc.error_detector import is_calc_error_display
+from plugin.calc.error_detector import ErrorDetector, is_calc_error_display
 from plugin.calc.python.cell_discovery import is_py_formula_text
 from plugin.calc.python.formula_edit import normalize_formula_string
 from plugin.calc.spreadsheet_import.graph import attach_graph_to_model
@@ -39,12 +39,20 @@ def _local_refs(formula_upper: str, sheet_upper: str) -> list[str]:
     return [f"{col}{row}" for col, row in A1_CELL_RE.findall(masked)]
 
 
-def classify_cell(raw_val: Any, raw_formula: str, is_formula: Callable[[], bool] | None = None) -> tuple[CellType, Any, str | None]:
+def classify_cell(
+    raw_val: Any,
+    raw_formula: str,
+    is_formula: Callable[[], bool] | None = None,
+    error_display: Callable[[], str | None] | None = None,
+) -> tuple[CellType, Any, str | None]:
     """Classify one cell from bulk ``getDataArray`` / ``getFormulaArray`` entries.
 
     ``is_formula`` asks the sheet whether the cell holds a formula. It is called only when the two
     entries cannot tell: a text cell "=B1" and a formula =B1 whose result is the text "=B1" read
     the same in both arrays.
+
+    ``error_display`` resolves the canonical error token for a formula whose ``getDataArray``
+    entry is ``None`` (Calc returns void for every formula error).
 
     Returns ``(type, value, formula)``.
     """
@@ -63,6 +71,10 @@ def classify_cell(raw_val: Any, raw_formula: str, is_formula: Callable[[], bool]
             return "prompt", raw_val, raw_text
         if is_calc_error_display(raw_val) is not None:
             return "error", raw_val, raw_text
+        if raw_val is None and error_display is not None:
+            cell_err = error_display()
+            if cell_err is not None:
+                return "error", cell_err, raw_text
         return "formula", raw_val, raw_text
     if raw_val is not None and raw_val != "":
         return "constant", raw_val, None
@@ -77,10 +89,13 @@ def ingest_from_arrays(
     data_array: Sequence[Sequence[Any]],
     formula_array: Sequence[Sequence[str]],
     is_formula_at: Callable[[int, int], bool] | None = None,
+    error_at: Callable[[int, int], str | None] | None = None,
 ) -> SheetModel:
     """Build a :class:`SheetModel` from mocked or UNO-fetched 2D arrays.
 
-    ``is_formula_at(col, row)`` answers whether a cell holds a formula; see ``classify_cell``.
+    ``is_formula_at(col, row)`` answers whether a cell holds a formula and ``error_at(col, row)``
+    returns the canonical error token when a formula's ``getDataArray`` entry is ``None``; see
+    ``classify_cell``.
     """
     if len(data_array) != len(formula_array):
         raise ValueError("data_array and formula_array row counts differ")
@@ -98,7 +113,8 @@ def ingest_from_arrays(
             abs_col = start_col + col_idx
             address = format_address(abs_col, abs_row)
             ask = (lambda c=abs_col, r=abs_row: is_formula_at(c, r)) if is_formula_at is not None else None
-            cell_type, value, formula = classify_cell(raw_val, raw_formula, ask)
+            ask_err = (lambda c=abs_col, r=abs_row: error_at(c, r)) if error_at is not None else None
+            cell_type, value, formula = classify_cell(raw_val, raw_formula, ask, ask_err)
             cells[address] = CellRecord(address=address, type=cell_type, value=value, formula=formula)
 
     for cell in cells.values():
@@ -123,6 +139,9 @@ def ingest_sheet(sheet: Any, *, range_addr: Any | None = None) -> SheetModel:
     def is_formula_at(col: int, row: int) -> bool:
         return sheet.getCellByPosition(col, row).getType().value == "FORMULA"
 
+    def error_at(col: int, row: int) -> str | None:
+        return ErrorDetector.get_error_type(sheet.getCellByPosition(col, row)).get("code")
+
     return ingest_from_arrays(
         sheet_name=sheet_name,
         start_col=addr.StartColumn,
@@ -130,4 +149,5 @@ def ingest_sheet(sheet: Any, *, range_addr: Any | None = None) -> SheetModel:
         data_array=data_array,
         formula_array=formula_array,
         is_formula_at=is_formula_at,
+        error_at=error_at,
     )
