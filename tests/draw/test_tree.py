@@ -338,6 +338,8 @@ def test_build_shape_tree_control_connector_style_and_custom_type():
     assert tree[0]["control"]["state"] == 0
     assert tree[1]["connected_start"] == {"name": "NodeA", "text": "Alpha"}
     assert tree[1]["connected_end"] == {"name": "NodeB", "text": "Beta"}
+    assert "start_side" not in tree[1]
+    assert "end_side" not in tree[1]
     assert tree[1]["style"]["LineEndName"] == "Arrow"
     assert "LineStartName" not in tree[1]["style"]
     assert tree[2]["style"]["FillColor"] == "#00FF00"
@@ -348,6 +350,32 @@ def test_build_shape_tree_control_connector_style_and_custom_type():
     assert tree[2]["custom_geometry_empty"] is True
     assert tree[3]["custom_shape_type"] == "round-rectangle"
     assert "custom_geometry_empty" not in tree[3]
+
+
+def test_build_shape_tree_connector_sides():
+    shape_a = _Shape("com.sun.star.drawing.TextShape", name="A", text="Start")
+    shape_b = _Shape("com.sun.star.drawing.TextShape", name="B", text="End")
+    explicit = _Shape(
+        "com.sun.star.drawing.ConnectorShape",
+        props={"StartShape": shape_a, "EndShape": shape_b, "StartGluePointIndex": 2, "EndGluePointIndex": 0},
+    )
+    auto_and_custom = _Shape(
+        "com.sun.star.drawing.ConnectorShape",
+        props={"StartShape": shape_a, "EndShape": shape_b, "StartGluePointIndex": -1, "EndGluePointIndex": 4},
+    )
+    unbound = _Shape(
+        "com.sun.star.drawing.ConnectorShape",
+        props={"StartGluePointIndex": 1, "EndGluePointIndex": 3},
+    )
+
+    tree = build_shape_tree(_Shapes([explicit, auto_and_custom, unbound]))
+
+    assert tree[0]["start_side"] == "bottom"
+    assert tree[0]["end_side"] == "top"
+    assert "start_side" not in tree[1]
+    assert "end_side" not in tree[1]
+    assert "start_side" not in tree[2]
+    assert "end_side" not in tree[2]
 
 
 def test_build_shape_tree_geometry_missing_property_degrades():

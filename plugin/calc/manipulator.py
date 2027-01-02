@@ -59,7 +59,6 @@ from plugin.calc.array_formula import CellRect, MAX_ARRAY_CELLS, nests_py_call, 
 from plugin.calc.calc_utils import (
     CELL_CONTENT_FLAGS,
     CELL_FLAG_FORMULA,
-    REF_SHEET_DELETED,
     NumberFormatCategories,
     PreserveCalcView,
     elapsed_format_key,
@@ -68,7 +67,7 @@ from plugin.calc.calc_utils import (
     source_ref_sheet,
 )
 from plugin.calc.error_detector import formula_error_cells
-from plugin.calc.formula_dialect import FormulaDialects, make_cell_address
+from plugin.calc.formula_dialect import FormulaDialects, REF_SHEET_DELETED, make_cell_address
 from plugin.calc.formula_fill import expand_single_formula, repeated_formula_columns
 from plugin.calc.inspector import CellInspector, WIRE_TEMPORAL_TYPES, is_array_formula_text, text_needs_write_apostrophe
 from plugin.calc.python.addin_values import accepts_returned_any, is_failed_run_text

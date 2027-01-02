@@ -973,7 +973,7 @@ def test_insert_html_fragment_finds_added_picture_without_comparing_every_pair()
     cursor.insertDocumentFromURL.side_effect = lambda *_args: idents.insert(10, 99)
 
     with (
-        patch.object(html_import, "store_imported_pictures", side_effect=lambda _m, added, **_kw: [p.ident for p in added]),
+        patch.object(html_import, "store_imported_pictures", side_effect=lambda added, **_kw: [p.ident for p in added]),
         patch.object(html_import, "in_header_footer", return_value=False),
     ):
         assert insert_html_fragment_at_cursor(cursor, "<p>x</p>", model=model) == [99]

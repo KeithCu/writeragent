@@ -1338,3 +1338,99 @@ def test_table_structure_tools_warn_on_zeroed_word_totals():
     res_tr = TableDelete().execute(SimpleNamespace(doc=doc_tr, ctx=_uno_ctx_for(doc_tr)), name="T")
     assert res_tr["status"] == "ok" and res_tr["tracked"] is True
     fields_tr.refresh.assert_not_called()
+
+
+def test_insert_band_unchanged_reports_error_and_rolls_back():
+    """A silent no-op row or column insert raises TABLE_BAND_NOT_INSERTED, leaves no undo step, and rolls back formula rewrites."""
+
+    class _RollbackUndoManager(FakeUndoManager):
+        def __init__(self, on_undo):
+            super().__init__(titles=["prior"], drop_empty=True)
+            self._on_undo = on_undo
+            self.redo_cleared = 0
+
+        def undo(self):
+            self._on_undo()
+            super().undo()
+
+        def clearRedo(self):
+            self.redo_cleared += 1
+
+    def _run(axis: str, *, with_ref: bool, auto_update: bool, recording: bool = False):
+        src = FakeTable(3, 2, name="Src")
+        band = src.getRows() if axis == "row" else src.getColumns()
+        band.insertByIndex = lambda _idx, _n: None  # LibreOffice ignores DDE table inserts.
+        tables = {"Src": src}
+        formula_state = ["sum <Src.B1:B3>"]
+        formula_writes = []
+        if with_ref:
+            totals = FakeTable(2, 2, name="Totals")
+            orig_get_cell = totals.getCellByName
+
+            def _set_formula(val):
+                formula_writes.append(val)
+                formula_state[0] = "rewritten"
+                um.record()
+
+            ref_cell = SimpleNamespace(
+                CellName="A2",
+                getType=lambda: SimpleNamespace(value="FORMULA"),
+                getFormula=lambda: formula_state[0],
+                setFormula=_set_formula,
+            )
+            totals.getCellByName = lambda name: ref_cell if name == "A2" else orig_get_cell(name)
+            tables["Totals"] = totals
+
+        um = _RollbackUndoManager(lambda: formula_state.__setitem__(0, "sum <Src.B1:B3>"))
+        pres = ["$1,500.50"]
+        word_cell = SimpleNamespace(CellName="B4")
+        word_table = SimpleNamespace(getName=lambda: "Totals")
+        word_field = SimpleNamespace(
+            Content="sum (<B2:B3>)",
+            supportsService=lambda svc: svc == "com.sun.star.text.TextField.TableFormula",
+            getAnchor=lambda: SimpleNamespace(
+                getPropertyValue=lambda prop: word_cell if prop == "Cell" else (word_table if prop == "TextTable" else None)
+            ),
+            getPresentation=lambda _show: pres[0],
+        )
+        fields = MagicMock()
+        fields.createEnumeration.side_effect = lambda: FakeUnoEnum([word_field])
+        fields.refresh.side_effect = lambda: pres.__setitem__(0, "0")
+        settings = SimpleNamespace(FieldAutoUpdate=auto_update)
+        rec_state = [recording]
+        doc = SimpleNamespace(
+            supportsService=lambda svc: svc == "com.sun.star.text.TextDocument",
+            getTextTables=lambda: FakeTables(tables),
+            getTextFields=lambda: fields,
+            getTextSections=lambda: SimpleNamespace(hasElements=lambda: False),
+            getRedlines=lambda: SimpleNamespace(getCount=lambda: 0, createEnumeration=lambda: FakeUnoEnum([])),
+            getUndoManager=lambda: um,
+            getCurrentController=lambda: SimpleNamespace(getPropertyValue=lambda _p: 1),
+            createInstance=lambda svc: settings if svc == "com.sun.star.document.Settings" else None,
+            getPropertyValue=lambda name: rec_state[0] if name == "RecordChanges" else None,
+            setPropertyValue=lambda name, val: rec_state.__setitem__(0, bool(val)) if name == "RecordChanges" else None,
+        )
+        res = ManageTableStructure().execute_safe(
+            SimpleNamespace(doc=doc), action="insert", axis=axis, name="Src", index=0
+        )
+        return res, um, fields, formula_state[0], formula_writes
+
+    for axis in ("row", "column"):
+        for recording in (False, True):
+            res, um, fields, _formula, writes = _run(axis, with_ref=False, auto_update=True, recording=recording)
+            assert res["status"] == "error" and res["code"] == "TABLE_BAND_NOT_INSERTED", (axis, recording, res)
+            assert axis in res["message"] and "Src" in res["message"] and "DDE" in res["message"], res
+            assert "now 0" not in res["message"], res
+            assert list(um.getAllUndoActionTitles()) == ["prior"], (axis, recording)
+            assert um.undone == 0 and um.redo_cleared == 0, (axis, recording)
+            assert writes == []
+            fields.refresh.assert_not_called()
+
+    res_ref, um_ref, fields_ref, formula_after, writes_ref = _run("row", with_ref=True, auto_update=True)
+    assert res_ref["status"] == "error" and res_ref["code"] == "TABLE_BAND_NOT_INSERTED", res_ref
+    assert "Totals" in res_ref["message"] and "$1,500.50" in res_ref["message"], res_ref
+    assert writes_ref == ["sum <Src.B1:B3>"]
+    assert formula_after == "sum <Src.B1:B3>"
+    assert list(um_ref.getAllUndoActionTitles()) == ["prior"]
+    assert um_ref.undone == 1 and um_ref.redo_cleared == 1
+    fields_ref.refresh.assert_called_once_with()

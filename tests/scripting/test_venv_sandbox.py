@@ -767,7 +767,6 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Thread-pool fallback (Windows / non-main thread) must write EXECUTION_TIMEOUT before draining."""
-    import time
     from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
     import plugin.scripting.venv.worker_harness as harness
 
@@ -792,17 +791,21 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
     monkeypatch.setattr(harness, "claim_ipc_stdin", lambda: stdin)
     monkeypatch.setattr(harness, "claim_ipc_channel", lambda: stdout)
 
-    start = time.monotonic()
-    write_elapsed: float | None = None
+    events: list[str] = []
     real_write = harness.write_child_ipc_frame
+    real_drain = harness.RUNNER.drain
 
-    def _timed_write(stream: object, payload: object, **kwargs: object) -> None:
-        nonlocal write_elapsed
+    def _recorded_write(stream: object, payload: object, **kwargs: object) -> None:
         if isinstance(payload, dict) and payload.get("status") == "error":
-            write_elapsed = time.monotonic() - start
+            events.append("write_error")
         real_write(stream, payload, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(harness, "write_child_ipc_frame", _timed_write)
+    def _recorded_drain() -> bool:
+        events.append("drain")
+        return real_drain()
+
+    monkeypatch.setattr(harness, "write_child_ipc_frame", _recorded_write)
+    monkeypatch.setattr(harness.RUNNER, "drain", _recorded_drain)
 
     try:
         harness.main()
@@ -811,8 +814,7 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
 
         set_process_role(None)
 
-    assert write_elapsed is not None
-    assert write_elapsed < 1.4
+    assert events == ["write_error", "drain"]
     assert exit_calls == []
     assert RUNNER._pending is None
     stdout.seek(0)
@@ -3004,11 +3006,63 @@ _ISOLATED_SETTINGS_CASES = [
         id="decimal_default_context",
     ),
     pytest.param(
+        (
+            "import decimal\n"
+            "decimal.BasicContext.prec = 3\n"
+            "decimal.BasicContext.traps[decimal.Inexact] = True\n"
+            "result = [decimal.BasicContext.prec, decimal.BasicContext.traps[decimal.Inexact]]"
+        ),
+        "import decimal\nresult = [decimal.BasicContext.prec, decimal.BasicContext.traps[decimal.Inexact]]",
+        [3, True],
+        None,
+        id="decimal_basic_context",
+    ),
+    pytest.param(
+        (
+            "import decimal\n"
+            "decimal.ExtendedContext.prec = 3\n"
+            "decimal.ExtendedContext.traps[decimal.Inexact] = True\n"
+            "result = [decimal.ExtendedContext.prec, decimal.ExtendedContext.traps[decimal.Inexact]]"
+        ),
+        "import decimal\nresult = [decimal.ExtendedContext.prec, decimal.ExtendedContext.traps[decimal.Inexact]]",
+        [3, True],
+        None,
+        id="decimal_extended_context",
+    ),
+    pytest.param(
         "import numpy as np\nnp.seterr(all='raise')\nresult = np.geterr()",
         "import numpy as np\nresult = np.geterr()",
         {"divide": "raise", "over": "raise", "under": "raise", "invalid": "raise"},
         "numpy",
         id="numpy_seterr",
+    ),
+    pytest.param(
+        "import numpy as np\nnp.setbufsize(4096)\nresult = np.getbufsize()",
+        "import numpy as np\nresult = np.getbufsize()",
+        4096,
+        "numpy",
+        id="numpy_setbufsize",
+    ),
+    pytest.param(
+        (
+            "import numpy as np\n"
+            "class Log:\n"
+            "    def write(self, msg): pass\n"
+            "    def __ne__(self, other): raise ValueError('ne')\n"
+            "np.seterrcall(Log())\n"
+            "result = np.geterrcall() is not None"
+        ),
+        "import numpy as np\nresult = np.geterrcall() is not None",
+        True,
+        "numpy",
+        id="numpy_seterrcall",
+    ),
+    pytest.param(
+        "import scipy.special as sc\nsc.seterr(singular='raise')\nresult = sc.geterr()['singular']",
+        "import scipy.special as sc\nresult = sc.geterr()['singular']",
+        "raise",
+        "scipy",
+        id="scipy_special_seterr",
     ),
     pytest.param(
         (
@@ -3182,21 +3236,37 @@ def test_isolated_first_numpy_and_sklearn_import_restore_defaults() -> None:
     pytest.importorskip("sklearn")
     out = _run_fresh_sandbox_script(
         """
-np_first = run("import numpy as np\\nnp.seterr(all='raise')\\nnp.set_printoptions(precision=2)\\nresult = (np.geterr()['divide'], np.get_printoptions()['precision'])")
-np_second = run("import numpy as np\\nresult = (np.geterr()['divide'], np.get_printoptions()['precision'])")
+np_first = run("pd = st = plt = 0\\nimport numpy as np\\nnp.seterr(all='raise')\\nnp.set_printoptions(precision=2)\\nnp.setbufsize(4096)\\nnp.seterrcall(lambda e, f: None)\\nresult = [np.geterr()['divide'], np.get_printoptions()['precision'], np.getbufsize(), np.geterrcall() is not None]")
+np_second = run("import numpy as np\\nresult = [np.geterr()['divide'], np.get_printoptions()['precision'], np.getbufsize(), np.geterrcall() is not None]")
 sk_first = run("import sklearn\\nsklearn.set_config(transform_output='pandas')\\nresult = sklearn.get_config()['transform_output']")
 sk_second = run("import sklearn\\nresult = sklearn.get_config()['transform_output']")
 print(json.dumps({"np_first": np_first, "np_second": np_second, "sk_first": sk_first, "sk_second": sk_second}))
 """
     )
     assert out["np_first"]["status"] == "ok", out["np_first"]
-    assert out["np_first"]["result"] == ["raise", 2]
+    assert out["np_first"]["result"] == ["raise", 2, 4096, True]
     assert out["np_second"]["status"] == "ok", out["np_second"]
-    assert out["np_second"]["result"] == ["warn", 8]
+    assert out["np_second"]["result"] == ["warn", 8, 8192, False]
     assert out["sk_first"]["status"] == "ok", out["sk_first"]
     assert out["sk_first"]["result"] == "pandas"
     assert out["sk_second"]["status"] == "ok", out["sk_second"]
     assert out["sk_second"]["result"] == "default"
+
+
+def test_isolated_first_scipy_special_import_restores_defaults() -> None:
+    """The first isolated cell that imports scipy.special must reset its error settings."""
+    pytest.importorskip("scipy")
+    out = _run_fresh_sandbox_script(
+        """
+first = run("import scipy.stats as st\\nimport scipy.special as sc\\nsc.seterr(singular='raise')\\nresult = sc.geterr()['singular']")
+second = run("import scipy.special as sc\\nresult = sc.geterr()['singular']")
+print(json.dumps({"first": first, "second": second}))
+"""
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["first"]["result"] == "raise"
+    assert out["second"]["status"] == "ok", out["second"]
+    assert out["second"]["result"] == "ignore"
 
 
 @pytest.mark.parametrize(

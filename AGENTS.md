@@ -4,7 +4,7 @@
 
 **Translations:** WriterAgent extracts and translates strings itself (`make extract-strings`; `locales/*.pot` is generated at build). Wrap new user-facing strings in `_()` (`from plugin.framework.i18n import _`), and never use `_` as a variable name (use `_idx`). Agents and subprocesses **must not translate UI strings**, fill `msgstr` values, or edit `.po`/`.pot` catalogs.
 
-**Docs:** After any nontrivial change, **update documentation**. Prefer the **topic doc** under `docs/`; touch `AGENTS.md` only when the change affects many areas or global rules.
+**Docs:** After any nontrivial change, **update documentation**. Prefer the **topic doc** under `docs/`; touch `AGENTS.md` only when the change affects many areas or global rules. When you edit an Open section, check `docs/OPEN.md` (`scripts/generate_open_index.py --check`); `make typecheck` and `make test-bot` do not run that check.
 
 **Complexity:** This codebase is complicated for its size. When asked to build a feature, always find the approach using the **least amount of code** and complexity, reusing or refactoring existing functions. Include technical-debt reductions in your plan when you spot them.
 

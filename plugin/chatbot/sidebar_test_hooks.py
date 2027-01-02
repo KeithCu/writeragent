@@ -3189,7 +3189,6 @@ def next_hello_ok(*, listener: Any = None, timeout: float = 60.0) -> bool:
 
 _FAKE_VISION_NAME = "writeragent_fake_vision.json"
 _FAKE_VISION_LOCK = threading.Lock()
-_FAKE_VISION_MODE = "off"
 _FAKE_VISION_ORIG: dict[tuple[Any, str], Any] = {}
 _FAKE_VISION_STATE: dict[str, Any] = {}
 FAKE_VISION_MODES = ("ok", "fail_second", "timeout", "slow", "export_fail", "unavailable", "off")
@@ -3213,8 +3212,6 @@ def _apply_fake_vision(mode: str) -> None:
     _require_debug()
     if mode not in FAKE_VISION_MODES:
         raise ValueError(f"unknown fake vision mode {mode!r}")
-    global _FAKE_VISION_MODE
-    _FAKE_VISION_MODE = mode
     import plugin.vision.vision_availability as availability
     import plugin.vision.vision_runner as runner
     import plugin.writer.images.image_tools as image_tools

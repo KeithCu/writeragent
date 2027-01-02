@@ -79,7 +79,6 @@ class SearchDialog:
         self._dlg: Any | None = None
         self._closed = False
         self._top_listener: Any | None = None
-        self._hb_start: dict[str, float] = {}
         self._open()
 
     @classmethod
@@ -385,7 +384,7 @@ class SearchDialog:
 
                 # Use the service function (mocked in tests) to rebuild the cache
                 try:
-                    embeddings_service.maintain_folder_index(
+                    result = embeddings_service.maintain_folder_index(
                         ctx,
                         listing_root,
                         model=model,
@@ -393,7 +392,14 @@ class SearchDialog:
                         search_mode=configured_folder_search_mode(),
                         heartbeat_fn=heartbeat_fn,
                     )
-                    self._finish(_("Cache rebuild completed successfully."), "BtnRebuild")
+                    failed = result.get("failed_files") if isinstance(result, dict) else None
+                    if failed:
+                        self._finish(
+                            _("Cache rebuild finished with failures: ") + ", ".join(failed),
+                            "BtnRebuild",
+                        )
+                    else:
+                        self._finish(_("Cache rebuild completed successfully."), "BtnRebuild")
                 except Exception as exc:
                     log.exception("maintain_folder_index failed during rebuild")
                     self._finish(_("Rebuild failed: ") + str(exc), "BtnRebuild")

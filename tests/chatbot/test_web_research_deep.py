@@ -1080,6 +1080,172 @@ def test_user_stopped_during_sub_query_or_synthesis_is_not_cached(tmp_path):
             assert all("synth" not in worker.kinds for worker in workers)
 
 
+@pytest.mark.parametrize("finish_reason", ("length", "content_filter"))
+def test_deep_research_cut_off_synthesis_is_marked_and_not_cached(tmp_path, finish_reason):
+    from plugin.chatbot.web_research import WebResearchTool
+    from plugin.contrib.smolagents.default_tools import _web_cache_list_keys
+    from plugin.framework.client.llm_client import LlmClient
+    from plugin.tests.testing_utils import MockContext
+
+    partial_report = "Full report: the first half"
+
+    class _CutOffSynthClient(LlmClient):
+        def __init__(self, config, ctx=None, cancel=None):
+            self.config = config
+            self.ctx = ctx
+            self._cancel = cancel
+
+        def stop(self):
+            pass
+
+        def _stop_latched(self, cancel=None):
+            return False
+
+        def request_with_tools(self, messages, max_tokens=512, **kwargs):
+            combined = "\n".join(str(m.get("content") or "") for m in messages)
+            if "extract key learnings" in combined:
+                return {"content": '{"learnings": [{"insight": "Finding X", "sourceUrl": "https://a.test"}], "followUpQuestions": []}', "finish_reason": "stop"}
+            if "plain-text research report" in combined or "Collected evidence" in combined:
+                return {"content": partial_report, "finish_reason": finish_reason}
+            if "search queries" in combined and "JSON array" in combined:
+                return {"content": '[{"query": "sub one", "researchGoal": "goal one"}]', "finish_reason": "stop"}
+            if "evaluate whether web research" in combined or "Quality threshold" in combined:
+                return {"content": '{"score": 9, "knowledge_gaps": [], "suggested_queries": [], "stop": true}', "finish_reason": "stop"}
+            return {"content": "{}", "finish_reason": "stop"}
+
+    ctx = MagicMock()
+    ctx.ctx = MockContext()
+    ctx.doc = None
+    ctx.doc_type = "writer"
+    ctx.status_callback = None
+    ctx.append_thinking_callback = None
+    ctx.approval_callback = None
+    ctx.chat_append_callback = None
+    ctx.send_cancellation = None
+
+    def _cfg_int(key):
+        if key == "chatbot.web_cache_validity_days":
+            return 30
+        if "breadth" in key:
+            return 1
+        if "max_rounds" in key:
+            return 1
+        if "sub_agent" in key:
+            return 0
+        return 8
+
+    with patch("plugin.framework.config.user_config_dir", return_value=str(tmp_path)), \
+         patch("plugin.framework.config.get_config", side_effect=_research_config_side_effect(_cfg_int)), \
+         patch("plugin.framework.config.get_api_config", return_value={"model": "test-model"}), \
+         patch("plugin.chatbot.web_research.resolve_research_locale", return_value=("en_US", "english")), \
+         patch("plugin.chatbot.web_research_cache._research_cache_embedding_configured", return_value=False), \
+         patch("plugin.framework.client.llm_client.LlmClient", _CutOffSynthClient), \
+         patch("plugin.chatbot.smol_agent.LlmClient", _CutOffSynthClient), \
+         patch("plugin.chatbot.web_research._run_web_agent", return_value="sub context"), \
+         patch("plugin.contrib.smolagents.default_tools.DuckDuckGoSearchTool") as ddg:
+        ddg.return_value.forward.return_value = "preview"
+        result = WebResearchTool().execute(ctx, query="quantum entanglement research", deep=True)
+
+    assert result["status"] == "ok"
+    assert partial_report in result["result"]
+    assert len(result["result"]) > len(partial_report)
+    assert "cacheable" not in result
+    db_file = str(tmp_path / "writeragent_web_cache.db")
+    assert _web_cache_list_keys(db_file, "research", 30) == []
+
+
+def test_deep_research_cut_off_sub_report_reaches_synthesis():
+    from plugin.chatbot.web_research import WebAgentRunParams, _run_web_agent
+    from plugin.contrib.smolagents.models import ChatMessage, MessageRole, Model
+
+    sub_text = "Long evidence-rich report with https://x.y facts, cut he"
+    synth_prompts: list[str] = []
+
+    class _CutOffModel(Model):
+        def __init__(self) -> None:
+            super().__init__()
+            self.api = MagicMock()
+
+        def generate(self, messages, stop_sequences=None, response_format=None, tools_to_call_from=None, **kwargs):
+            return ChatMessage(role=MessageRole.ASSISTANT, content=sub_text, finish_reason="length")
+
+    def _run_sub(sub_query: str, research_goal: str):
+        params = WebAgentRunParams(
+            smol_model=_CutOffModel(),
+            max_steps=2,
+            cache_path=None,
+            cache_max_mb=0,
+            cache_max_age_days=30,
+            browser=None,
+            status_callback=None,
+            append_thinking_callback=None,
+            approval_callback=None,
+            chat_append_callback=None,
+            outer_query=sub_query,
+        )
+        return _run_web_agent(MagicMock(), sub_query, None, params, research_goal=research_goal)
+
+    def _llm_chat(messages, _max=0):
+        combined = "\n".join(str(m.get("content") or "") for m in messages)
+        if "search queries" in combined and "JSON array" in combined:
+            return '[{"query": "sub one", "researchGoal": "goal one"}]'
+        if "extract key learnings" in combined:
+            return '{"learnings": [], "followUpQuestions": []}'
+        if "evaluate whether web research" in combined or "Quality threshold" in combined:
+            return '{"score": 9, "knowledge_gaps": [], "suggested_queries": [], "stop": true}'
+        if "plain-text research report" in combined or "Collected evidence" in combined:
+            synth_prompts.append(combined)
+            return "Synthesized final report."
+        return "{}"
+
+    result = run_deep_research(
+        "topic",
+        llm_chat=_llm_chat,
+        worker_factory=lambda: (_run_sub, _llm_chat, lambda: None),
+        stop_checker=None,
+        status_callback=None,
+        breadth=1,
+        max_rounds=1,
+        concurrency=1,
+        plain_text_format="plain text",
+    )
+
+    assert result == "Synthesized final report."
+    assert len(synth_prompts) == 1
+    assert sub_text in synth_prompts[0]
+
+
+def test_deep_research_blank_synthesis_returns_collected_notes_uncached():
+    def _llm_chat(messages, _max=0):
+        combined = "\n".join(str(m.get("content") or "") for m in messages)
+        if "search queries" in combined and "JSON array" in combined:
+            return '[{"query": "sub one", "researchGoal": "goal one"}]'
+        if "extract key learnings" in combined:
+            return '{"learnings": [{"insight": "Finding X", "sourceUrl": "https://a.test"}], "followUpQuestions": []}'
+        if "evaluate whether web research" in combined or "Quality threshold" in combined:
+            return '{"score": 9, "knowledge_gaps": [], "suggested_queries": [], "stop": true}'
+        if "plain-text research report" in combined or "Collected evidence" in combined:
+            return "   "
+        return "{}"
+
+    result = run_deep_research(
+        "topic",
+        llm_chat=_llm_chat,
+        worker_factory=lambda: (lambda _q, _g: "evidence text", _llm_chat, lambda: None),
+        stop_checker=None,
+        status_callback=None,
+        breadth=1,
+        max_rounds=1,
+        concurrency=1,
+        plain_text_format="plain text",
+    )
+
+    assert isinstance(result, dict)
+    assert result["status"] == "ok"
+    assert result["cacheable"] is False
+    assert "Finding X" in result["result"]
+
+
 def test_coerce_agent_result():
     assert _coerce_agent_result("text") == "text"
     assert _coerce_agent_result({"status": "ok", "result": "x"}) == "x"

@@ -84,9 +84,8 @@ _BOX_RESULT_YES = 2
 _BOX_RESULT_NO = 3
 
 
-def _frame_container(ctx: Any, frame: Any = None) -> tuple[Any, Any]:
-    if frame is None:
-        frame = get_desktop(ctx).getCurrentFrame()
+def _frame_container(ctx: Any) -> tuple[Any, Any]:
+    frame = get_desktop(ctx).getCurrentFrame()
     if frame is None:
         return None, None
     return frame, frame.getContainerWindow()

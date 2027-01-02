@@ -21,7 +21,7 @@ def test_undo_counts_steps_and_reports_stack_state():
     um.getCurrentUndoActionTitle.return_value = "Typing: x"
     ctx = MagicMock()
     ctx.doc.getUndoManager.return_value = um
-    res = Undo().execute(ctx, steps=3, user_asked=True)
+    res = Undo().execute(ctx, steps=3, include_user_edits=True)
     assert res["status"] == "ok" and res["undone"] == 2
     assert "can_undo" in res and res["can_redo"] is True  # promised by the tool description
 
@@ -53,7 +53,7 @@ def test_undo_redo_huge_steps_clamped(tool_name, count_key, method_name):
     um.getCurrentUndoActionTitle.return_value = "Typing: x"
     ctx = MagicMock()
     ctx.doc.getUndoManager.return_value = um
-    extra = {"user_asked": True} if tool_name == "Undo" else {}
+    extra = {"include_user_edits": True} if tool_name == "Undo" else {}
     res = getattr(undo_mod, tool_name)().execute(ctx, steps=10000, **extra)
     assert res["status"] == "ok" and res[count_key] == 10
     assert getattr(um, method_name).call_count == 10
@@ -72,7 +72,7 @@ def test_undo_stops_at_the_users_accept_or_reject(resolve_title):
     um.getCurrentUndoActionTitle.side_effect = ["WriterAgent edit#3", resolve_title]
     ctx = MagicMock()
     ctx.doc.getUndoManager.return_value = um
-    res = Undo().execute(ctx, steps=3, user_asked=True)
+    res = Undo().execute(ctx, steps=3, include_user_edits=True)
     assert res["status"] == "error" and res["code"] == "UNDO_USER_REVIEW"
     assert res["undone"] == 1
     assert um.undo.call_count == 1
@@ -269,7 +269,7 @@ def test_undo_null_steps_is_one_and_non_integer_steps_is_rejected_by_registry():
     reg.register(Undo())
     ctx = ToolContext(doc, MagicMock(), "writer", reg)
 
-    res = reg.execute("document_undo", ctx, steps=None, user_asked=True)
+    res = reg.execute("document_undo", ctx, steps=None, include_user_edits=True)
     assert res["status"] == "ok"
     assert res["undone"] == 1
 
@@ -295,7 +295,7 @@ def test_undo_without_undo_manager_reports_error():
     from types import SimpleNamespace
     from plugin.doc.undo import Undo
 
-    res = Undo().execute(SimpleNamespace(doc=object()), user_asked=True)
+    res = Undo().execute(SimpleNamespace(doc=object()), include_user_edits=True)
     assert res["status"] == "error"
     assert res["code"] == "TOOL_EXECUTION_ERROR"
 
@@ -349,7 +349,7 @@ def test_undo_redo_guard_slide_sorter_once_per_call(tool_name, count_key, method
             side_effect=lambda _d, _p: events.append("restore"),
         ) as restore_sorter,
     ):
-        extra = {"user_asked": True} if tool_name == "Undo" else {}
+        extra = {"include_user_edits": True} if tool_name == "Undo" else {}
         res = getattr(undo_mod, tool_name)().execute(ctx, steps=3, **extra)
 
     assert res["status"] == "ok" and res[count_key] == 2
@@ -374,7 +374,7 @@ def test_undo_restores_slide_sorter_on_later_resolve_stop_and_error():
         patch("plugin.draw.bridge.show_first_slide_in_sorter", return_value=prev_page),
         patch("plugin.draw.bridge.restore_slide_in_sorter") as restore_sorter,
     ):
-        res = Undo().execute(ctx, steps=3, user_asked=True)
+        res = Undo().execute(ctx, steps=3, include_user_edits=True)
     assert res["status"] == "error" and res["code"] == "UNDO_USER_REVIEW"
     assert res["undone"] == 1
     restore_sorter.assert_called_once_with(ctx.doc, prev_page)
@@ -387,7 +387,7 @@ def test_undo_restores_slide_sorter_on_later_resolve_stop_and_error():
         patch("plugin.draw.bridge.show_first_slide_in_sorter", return_value=prev_page),
         patch("plugin.draw.bridge.restore_slide_in_sorter") as restore_sorter,
     ):
-        res = Undo().execute(ctx, steps=1, user_asked=True)
+        res = Undo().execute(ctx, steps=1, include_user_edits=True)
     assert res["status"] == "error" and "undo boom" in res["message"]
     restore_sorter.assert_called_once_with(ctx.doc, prev_page)
 
@@ -398,7 +398,7 @@ def test_undo_restores_slide_sorter_on_later_resolve_stop_and_error():
         patch("plugin.draw.bridge.restore_slide_in_sorter") as restore_sorter,
         pytest.raises(DocumentDisposedError),
     ):
-        Undo().execute(ctx, steps=1, user_asked=True)
+        Undo().execute(ctx, steps=1, include_user_edits=True)
     restore_sorter.assert_not_called()
 
 
@@ -414,7 +414,7 @@ def test_undo_skips_slide_sorter_guard_for_non_impress():
         patch("plugin.doc.undo.is_impress", return_value=False),
         patch("plugin.draw.bridge.show_first_slide_in_sorter") as show_first,
     ):
-        assert Undo().execute(ctx, steps=1, user_asked=True)["undone"] == 1
+        assert Undo().execute(ctx, steps=1, include_user_edits=True)["undone"] == 1
     show_first.assert_not_called()
 
 
@@ -437,7 +437,7 @@ def test_calc_undo_restores_the_prior_selection():
     ctx = MagicMock()
     ctx.doc = doc
     with patch("plugin.calc.calc_utils.refuse_while_user_types"):
-        res = Undo().execute(ctx, user_asked=True)
+        res = Undo().execute(ctx, include_user_edits=True)
     assert res["status"] == "ok" and res["undone"] == 1
     controller.select.assert_called_with(saved)
 
@@ -460,7 +460,7 @@ def test_writer_undo_restores_the_prior_selection():
     doc.getCurrentController.return_value = controller
     ctx = MagicMock()
     ctx.doc = doc
-    res = Undo().execute(ctx, user_asked=True)
+    res = Undo().execute(ctx, include_user_edits=True)
     assert res["status"] == "ok" and res["undone"] == 1
     controller.select.assert_called_with(saved)
 
@@ -519,7 +519,7 @@ def _undo_registry():
     return reg
 
 
-def test_document_undo_refuses_after_user_edit_and_user_asked_undoes_it():
+def test_document_undo_refuses_after_user_edit_and_include_user_edits_undoes_it():
     from plugin.doc.undo import Undo
 
     doc, um, key = _undo_doc("own-user-edit")
@@ -531,7 +531,11 @@ def test_document_undo_refuses_after_user_edit_and_user_asked_undoes_it():
         refused = Undo().execute(ctx)
         assert refused["status"] == "error" and refused["code"] == "UNDO_USER_EDIT"
         assert um.titles == ["User", "Agent"]
-        asked = Undo().execute(ctx, user_asked=True)
+        old_param = reg.execute("document_undo", ctx, user_asked=True)
+        assert old_param["status"] == "error" and old_param["code"] == "UNDO_USER_EDIT"
+        assert "user_asked" in old_param.get("ignored_parameters", [])
+        assert um.titles == ["User", "Agent"]
+        asked = Undo().execute(ctx, include_user_edits=True)
         assert asked["status"] == "ok" and asked["undone"] == 1
         assert um.titles == ["Agent"]
 

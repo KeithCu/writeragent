@@ -506,6 +506,7 @@ Threading: `indexable_chunks_from_path` reads document default once, extracts `L
 3. Extract → split → **`content_hash` diff** against `chunks`.
 4. Embed and upsert **changed chunks only** (batch windows of 64).
 5. **`mark_file_indexed`** when mtime bumped but hashes unchanged — avoids re-scan loops.
+6. A file whose ingest fails is listed in `failed_files` and retried on the next run; a broken embedder or missing package stops the run.
 
 Live keystroke hooks (`XProofreading`) were considered and **not planned** — periodic background refresh is sufficient for cross-file discovery.
 
