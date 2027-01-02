@@ -20,6 +20,7 @@ from plugin.writer.locale import grammar_settings
 from .grammar_ignore_rules import IgnoreSet
 from .grammar_persistence import (
     DocumentPersistence,
+    ROWS_NOT_SAVED,
     SentenceCacheEntry,
     get_persistence,
     grammar_registry,
@@ -177,7 +178,9 @@ def cache_get_sentence(
         _align_persistence_identity(p, ident)
 
     if result is not None:
-        if p:
+        # Checkers in ROWS_NOT_SAVED (e.g. Harper) stay out of saved documents;
+        # copying an L1 hit into L2 would also leak memory-only give-up rows.
+        if p and ident not in ROWS_NOT_SAVED:
             p.put_if_absent(fp, locale_key, result)
         return result
 
