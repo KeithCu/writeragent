@@ -3151,3 +3151,100 @@ def test_write_range_warns_when_writing_into_pivot_block():
     with patch("plugin.calc.manipulator.resolve_document_locale", return_value=MagicMock()):
         beside = CellManipulator(bridge).write_formula_range("D4", "beside")
     assert not any(w.get("code") == "PIVOT_TABLE_OVERWRITE" for w in beside.get("warnings", []))
+
+
+def test_write_array_formula_shrink_checks_locked_replaced_box():
+    # Old array A1:B3 on a protected sheet; shrinking to unlocked A1:B2 must check A1:B3.
+    old_addr = SimpleNamespace(StartColumn=0, StartRow=0, EndColumn=1, EndRow=2)
+    old_rng = MagicMock()
+    old_rng.getArrayFormula.return_value = "=SEQUENCE(3;2)"
+    old_rng.AbsoluteName = "$Third.$A$1:$B$3"
+
+    sheet = MagicMock()
+    sheet.getName.return_value = "Third"
+    sheet.isProtected.return_value = True
+    cursor = MagicMock()
+    cursor.getRangeAddress.return_value = old_addr
+    sheet.createCursorByRange.return_value = cursor
+    old_rng.getSpreadsheet.return_value = sheet
+    locked_group = MagicMock()
+    locked_group.getPropertyValue.return_value = SimpleNamespace(IsLocked=True, IsHidden=False)
+    groups = MagicMock()
+    groups.getCount.return_value = 1
+    groups.getByIndex.return_value = locked_group
+    old_rng.getUniqueCellFormatRanges.return_value = groups
+
+    def _range(c1: int, r1: int, c2: int, r2: int) -> MagicMock:
+        return old_rng if (c1, r1, c2, r2) == (0, 0, 1, 2) else MagicMock()
+
+    sheet.getCellRangeByPosition.side_effect = _range
+
+    bridge = MagicMock()
+    bridge.doc.isReadonly.return_value = False
+    manipulator = CellManipulator(bridge)
+    manipulator._measure_array = MagicMock(return_value=(2, 2))
+
+    with pytest.raises(CalcError) as exc_info:
+        manipulator._write_array_formula(sheet, "=SEQUENCE(2;2)", (0, 0), (1, 1))
+    assert exc_info.value.code == "CELLS_PROTECTED"
+    old_rng.setArrayFormula.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["NaN", "nan", "inf", "-inf", "+inf", "Infinity", "-Infinity", "1e309", "-1e309", "1_000", "1_000.5", "1e1_0"],
+)
+def test_classify_write_cell_keeps_non_finite_and_underscore_strings_as_text(raw: str) -> None:
+    from plugin.calc.manipulator import _apostrophe_only_dropped, _cell_unchanged
+
+    manip = CellManipulator(MagicMock())
+    for data_text in (False, True):
+        meta = manip._classify_write_cell(raw, None, 0, data_text=data_text)
+        assert meta.kind == "text"
+        assert meta.data == raw
+    assert _apostrophe_only_dropped(raw) is True
+    assert _cell_unchanged(raw, {"type": "value", "value": 1000.0}) is False
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [float("nan"), float("inf"), float("-inf")],
+)
+def test_classify_write_cell_keeps_non_finite_floats_as_text(raw: float) -> None:
+    manip = CellManipulator(MagicMock())
+    for data_text in (False, True):
+        meta = manip._classify_write_cell(raw, None, 0, data_text=data_text)
+        assert meta.kind == "text"
+        assert meta.data == str(raw)
+
+
+def test_classify_write_cell_preserves_leading_zero_number_behavior() -> None:
+    manip = CellManipulator(MagicMock())
+    meta = manip._classify_write_cell("01234", None, 0)
+    assert meta.kind == "number"
+    assert meta.data == 1234.0
+
+
+def test_plan_write_2d_expansion_rejects_out_of_bounds() -> None:
+    from plugin.calc.address_utils import MAX_COL, MAX_ROW
+
+    bridge = MagicMock()
+    cell_range = MagicMock()
+    bridge.resolve_range_or_address.return_value = cell_range
+    manipulator = CellManipulator(bridge)
+
+    cell_range.getRangeAddress.return_value = SimpleNamespace(
+        StartColumn=MAX_COL, EndColumn=MAX_COL, StartRow=0, EndRow=0, Sheet=0
+    )
+    with pytest.raises(CalcError) as col_exc:
+        manipulator.plan_write("XFD1", [["a", "b"]])
+    assert col_exc.value.code == "INVALID_PARAM"
+    assert "XFD" in str(col_exc.value)
+
+    cell_range.getRangeAddress.return_value = SimpleNamespace(
+        StartColumn=0, EndColumn=0, StartRow=MAX_ROW, EndRow=MAX_ROW, Sheet=0
+    )
+    with pytest.raises(CalcError) as row_exc:
+        manipulator.plan_write("A1048576", [["a"], ["b"]])
+    assert row_exc.value.code == "INVALID_PARAM"
+    assert "1048576" in str(row_exc.value)
