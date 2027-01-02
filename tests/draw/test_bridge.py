@@ -2234,10 +2234,19 @@ def test_move_shapes_primes_position_and_size_before_remove() -> None:
     class _CreateSquashShape:
         """Emulates SvxShape::Create applying maPosition/maSize on the first add."""
 
-        def __init__(self, shape_type: str, pos: tuple[int, int], size: tuple[int, int]) -> None:
+        def __init__(
+            self,
+            shape_type: str,
+            pos: tuple[int, int],
+            size: tuple[int, int],
+            *,
+            get_pos_offset: tuple[int, int] = (0, 0),
+        ) -> None:
             self._type = shape_type
             self._pos = pos
             self._size = size
+            # SvxCustomShape::getPosition returns unmirrored top-left while setPosition moves GetLogicRect.
+            self._get_pos_offset = get_pos_offset
             # Unprimed wrappers start with SvxShape defaults (0,0) and (100,100).
             self._ma_pos = (0, 0)
             self._ma_size = (100, 100)
@@ -2246,12 +2255,12 @@ def test_move_shapes_primes_position_and_size_before_remove() -> None:
         def getShapeType(self) -> str:
             return self._type
 
-        def getPosition(self) -> tuple[int, int]:
-            return self._pos
+        def getPosition(self) -> SimpleNamespace:
+            return SimpleNamespace(X=self._pos[0] + self._get_pos_offset[0], Y=self._pos[1] + self._get_pos_offset[1])
 
-        def setPosition(self, pos: tuple[int, int]) -> None:
-            self._pos = pos
-            self._ma_pos = pos
+        def setPosition(self, pos: Any) -> None:
+            self._pos = (pos.X, pos.Y)
+            self._ma_pos = (pos.X, pos.Y)
 
         def getSize(self) -> tuple[int, int]:
             return self._size
@@ -2289,16 +2298,24 @@ def test_move_shapes_primes_position_and_size_before_remove() -> None:
     line = _CreateSquashShape("com.sun.star.drawing.LineShape", (1000, 1000), (5000, 2500))
     tbl = _CreateSquashShape("com.sun.star.drawing.TableShape", (1000, 2000), (15000, 9000))
     measure = _CreateSquashShape("com.sun.star.drawing.MeasureShape", (14029, 12042), (5258, 2362))
-    src = _CreatePage([line, tbl, measure])
+    flipped = _CreateSquashShape(
+        "com.sun.star.drawing.CustomShape",
+        (3000, 6000),
+        (4000, 2000),
+        get_pos_offset=(-4000, -2000),
+    )
+    src = _CreatePage([line, tbl, measure, flipped])
     dest = _CreatePage([])
     doc = MagicMock()
     doc.getDrawPages.return_value = SimpleNamespace(getCount=lambda: 2, getByIndex=lambda i: [src, dest][i])
     bridge = DrawBridge(doc)
 
-    bridge._move_shapes([line, tbl, measure], src, dest)
+    bridge._move_shapes([line, tbl, measure, flipped], src, dest)
     assert (line._pos, line._size) == ((1000, 1000), (5000, 2500))
     assert (tbl._pos, tbl._size) == ((1000, 2000), (15000, 9000))
     assert (measure._pos, measure._size) == ((14029, 12042), (5258, 2362))
+    assert (flipped._pos, flipped._size) == ((3000, 6000), (4000, 2000))
+    assert flipped._ma_pos == (3000, 6000)
 
     # Rollback also keeps geometry intact when a later add fails.
     line2 = _CreateSquashShape("com.sun.star.drawing.LineShape", (1000, 1000), (5000, 2500))

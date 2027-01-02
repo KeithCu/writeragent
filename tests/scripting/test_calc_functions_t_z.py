@@ -29,7 +29,7 @@ import pytest
 
 import plugin.scripting.calc_functions as calc
 from plugin.scripting.calc_range import CalcRange
-from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
+from plugin.scripting.venv.calc_functions_util import CalcText, DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
 
 _INF = float("inf")
 
@@ -850,7 +850,9 @@ def test_value():
     for bad in ("", "abc", "1,2,3", ",5", "5,", "1 000"):
         assert nan_error_code(calc.value(bad)) == 502
     assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
-    assert calc.value([float("nan"), "2"])[0] == 0.0
+    assert math.isnan(calc.value([float("nan"), "2"])[0])
+    blanks = calc.value(CalcRange([[float("nan")], ["2"]]))
+    assert blanks[0][0] == 0.0 and blanks[1][0] == 2.0
 
 
 def test_take():
@@ -872,6 +874,7 @@ def test_tocol_torow():
     assert calc.tocol(dirty, 1) == [[1], ["#DIV/0!"], [2]]
     assert calc.tocol(dirty, 2) == [[1], [None], [2]]
     assert calc.tocol(dirty, 3, True) == [[1], [2]]
+    assert calc.tocol([[CalcText("#N/A"), "a"]], ignore=2) == [[CalcText("#N/A")], ["a"]]
     assert calc.torow(dirty, 3) == [[1, 2]]
     assert calc.tocol([[None, ""]], 1) == [[""]]
     assert nan_error_code(calc.tocol([[None, None]], 1)) == 0x7FFF
@@ -1090,6 +1093,11 @@ def test_vlookup_column_given_as_the_text_true():
     # poi-lookup-test-cases VL-oddArgs B18: the column index cell holds the text TRUE, which Calc reads as 1.
     table = [[47.0, "a"], [48.0, "b"]]
     assert calc.vlookup(47.0, table, "TRUE", False) == 47.0
+
+
+def test_vlookup_sorted_keeps_distinct_large_integers():
+    # Distinct integers in [2**48, 2**53) stay unequal under Calc's approxEqual.
+    assert calc.vlookup(10**15, [[10**15, "a"], [10**15 + 1, "b"]], 2, True) == "a"
 
 
 def test_match_and_xmatch_do_not_match_number_against_text_cell():

@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -152,7 +153,7 @@ def test_corrupt_json_history_warns_on_first_write(tmp_path):
     assert session.history_notice == ""
     session.add_user_message("hello")
 
-    assert open(history.file_path, encoding="utf-8").read() == "{corrupt"
+    assert Path(history.file_path).read_text(encoding="utf-8") == "{corrupt"
     assert session.db is None
     assert session.history_notice == history_save_failed_text()
     assert session.messages[-1] == {"role": "user", "content": "hello"}

@@ -36,6 +36,7 @@ from .calc_functions_util import (
     approx_floor,
     approx_value,
     argument_error,
+    arg_cells,
     as_2d,
     as_nonzero,
     build_holiday_set,
@@ -558,8 +559,9 @@ def unique(arr: Any, by_col: bool = False, unique_only: bool = False) -> list[An
     except (ValueError, TypeError, OverflowError):
         # A text flag is #VALUE!, as in Calc (pinned by test_flag_strings_follow_getdouble).
         return "#VALUE!"
-    # dtype=object. A bare asarray makes 1 and '1' the same string.
-    data = np.asarray(arr, dtype=object)
+    # dtype=object. A bare asarray makes 1 and '1' the same string. A blank of a
+    # multi-cell CalcRange is None so the result still carries a blank.
+    data = arg_cells(arr)
     if data.size == 0:
         return []
     if data.ndim == 1 and any(isinstance(x, (list, tuple)) for x in data):

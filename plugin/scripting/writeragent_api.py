@@ -1100,7 +1100,7 @@ class _ConditionalFormattingProxy:
         """List conditional formatting rules on a Calc cell range. Returns operator, formulas, and applied cell style for each rule. Extended LibreOffice operators (e.g. DUPLICATE) use operator_code when present.
 
         Args:
-            range_name (optional): Cell range (A1:D10 or a named range); omit to scan the used area. A sheet prefix (Sheet2.A1, 'Data Sheet'.B2) targets that sheet without switching the active sheet.
+            range_name (optional): Cell range (A1:D10 or a named range); omit to list every conditional format on the active sheet, including rules on blank cells (each rule then includes its range and per-range index). A sheet prefix (Sheet2.A1, 'Data Sheet'.B2) targets that sheet without switching the active sheet.
         """
         return _result(call_host_tool("conditional_formatting_list", range=range_name))
 

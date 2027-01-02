@@ -100,7 +100,13 @@ _NOTEBOOK_IN_CHAR_HEIGHT = 9
 _NOTEBOOK_IN_MARGIN_TOP = 200
 _NOTEBOOK_IN_MARGIN_BOTTOM = 40
 
-_HTML_TAG_RE = re.compile(r"<\s*[a-zA-Z]", re.DOTALL)
+_HTML_STANDALONE_TAG_RE = re.compile(
+    r"<(?:br|hr|col|input|source|wbr|embed|area|base|link|meta|param|track)(?:\s[^<>]*)?/?>|<p>|<[a-z][a-z0-9-]*\s+[a-z_:][-\w:.]*\s*=[^<>]*>",
+    re.IGNORECASE,
+)
+_HTML_OPEN_TAG_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^<>]*)?/?>")
+_HTML_CLOSE_TAG_RE = re.compile(r"</([a-zA-Z][a-zA-Z0-9-]*)\s*>")
+_CODE_PLACEHOLDER_RE = re.compile(r"\x00C(\d+)\x00")
 # CommonMark ATX: 1–6 hashes, space, title, optional closing hashes.
 _ATX_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
@@ -579,11 +585,124 @@ def _html_attr(tag_or_attrs: str, name: str) -> str:
     return ""
 
 
+def _fence_closes(line: str, fence: tuple[str, int]) -> bool:
+    fence_char, opener_len = fence
+    strip_count = 0
+    while strip_count < 3 and strip_count < len(line) and line[strip_count] == " ":
+        strip_count += 1
+    rem = line[strip_count:]
+    return bool(rem) and all(c == fence_char for c in rem) and len(rem) >= opener_len
+
+
+def _fence_open_match(line: str) -> re.Match[str] | None:
+    match = _FENCE_OPEN_RE.match(line)
+    # CommonMark forbids backticks in a backtick fence's info string, so
+    # lines like ```code``` are inline code rather than fence openers.
+    if match and not (match.group(1).startswith("`") and "`" in match.group(2)):
+        return match
+    return None
+
+
+def _mask_markdown_code(source: str) -> tuple[str, list[str]]:
+    """Hide fenced code blocks and inline code spans behind ``\\x00C<n>\\x00`` placeholders.
+
+    Backticks are paired only within a single paragraph (a blank line ends the
+    buffer) because CommonMark code spans cannot cross blank lines.
+    """
+    if not source:
+        return source, []
+    # Strip NUL bytes up front so input cannot collide with placeholder sentinels.
+    work = source.replace("\x00", "")
+    placeholders: list[str] = []
+
+    def hold(chunk: str) -> str:
+        placeholders.append(chunk)
+        return f"\x00C{len(placeholders) - 1}\x00"
+
+    def mask_inline_code(text: str) -> str:
+        if "`" not in text:
+            return text
+        out: list[str] = []
+        pos = 0
+        plain_start = 0
+        n = len(text)
+        while pos < n:
+            if text[pos] != "`":
+                pos += 1
+                continue
+            end_ticks = pos
+            while end_ticks < n and text[end_ticks] == "`":
+                end_ticks += 1
+            ticks = text[pos:end_ticks]
+            close = text.find(ticks, end_ticks)
+            # Match a closing run of the exact same backtick length.
+            while close != -1:
+                after = close + len(ticks)
+                if after == n or text[after] != "`":
+                    break
+                while after < n and text[after] == "`":
+                    after += 1
+                close = text.find(ticks, after)
+            if close != -1:
+                if pos > plain_start:
+                    out.append(text[plain_start:pos])
+                span_end = close + len(ticks)
+                out.append(hold(text[pos:span_end]))
+                pos = span_end
+                plain_start = span_end
+            else:
+                pos = end_ticks
+        if plain_start < n:
+            out.append(text[plain_start:])
+        return "".join(out)
+
+    out: list[str] = []
+    para: list[str] = []
+    fence: tuple[str, int] | None = None
+    fence_lines: list[str] = []
+
+    def flush_para() -> None:
+        if para:
+            out.append(mask_inline_code("".join(para)))
+            para.clear()
+
+    def flush_fence() -> None:
+        if fence_lines:
+            out.append(hold("".join(fence_lines)))
+            fence_lines.clear()
+
+    for raw_line in work.splitlines(keepends=True):
+        line = raw_line.rstrip()
+        if fence is not None:
+            fence_lines.append(raw_line)
+            if _fence_closes(line, fence):
+                flush_fence()
+                fence = None
+            continue
+        fence_match = _fence_open_match(line)
+        if fence_match:
+            flush_para()
+            opener = fence_match.group(1)
+            fence = (opener[0], len(opener))
+            fence_lines.append(raw_line)
+            continue
+        if not line:
+            flush_para()
+            out.append(raw_line)
+            continue
+        para.append(raw_line)
+    flush_para()
+    flush_fence()
+    return "".join(out), placeholders
+
+
 def _html_img_and_a_to_markdown(source: str) -> str:
     """Turn Jupyter HTML ``<img>`` / ``<a>`` into markdown so mixed cells stay CommonMark.
 
     Whole-cell StarWriter HTML resolves relative ``<img src>`` against a temp
-    file directory and leaves markdown headings and ``**bold**`` raw.
+    file directory and leaves markdown headings and ``**bold**`` raw. Code
+    fences and inline code spans are masked first so tags inside code stay
+    literal while tags whose text contains inline code still convert.
     """
     if not source or "<" not in source:
         return source
@@ -594,8 +713,6 @@ def _html_img_and_a_to_markdown(source: str) -> str:
             return ""
         alt = _html_attr(match.group(0), "alt")
         return f"![{alt}]({src})"
-
-    work = _HTML_IMG_RE.sub(repl_img, source)
 
     def repl_a(match: re.Match[str]) -> str:
         href = _html_attr(match.group(1), "href")
@@ -614,17 +731,32 @@ def _html_img_and_a_to_markdown(source: str) -> str:
             return inner
         return f"[{text}]({href})"
 
-    return _HTML_A_RE.sub(repl_a, work)
+    masked, placeholders = _mask_markdown_code(source)
+    if "<" not in masked:
+        return source
+    work = _HTML_IMG_RE.sub(repl_img, masked)
+    work = _HTML_A_RE.sub(repl_a, work)
+    if not placeholders:
+        return work
+    return _CODE_PLACEHOLDER_RE.sub(lambda m: placeholders[int(m.group(1))], work)
 
 
 def _looks_like_html(text: str) -> bool:
     """True when the cell still has HTML other than ``<img>`` / ``<a>``.
 
-    Those two tags are converted to markdown first so mixed cells do not dump
-    ``##`` / ``**`` as literal text or break relative images.
+    Fenced code blocks and inline code spans are masked first. Comparisons and
+    type names outside code, such as ``x<y and a>b`` or ``List<String>``, look
+    like a tag but never have a matching close tag; void tags, bare ``<p>``, and
+    tags with attributes need none.
     """
-    stripped = _HTML_A_OR_IMG_TAG_RE.sub(" ", text)
-    return bool(_HTML_TAG_RE.search(stripped.strip()))
+    masked, _placeholders = _mask_markdown_code(text)
+    stripped = _HTML_A_OR_IMG_TAG_RE.sub(" ", masked)
+    if _HTML_STANDALONE_TAG_RE.search(stripped):
+        return True
+    close_tags = {m.group(1).lower() for m in _HTML_CLOSE_TAG_RE.finditer(stripped)}
+    if not close_tags:
+        return False
+    return any(m.group(1).lower() in close_tags for m in _HTML_OPEN_TAG_RE.finditer(stripped))
 
 
 def _inline_markdown_to_html(text: str) -> str:
@@ -657,18 +789,23 @@ def _inline_markdown_to_html(text: str) -> str:
             return hold(f"<{tag}>{escape_non_placeholders(inner or '')}</{tag}>")
         return repl
 
+    def apply_emphasis(s: str) -> str:
+        s = _BOLD_RE.sub(stash_tag("strong"), s)
+        return _ITALIC_RE.sub(stash_tag("em"), s)
+
     def stash_link(match: re.Match[str]) -> str:
         inner = match.group(1)
         url = _split_markdown_image_src(match.group(2))
         if not url:
             return match.group(0)
         href = html_lib.escape(url, quote=True)
-        return hold(f'<a href="{href}">{escape_non_placeholders(inner)}</a>')
+        return hold(f'<a href="{href}">{escape_non_placeholders(apply_emphasis(inner))}</a>')
 
+    # Stash links before emphasis so underscores or asterisks in URLs are never
+    # rewritten into HTML tags inside href attributes.
     work = _INLINE_CODE_RE.sub(stash_code, work)
-    work = _BOLD_RE.sub(stash_tag("strong"), work)
-    work = _ITALIC_RE.sub(stash_tag("em"), work)
     work = _MD_LINK_RE.sub(stash_link, work)
+    work = apply_emphasis(work)
     escaped = escape_non_placeholders(work)
 
     def restore(match: re.Match[str]) -> str:
@@ -703,29 +840,26 @@ def _list_block_to_html(items: list[tuple[int, str, int | None, str]]) -> str:
         return ""
 
     def build(index: int, min_indent: int) -> tuple[str, int]:
-        if index >= len(items) or items[index][0] < min_indent:
-            return "", index
-        indent, kind, start, _text = items[index]
-        if kind == "ol" and start is not None and start > 1:
-            open_tag = f'<ol start="{start}">'
-        else:
-            open_tag = f"<{kind}>"
-        parts: list[str] = [open_tag]
+        parts: list[str] = []
         i = index
-        while i < len(items) and items[i][0] == indent and items[i][1] == kind:
-            inner = _inline_markdown_to_html(items[i][3])
-            i += 1
-            nested = ""
-            if i < len(items) and items[i][0] > indent:
-                nested, i = build(i, indent + 1)
-            parts.append(f"<li>{inner}{nested}</li>")
-        parts.append(f"</{kind}>")
-        if i < len(items) and items[i][0] == indent:
-            rest, i = build(i, min_indent)
-            parts.append(rest)
+        while i < len(items) and items[i][0] >= min_indent:
+            indent, kind, start, _text = items[i]
+            if kind == "ol" and start is not None and start > 1:
+                open_tag = f'<ol start="{start}">'
+            else:
+                open_tag = f"<{kind}>"
+            parts.append(open_tag)
+            while i < len(items) and items[i][0] == indent and items[i][1] == kind:
+                inner = _inline_markdown_to_html(items[i][3])
+                i += 1
+                nested = ""
+                if i < len(items) and items[i][0] > indent:
+                    nested, i = build(i, indent + 1)
+                parts.append(f"<li>{inner}{nested}</li>")
+            parts.append(f"</{kind}>")
         return "".join(parts), i
 
-    html, _end = build(0, items[0][0])
+    html, _end = build(0, 0)
     return html
 
 
@@ -790,12 +924,7 @@ def _iter_markdown_blocks(source: str) -> list[tuple[str, Any]]:
     for raw_line in source.splitlines():
         line = raw_line.rstrip()
         if fence is not None:
-            fence_char, opener_len = fence
-            strip_count = 0
-            while strip_count < 3 and strip_count < len(line) and line[strip_count] == " ":
-                strip_count += 1
-            rem = line[strip_count:]
-            if rem and all(c == fence_char for c in rem) and len(rem) >= opener_len:
+            if _fence_closes(line, fence):
                 emit_open_fence()
                 fence = None
                 fence_lines.clear()
@@ -806,10 +935,8 @@ def _iter_markdown_blocks(source: str) -> list[tuple[str, Any]]:
             fence_lines.append(line[content_strip:])
             continue
 
-        fence_match = _FENCE_OPEN_RE.match(line)
-        # CommonMark forbids backticks in a backtick fence's info string, so
-        # lines like ```code``` are inline code rather than fence openers.
-        if fence_match and not (fence_match.group(1).startswith("`") and "`" in fence_match.group(2)):
+        fence_match = _fence_open_match(line)
+        if fence_match:
             flush_all()
             opener = fence_match.group(1)
             fence = (opener[0], len(opener))
@@ -1393,6 +1520,8 @@ def _embed_markdown_image(doc: Any, src: str, notebook_dir: str | None, *, budge
     mime = _image_mime_from_bytes(raw, hint)
     if _doc_body_nonempty(doc):
         _append_paragraph_break_at_end(doc)
+    # Clear direct numbering inherited from a preceding list paragraph (same as _append_body_paragraph).
+    clear_direct_numbering(_cursor_at_end(doc.getText()))
     # Markdown images are document content and must not carry OUTPUT_IMAGE_TITLE.
     return _insert_image_in_flow(doc, raw=raw, mime=mime, images_before=0, title=_MARKDOWN_IMAGE_TITLE, ctx=ctx, field_w=field_w)
 
@@ -1407,8 +1536,8 @@ def strip_ansi(text: str) -> str:
 
 
 def collapse_cr(text: str) -> str:
-    """Split on \\n, keep segment.split('\\r')[-1] for each line, join with \\n."""
-    return "\n".join(line.split("\r")[-1] for line in text.split("\n"))
+    """Normalize CRLF to LF and collapse carriage-return overwrites within each line."""
+    return "\n".join(line.rstrip("\r").split("\r")[-1] for line in text.split("\n"))
 
 
 def _mime_plain(data: Any) -> str:

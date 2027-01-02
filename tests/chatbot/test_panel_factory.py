@@ -1728,7 +1728,6 @@ class _SessionChatDoc:
         self.props: dict[str, str] = {}
         self._modified = False
         self.listeners: list[object] = []
-        self.store_self_calls = 0
 
     def getURL(self) -> str:
         return self.url
@@ -1745,24 +1744,39 @@ class _SessionChatDoc:
     def removeDocumentEventListener(self, listener: object) -> None:
         self.listeners.remove(listener)
 
-    def storeSelf(self, args: object) -> None:
-        self.store_self_calls += 1
-        self._modified = False
-        for listener in list(self.listeners):
-            listener.documentEventOccured(_SaveEvent("OnSave", self))
-            listener.documentEventOccured(_SaveEvent("OnSaveDone", self))
+
+class _SaveSendListener:
+    """Send listener stub for Save As rebind tests."""
+
+    def __init__(self, session: object, *, busy: bool = False) -> None:
+        from types import SimpleNamespace
+
+        self.session = session
+        self.sidebar_state = SimpleNamespace(send=SimpleNamespace(is_busy=busy))
+        self.clear_listener = None
+        self._turn = None
+        self._orphan_send_outcome = None
+        self.stop_requested = False
+
+    def set_session(self, session: object) -> None:
+        self.session = session
+
+    def render_session_messages(self, session: object, greeting: object = None) -> None:
+        return None
 
 
-def _history_patches(tmp_path, props: dict):
+def _history_patches(tmp_path, doc: _SessionChatDoc):
     from plugin.chatbot.history_db import get_chat_history
 
     db_path = str(tmp_path / "writeragent_history.db")
+    props = doc.props
 
     def _get(_model, name, default=None):
         return props.get(name, default)
 
     def _set(_model, name, value):
         props[name] = value
+        doc.setModified(True)
         return True
 
     def _history(session_id, path=None):
@@ -1771,44 +1785,67 @@ def _history_patches(tmp_path, props: dict):
     return db_path, _get, _set, _history
 
 
-def test_save_as_done_stamps_url_after_untitled_save(tmp_path) -> None:
-    """Untitled Save As writes WriterAgentSessionURL so a later copy can fork."""
+def _session_save_patches(tmp_path, doc: _SessionChatDoc):
     from unittest.mock import patch
 
-    from plugin.chatbot.panel_factory import _SESSION_SAVE_LISTENERS
-
-    doc = _SessionChatDoc()
-    props = doc.props
-    el = _thin_panel_element()
-    el.ctx = object()
-    _db_path, _get, _set, _history = _history_patches(tmp_path, props)
-    with (
+    _db_path, _get, _set, _history = _history_patches(tmp_path, doc)
+    return (
         patch("plugin.chatbot.panel_factory.get_chat_system_prompt_for_document", return_value="SEEDED"),
         patch("plugin.chatbot.panel_factory.get_document_property", side_effect=_get),
         patch("plugin.chatbot.panel_factory.set_document_property", side_effect=_set),
         patch("plugin.chatbot.history_db.get_chat_history", side_effect=_history),
         patch("plugin.chatbot.chat_session.get_chat_history", side_effect=_history),
-    ):
+        patch("plugin.chatbot.chat_session.ChatSession.refresh_document_context"),
+    )
+
+
+def test_save_as_done_stamps_url_after_untitled_save(tmp_path) -> None:
+    """Untitled Save As stamps WriterAgentSessionURL in memory so a later copy can fork."""
+    import hashlib
+
+    doc = _SessionChatDoc()
+    props = doc.props
+    el = _thin_panel_element()
+    el.ctx = object()
+    with _nested_patches(_session_save_patches(tmp_path, doc)):
         el._setup_sessions(doc, "")
-        session_id = props["WriterAgentSessionID"]
+        untitled_id = props["WriterAgentSessionID"]
+        assert len(untitled_id) == 64
         assert "WriterAgentSessionURL" not in props
         new_url = "file:///tmp/first-save.odt"
         doc.url = new_url
         listener = doc.listeners[0]
         listener.documentEventOccured(_SaveEvent("OnSaveAsDone", doc))
-        assert props["WriterAgentSessionID"] == session_id
+        url_id = hashlib.sha256(new_url.encode("utf-8")).hexdigest()
+        assert props["WriterAgentSessionID"] == url_id
         assert props["WriterAgentSessionURL"] == new_url
-        assert doc.store_self_calls == 1
+        assert doc.isModified() is False
         listener.documentEventOccured(_SaveEvent("OnUnload", doc))
-    assert _SESSION_SAVE_LISTENERS == {} or all(
-        getattr(item, "_model", None) is not doc for item in _SESSION_SAVE_LISTENERS.values()
-    )
+    assert doc.listeners == []
+
+
+def test_onsave_stamps_url_when_id_has_no_stored_url(tmp_path) -> None:
+    """OnSave writes WriterAgentSessionURL when the document has an id and no stored URL."""
+    doc = _SessionChatDoc(url="file:///tmp/saved.odt")
+    props = doc.props
+    props["WriterAgentSessionID"] = "a" * 64
+    el = _thin_panel_element()
+    el.ctx = object()
+    with _nested_patches(_session_save_patches(tmp_path, doc)):
+        el._setup_sessions(doc, "")
+        del props["WriterAgentSessionURL"]
+        listener = doc.listeners[0]
+        listener.documentEventOccured(_SaveEvent("OnSave", doc))
+        assert props["WriterAgentSessionURL"] == "file:///tmp/saved.odt"
+        listener.documentEventOccured(_SaveEvent("OnUnload", doc))
+    assert doc.listeners == []
 
 
 def test_save_as_done_rebinds_open_panel_history(tmp_path) -> None:
     """Save As while the sidebar is open writes later messages to the new file's session."""
     import hashlib
-    from unittest.mock import patch
+
+    from plugin.chatbot.history_db import get_chat_history
 
     old_url = "file:///tmp/contract_a.odt"
     new_url = "file:///tmp/contract_b.odt"
@@ -1820,16 +1857,8 @@ def test_save_as_done_rebinds_open_panel_history(tmp_path) -> None:
     props["WriterAgentSessionURL"] = old_url
     el = _thin_panel_element()
     el.ctx = object()
-    db_path, _get, _set, _history = _history_patches(tmp_path, props)
-    from plugin.chatbot.history_db import get_chat_history
-
-    with (
-        patch("plugin.chatbot.panel_factory.get_chat_system_prompt_for_document", return_value="SEEDED"),
-        patch("plugin.chatbot.panel_factory.get_document_property", side_effect=_get),
-        patch("plugin.chatbot.panel_factory.set_document_property", side_effect=_set),
-        patch("plugin.chatbot.history_db.get_chat_history", side_effect=_history),
-        patch("plugin.chatbot.chat_session.get_chat_history", side_effect=_history),
-    ):
+    db_path, _get, _set, _history = _history_patches(tmp_path, doc)
+    with _nested_patches(_session_save_patches(tmp_path, doc)):
         el._setup_sessions(doc, "")
         el.doc_session.add_user_message("before save as")
         doc.url = new_url
@@ -1847,6 +1876,170 @@ def test_save_as_done_rebinds_open_panel_history(tmp_path) -> None:
     assert "after save as" not in old_msgs
     assert "before save as" in new_msgs
     assert "after save as" in new_msgs
+
+
+def test_save_as_during_live_turn_keeps_reply_on_new_id(tmp_path) -> None:
+    """Save As during a live reply leaves the turn alive and stores the answer under the new id."""
+    import hashlib
+
+    from plugin.chatbot.history_db import get_chat_history
+    from plugin.chatbot.tool_loop_actions import begin_send_turn, persist_assistant_on_turn
+
+    old_url = "file:///tmp/contract_a.odt"
+    new_url = "file:///tmp/contract_b.odt"
+    old_id = hashlib.sha256(old_url.encode("utf-8")).hexdigest()
+    new_id = hashlib.sha256(new_url.encode("utf-8")).hexdigest()
+    doc = _SessionChatDoc(url=old_url)
+    props = doc.props
+    props["WriterAgentSessionID"] = old_id
+    props["WriterAgentSessionURL"] = old_url
+    el = _thin_panel_element()
+    el.ctx = object()
+    db_path, _get, _set, _history = _history_patches(tmp_path, doc)
+    with _nested_patches(_session_save_patches(tmp_path, doc)):
+        el._setup_sessions(doc, "")
+        send = _SaveSendListener(el.doc_session, busy=True)
+        el.send_listener = send
+        el.session = el.doc_session
+        turn = begin_send_turn(send)
+        el.doc_session.add_user_message("review clause 4")
+        doc.url = new_url
+        listener = doc.listeners[0]
+        listener.documentEventOccured(_SaveEvent("OnSaveAsDone", doc))
+        assert turn.alive is True
+        persist_assistant_on_turn(send, content="Clause 4 is risky because X.")
+        listener.documentEventOccured(_SaveEvent("OnUnload", doc))
+
+    new_msgs = [msg.get("content") for msg in get_chat_history(new_id, db_path).get_messages()]
+    old_msgs = [msg.get("content") for msg in get_chat_history(old_id, db_path).get_messages()]
+    assert "Clause 4 is risky because X." in new_msgs
+    assert "Clause 4 is risky because X." not in old_msgs
+
+
+def test_save_as_idle_keeps_tool_rows_notice_and_web_session(tmp_path) -> None:
+    """Idle Save As keeps tool rows, an unsaved conversation, and writes web history to the new id."""
+    import hashlib
+
+    from plugin.chatbot.chat_session import append_slash_local_message, history_save_failed_text
+    from plugin.chatbot.history_db import get_chat_history
+
+    old_url = "file:///tmp/contract_a.odt"
+    new_url = "file:///tmp/contract_b.odt"
+    old_id = hashlib.sha256(old_url.encode("utf-8")).hexdigest()
+    new_id = hashlib.sha256(new_url.encode("utf-8")).hexdigest()
+    doc = _SessionChatDoc(url=old_url)
+    props = doc.props
+    props["WriterAgentSessionID"] = old_id
+    props["WriterAgentSessionURL"] = old_url
+    el = _thin_panel_element()
+    el.ctx = object()
+    db_path, _get, _set, _history = _history_patches(tmp_path, doc)
+    with _nested_patches(_session_save_patches(tmp_path, doc)):
+        el._setup_sessions(doc, "")
+        el.doc_session.add_user_message("q")
+        el.doc_session.add_assistant_message(tool_calls=[{"id": "1", "function": {"name": "get", "arguments": "{}"}}])
+        el.doc_session.add_tool_result("1", "R")
+        el.doc_session.add_assistant_message("ans")
+        append_slash_local_message(el.doc_session, "/help text")
+        before = [(msg.get("role"), msg.get("content")) for msg in el.doc_session.messages]
+        doc.url = new_url
+        listener = doc.listeners[0]
+        listener.documentEventOccured(_SaveEvent("OnSaveAsDone", doc))
+        after = [(msg.get("role"), msg.get("content")) for msg in el.doc_session.messages]
+        assert after == before
+        el.web_session.add_user_message("web after save as")
+
+        failed_old_url = "file:///tmp/failed_a.odt"
+        failed_new_url = "file:///tmp/failed_b.odt"
+        failed_old_id = hashlib.sha256(failed_old_url.encode("utf-8")).hexdigest()
+        failed = _SessionChatDoc(url=failed_old_url)
+        failed.props["WriterAgentSessionID"] = failed_old_id
+        failed.props["WriterAgentSessionURL"] = failed_old_url
+        failed_el = _thin_panel_element()
+        failed_el.ctx = object()
+        failed_patches = _session_save_patches(tmp_path, failed)
+        with _nested_patches(failed_patches):
+            failed_el._setup_sessions(failed, "")
+            failed_el.doc_session._dropped_db = failed_el.doc_session.db
+            failed_el.doc_session.db = None
+            failed_el.doc_session.add_user_message("unsaved q")
+            failed_el.doc_session.add_assistant_message("unsaved a")
+            failed_el.doc_session.history_notice = history_save_failed_text()
+            failed.url = failed_new_url
+            failed.listeners[0].documentEventOccured(_SaveEvent("OnSaveAsDone", failed))
+            assert [msg.get("content") for msg in failed_el.doc_session.messages if msg.get("role") != "system"] == [
+                "unsaved q",
+                "unsaved a",
+            ]
+            assert failed_el.doc_session.history_notice == history_save_failed_text()
+            failed.listeners[0].documentEventOccured(_SaveEvent("OnUnload", failed))
+        listener.documentEventOccured(_SaveEvent("OnUnload", doc))
+
+    web_msgs = [msg.get("content") for msg in get_chat_history(new_id + "_web", db_path).get_messages()]
+    assert "web after save as" in web_msgs
+
+
+def test_save_as_over_existing_chat_waits_until_idle(tmp_path) -> None:
+    """Save As over a file with its own chat shows that chat when idle, and waits while a send is busy."""
+    import hashlib
+
+    from plugin.chatbot.history_db import get_chat_history
+
+    old_url = "file:///tmp/source.odt"
+    new_url = "file:///tmp/target.odt"
+    old_id = hashlib.sha256(old_url.encode("utf-8")).hexdigest()
+    new_id = hashlib.sha256(new_url.encode("utf-8")).hexdigest()
+    db_path = str(tmp_path / "writeragent_history.db")
+    get_chat_history(new_id, db_path).add_message("user", "target chat")
+
+    idle_doc = _SessionChatDoc(url=old_url)
+    idle_doc.props["WriterAgentSessionID"] = old_id
+    idle_doc.props["WriterAgentSessionURL"] = old_url
+    idle_el = _thin_panel_element()
+    idle_el.ctx = object()
+    idle_el._current_mode = "chat"
+    with _nested_patches(_session_save_patches(tmp_path, idle_doc)):
+        idle_el._setup_sessions(idle_doc, "")
+        idle_el.doc_session.add_user_message("source chat")
+        idle_send = _SaveSendListener(idle_el.doc_session, busy=False)
+        idle_el.send_listener = idle_send
+        idle_el.session = idle_el.doc_session
+        idle_doc.url = new_url
+        idle_doc.listeners[0].documentEventOccured(_SaveEvent("OnSaveAsDone", idle_doc))
+        assert idle_el.doc_session.session_id == new_id
+        assert any(msg.get("content") == "target chat" for msg in idle_el.doc_session.messages)
+        idle_doc.listeners[0].documentEventOccured(_SaveEvent("OnUnload", idle_doc))
+
+    busy_doc = _SessionChatDoc(url=old_url)
+    busy_doc.props["WriterAgentSessionID"] = old_id
+    busy_doc.props["WriterAgentSessionURL"] = old_url
+    busy_el = _thin_panel_element()
+    busy_el.ctx = object()
+    busy_el._current_mode = "chat"
+    with _nested_patches(_session_save_patches(tmp_path, busy_doc)):
+        busy_el._setup_sessions(busy_doc, "")
+        busy_el.doc_session.add_user_message("source chat")
+        busy_send = _SaveSendListener(busy_el.doc_session, busy=True)
+        busy_el.send_listener = busy_send
+        busy_el.session = busy_el.doc_session
+        busy_doc.url = new_url
+        busy_doc.listeners[0].documentEventOccured(_SaveEvent("OnSaveAsDone", busy_doc))
+        assert busy_el.doc_session.session_id == old_id
+        assert any(msg.get("content") == "source chat" for msg in busy_el.doc_session.messages)
+        busy_send.sidebar_state.send.is_busy = False
+        busy_doc.listeners[0].documentEventOccured(_SaveEvent("OnSave", busy_doc))
+        assert busy_el.doc_session.session_id == new_id
+        assert any(msg.get("content") == "target chat" for msg in busy_el.doc_session.messages)
+        busy_doc.listeners[0].documentEventOccured(_SaveEvent("OnUnload", busy_doc))
+
+
+def _nested_patches(patches):
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    for item in patches:
+        stack.enter_context(item)
+    return stack
 
 
 def test_debug_live_panels_registry_and_iter() -> None:

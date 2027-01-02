@@ -1599,8 +1599,17 @@ def test_translate_emitters_match_calc_edge_cells():
     [
         pytest.param([1, None, 3, 4], [2, 4, 5, 9], id="blank_none_in_first"),
         pytest.param([1, 2, 3, 4], [2, None, 5, 9], id="blank_none_in_second"),
-        pytest.param([1.0, float("nan"), 3.0, 4.0], [2.0, 4.0, 5.0, 9.0], id="blank_nan_in_first"),
-        pytest.param([1.0, 2.0, 3.0, 4.0], [2.0, float("nan"), 5.0, 9.0], id="blank_nan_in_second"),
+        # A numeric range blank arrives as a plain NaN inside CalcRange; a NaN in a list is a computed error.
+        pytest.param(
+            CalcRange([[1.0], [float("nan")], [3.0], [4.0]]),
+            CalcRange([[2.0], [4.0], [5.0], [9.0]]),
+            id="blank_nan_in_first",
+        ),
+        pytest.param(
+            CalcRange([[1.0], [2.0], [3.0], [4.0]]),
+            CalcRange([[2.0], [float("nan")], [5.0], [9.0]]),
+            id="blank_nan_in_second",
+        ),
         pytest.param([1, "hi", 3, 4], [2, 4, 5, 9], id="text_in_first"),
         pytest.param([1, 2, 3, 4], [2, "hi", 5, 9], id="text_in_second"),
         pytest.param([1, "2", 3, 4], [2, 4, 5, 9], id="numeric_text_in_first"),

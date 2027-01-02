@@ -119,6 +119,20 @@ class ChatSession:
         if not self.messages and self.base_system_prompt:
             self._seed_system_message()
 
+    def retarget_session(self, session_id: str) -> None:
+        """Point this session at *session_id*'s history and keep the in-memory transcript.
+
+        Save As copies the old rows onto the new id, then the open sidebar
+        keeps ``messages``, compaction, and any save-failed notice. Later
+        writes go to the new id. When writes are already stopped, Clear
+        retries ``_dropped_db``, so that handle moves too.
+        """
+        self.session_id = session_id
+        if self.db is not None:
+            self.db = get_chat_history(session_id)
+        elif self._dropped_db is not None:
+            self._dropped_db = get_chat_history(session_id)
+
     def _save(self, write: Callable[[Any], None]) -> None:
         """Run one history write, or stop saving until Clear if it fails."""
         if self.db is None:

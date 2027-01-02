@@ -235,9 +235,10 @@ def _close_stt_pipe(stream: Any) -> None:
         best_effort(stream.close, "STT pipe close failed")
 
 
-def _read_stt_pipe(stream: Any, sink: list[str]) -> None:
-    data = best_effort(stream.read, "STT pipe read failed", default="")
-    sink.append(data if isinstance(data, str) else "")
+def _read_stt_pipe(stream: Any, sink: list[bytes]) -> None:
+    # Read raw bytes so UTF-8 decoding with errors="replace" never loses a transcript on a non-UTF-8 locale.
+    data = best_effort(stream.read, "STT pipe read failed", default=b"")
+    sink.append(data if isinstance(data, bytes) else b"")
 
 
 def _run_cmd(
@@ -252,7 +253,7 @@ def _run_cmd(
         cmd,
         base_env=scrubbed_env,
         command_wrapper=functools.partial(wrap_command_for_sandbox, watch_bus=True),
-        text=True,
+        text=False,
         stdin=subprocess.DEVNULL,
         drain_stderr=False,
         register=True,
@@ -275,8 +276,8 @@ def _run_cmd(
             log.exception("STT on_spawn failed")
 
     # Drain both pipes. A full stdout pipe deadlocks the child while we wait.
-    out_parts: list[str] = []
-    err_parts: list[str] = []
+    out_parts: list[bytes] = []
+    err_parts: list[bytes] = []
     handles: list[Any] = []
     stdout_pipe = proc.stdout
     stderr_pipe = proc.stderr
@@ -311,8 +312,8 @@ def _run_cmd(
         # before ``finally``, so a join only in ``finally`` would drop stdout.
         _reap_stt_process(proc)
         _join_drains()
-        out = "".join(out_parts)
-        err = "".join(err_parts)
+        out = b"".join(out_parts).decode("utf-8", errors="replace")
+        err = b"".join(err_parts).decode("utf-8", errors="replace")
         return SttCommandResult(
             proc.returncode,
             out,

@@ -51,6 +51,7 @@ from plugin.chatbot.tool_loop_actions import (
     send_outcome_is_stopped,
     begin_send_turn,
     finalize_sidebar_assistant_response,
+    mark_untitled_document_modified,
     show_inline_approval,
 )
 from plugin.chatbot.chat_sidebar_mode import (
@@ -305,6 +306,7 @@ class SendHandlersMixin:
         if turn_session is None:
             return
         turn_session.add_user_message(query_text)
+        mark_untitled_document_modified(model, turn_session)
         self._panel._append_response(query_text, role="user")
         self._panel._append_response("\n" + _("[Using image model (direct).]") + "\n")
         self._panel._append_response(_("AI: Creating image...") + "\n")
@@ -510,6 +512,7 @@ class SendHandlersMixin:
             return
 
         turn_session.add_user_message(query_text)
+        mark_untitled_document_modified(model, turn_session)
         self._panel._append_response(query_text, role="user")
 
         drain_q, turn = _send_worker_queues(self._panel)
@@ -670,6 +673,7 @@ class SendHandlersMixin:
             self._panel._active_mode = mode
 
         turn_session.add_user_message(query_text)
+        mark_untitled_document_modified(model, turn_session)
         self._panel._append_response(query_text, role="user")
         self._panel._set_status(_("Starting research..."))
         self._execute_web_research_effect(query_text, model, mode=mode)

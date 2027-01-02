@@ -1165,3 +1165,48 @@ def test_user_edits_text_false_in_normal_and_outline_views(ctx):
         sub = ctrl.getPropertyValue("SubController")
         assert sub is not None and sub.getImplementationName() == _OUTLINE_VIEW_IMPL
         assert bridge.user_edits_text() is False
+
+
+@native_test
+def test_fallback_slide_move_keeps_flipped_shape_geometry(ctx):
+    """Fallback slide_add(page=0) and slide_move keep flipped and rotated custom shapes in place."""
+    from plugin.draw.tree import shape_geometry
+
+    def _geoms(page):
+        return {
+            page.getByIndex(i).Name: shape_geometry(page.getByIndex(i))
+            for i in range(page.getCount())
+            if page.getByIndex(i).Name in ("FY", "FXY", "FX_ROT")
+        }
+
+    with guard_draw_page_exchange(ctx), open_draw_doc(ctx, "draw") as doc:
+        for name, extra in (
+            ("FY", {"y": 6000, "flip_v": True}),
+            ("FXY", {"y": 10000, "flip_h": True, "flip_v": True}),
+            ("FX_ROT", {"y": 7000, "flip_h": True, "rotation_angle": 30}),
+        ):
+            res = _exec(
+                doc,
+                ctx,
+                "shape_upsert",
+                {"action": "create", "shape_type": "isosceles-triangle", "name": name, "x": 3000, "width": 4000, "height": 2000, **extra},
+                doc_type="draw",
+            )
+            assert res.get("status") == "ok", res
+
+        before = _geoms(doc.getDrawPages().getByIndex(0))
+        assert set(before) == {"FY", "FXY", "FX_ROT"}
+
+        added = _exec(doc, ctx, "slide_add", {"page": 0, "layout": "blank"}, doc_type="draw")
+        assert added.get("status") == "ok", added
+        after_add = _geoms(doc.getDrawPages().getByIndex(1))
+        for name in ("FY", "FXY", "FX_ROT"):
+            for key in ("x", "y", "width", "height"):
+                assert after_add[name][key] == before[name][key], (name, key, before[name], after_add[name])
+
+        moved = _exec(doc, ctx, "slide_move", {"from_page": 1, "to_page": 0}, doc_type="draw")
+        assert moved.get("status") == "ok", moved
+        after_move = _geoms(doc.getDrawPages().getByIndex(0))
+        for name in ("FY", "FXY", "FX_ROT"):
+            for key in ("x", "y", "width", "height"):
+                assert after_move[name][key] == before[name][key], (name, key, before[name], after_move[name])

@@ -2258,3 +2258,99 @@ def test_markdown_html_fallback_reuses_lead_break_for_lists_and_blockquotes(monk
     events.clear()
     _append_markdown_cell(doc, "> first\n>\n> second", lead_break=True, budget=_RemoteImageBudget())
     assert events == ["BREAK", "TEXT:first", "BREAK", "TEXT:second"]
+
+
+def test_collapse_cr_preserves_crlf_and_trailing_cr():
+    from plugin.notebook.writer_importer import collapse_cr
+
+    assert collapse_cr("hello\r\nworld\r\n") == "hello\nworld\n"
+    assert collapse_cr("a\r\nb\r\nc") == "a\nb\nc"
+    assert collapse_cr("progress 50%\rprogress 100%\n") == "progress 100%\n"
+    assert collapse_cr("done\r") == "done"
+    assert collapse_cr("old\rnew\r\nnext") == "new\nnext"
+    assert collapse_cr("\r") == ""
+
+
+def test_list_block_to_html_keeps_items_after_uneven_outdent():
+    from plugin.notebook.writer_importer import _list_block_to_html
+
+    blocks = _iter_markdown_blocks("- A\n    - B\n  - C\n- D\n")
+    assert len(blocks) == 1
+    html = _list_block_to_html(blocks[0][1])
+    assert html == "<ul><li>A<ul><li>B</li></ul><ul><li>C</li></ul></li><li>D</li></ul>"
+
+    top_outdent = _iter_markdown_blocks("  - A\n- B\n")
+    assert _list_block_to_html(top_outdent[0][1]) == "<ul><li>A</li></ul><ul><li>B</li></ul>"
+
+
+def test_looks_like_html_and_tag_conversion_skip_code_and_comparisons():
+    from plugin.notebook.writer_importer import _html_img_and_a_to_markdown
+
+    assert _looks_like_html("## Filtering\n\nSelect rows where `x < y` and use **bold**.") is False
+    assert _looks_like_html("## Filtering\n\nSelect rows where x < y and use **bold**.") is False
+    assert _looks_like_html("if x<y and a>b: print(x)") is False
+    assert _looks_like_html("## HTML demo\n\n```html\n<div class='x'>hi</div>\n```") is False
+    assert _looks_like_html("Inline `<b>bold</b>` example") is False
+    assert _looks_like_html("Inline `<br>` example") is False
+    assert _looks_like_html("Line 1<br/>Line 2") is True
+    assert _looks_like_html("<div>\n```python\nx = 1\n```\n</div>") is True
+    assert _looks_like_html("`<div>`\n\n</div>") is False
+    assert _looks_like_html("<p>First paragraph\n<p>Second paragraph") is True
+    assert _looks_like_html('<div class="alert alert-info">\n**Note:** read this.') is True
+    assert _looks_like_html('Text<div style="page-break-after: always"/>') is True
+    assert _looks_like_html('<embed src="a.pdf" width="500">') is True
+    assert _looks_like_html("if n<p and q>r: pass") is False
+    assert _looks_like_html("Use List<String> and Map<K, V> here; pip install <package>") is False
+    assert _looks_like_html("see <https://example.com> now") is False
+
+    fenced_img = (
+        "## Image code\n\n"
+        "```html\n"
+        '<img src="a.png" alt="demo">\n'
+        '<a href="https://example.com">link</a>\n'
+        "```\n\n"
+        'Inline `<img src="b.png" alt="inline">` and real <img src="c.png" alt="real">.'
+    )
+    converted = _html_img_and_a_to_markdown(fenced_img)
+    assert '<img src="a.png" alt="demo">' in converted
+    assert '<a href="https://example.com">link</a>' in converted
+    assert '`<img src="b.png" alt="inline">`' in converted
+    assert "![real](c.png)" in converted
+
+    code_in_link = 'See <a href="https://pandas.pydata.org/x">`read_csv` docs</a> for details.'
+    assert _html_img_and_a_to_markdown(code_in_link) == (
+        "See [`read_csv` docs](https://pandas.pydata.org/x) for details."
+    )
+    code_open_a = "Write `<a href='x'>` for a link, like <a href='https://e.com/y'>this</a>."
+    assert _html_img_and_a_to_markdown(code_open_a) == (
+        "Write `<a href='x'>` for a link, like [this](https://e.com/y)."
+    )
+    cross_para_tick = 'Press the ` key.\n\n<img src="plot.png" alt="Plot">\n\nThen press ` again.'
+    assert _html_img_and_a_to_markdown(cross_para_tick) == (
+        "Press the ` key.\n\n![Plot](plot.png)\n\nThen press ` again."
+    )
+    cross_para_quotes = "We call this ``tidy'' data.\n\n<table><tr><td>1</td></tr></table>\n\nAnd this ``messy'' data."
+    assert _looks_like_html(cross_para_quotes) is True
+
+
+def test_inline_markdown_preserves_emphasis_chars_in_link_urls():
+    assert (
+        _inline_markdown_to_html("[foo](https://example.com/a/_b_/c)")
+        == '<a href="https://example.com/a/_b_/c">foo</a>'
+    )
+    assert (
+        _inline_markdown_to_html("[foo](https://example.com/a/__b__/c)")
+        == '<a href="https://example.com/a/__b__/c">foo</a>'
+    )
+    assert (
+        _inline_markdown_to_html("[foo](https://example.com/a*b*c)")
+        == '<a href="https://example.com/a*b*c">foo</a>'
+    )
+    assert (
+        _inline_markdown_to_html("[a](https://example.com/_x) and [b](https://example.com/y_)")
+        == '<a href="https://example.com/_x">a</a> and <a href="https://example.com/y_">b</a>'
+    )
+    assert (
+        _inline_markdown_to_html("[**bold** _em_](https://example.com/a_b/_c_)")
+        == '<a href="https://example.com/a_b/_c_"><strong>bold</strong> <em>em</em></a>'
+    )
