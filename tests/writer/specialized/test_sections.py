@@ -458,7 +458,7 @@ def test_section_set_visibility_warns_only_on_hide(monkeypatch: pytest.MonkeyPat
             "ProtectionKey": b"",
             "IsVisible": True,
             "Condition": "",
-            "IsCurrentlyVisible": False,
+            "IsCurrentlyVisible": True,
         }
         section.getPropertyValue.side_effect = props.__getitem__
         section.getParentSection.return_value = None

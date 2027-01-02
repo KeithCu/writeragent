@@ -628,16 +628,19 @@ class SectionSetVisibility(ToolWriterSectionBase):
             mutate,
             lambda: {"status": "ok", "section_name": name, **_visibility_fields(section)},
         )
-        # MSWordExportBase::OutputSectionNode (wrtw8nds.cxx) and SectionProperties
-        # (wrtw8sty.cxx) never export section visibility, condition, or name.
+        # Word formats store no section visibility, condition, or name
+        # (MSWordExportBase::OutputSectionNode, wrtw8nds.cxx; SectionProperties, wrtw8sty.cxx),
+        # so the text shows after a save. Warn whatever the current format, because an .odt can
+        # be saved as .docx later, and even when a condition shows the section now, because the
+        # condition is lost too.
         if not visible:
             append_warnings(
                 result,
                 [
                     _(
                         "Only .odt keeps a section hidden; saving as .docx, .doc, or .rtf shows this text again. "
-                        "To hide text in those formats, use hidden character formatting (style_format_text with CharHidden) "
-                        "or remove the text."
+                        "To hide text in those formats, show the section again, then use hidden character formatting "
+                        "(style_format_text with CharHidden) or remove the text."
                     )
                 ],
             )
