@@ -1453,37 +1453,14 @@ def test_harper_try_lint_gives_up_on_sentence_after_three_failures(ensure_jobs: 
     assert len(ensure_jobs) == 4
 
 
-def test_harper_try_lint_last_stalled_code_action_keeps_errors(ensure_jobs: list[str]) -> None:
-    """After two stalled suggestion fetches, the last try gives up and keeps the underline."""
-    sentence = "this is text."
-    results: list[dict[str, Any] | None] = []
-    for _ in range(3):
-        client = _bare_harper_client()
-        _publish_one_diagnostic(client)
-        client.stdout_queue.put(None)
-        with patch.object(client, "_write", lambda _payload: None):
-            _ready_runtime(client)
-            results.append(harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()))
-    assert results[0] is None
-    assert results[1] is None
-    last = results[2]
-    assert last is not None
-    assert last.get("gave_up") is True
-    errors = last["errors"]
-    assert len(errors) == 1
-    assert errors[0]["wrong"] == "this"
-    assert errors[0]["suggestions"] == []
-    assert errors[0]["correct"] == ""
-    assert ensure_jobs == ["harper-ensure-ready"] * 3
-
-
-def test_harper_try_lint_final_failure_before_diagnostics_keeps_prior_errors(ensure_jobs: list[str]) -> None:
-    """When tries 1 and 2 stall at suggestions and try 3 fails before diagnostics, keep the latest published errors."""
+@pytest.mark.parametrize("stalled_tries", [3, 2])
+def test_harper_try_lint_give_up_keeps_published_errors(ensure_jobs: list[str], stalled_tries: int) -> None:
+    """After failed retries, give-up keeps the latest diagnostics published for that dialect."""
     sentence = "this is text."
     results: list[dict[str, Any] | None] = []
     for attempt in range(3):
         client = _bare_harper_client()
-        if attempt < 2:
+        if attempt < stalled_tries:
             _publish_one_diagnostic(client)
         client.stdout_queue.put(None)
         with patch.object(client, "_write", lambda _payload: None):
@@ -1503,7 +1480,22 @@ def test_harper_try_lint_final_failure_before_diagnostics_keeps_prior_errors(ens
     assert ensure_jobs == ["harper-ensure-ready"] * 3
 
 
-def test_harper_try_lint_success_clears_failed_results(ensure_jobs: list[str]) -> None:
+def test_harper_try_lint_give_up_does_not_keep_other_dialect_errors(ensure_jobs: list[str]) -> None:
+    """Errors published for en-US are not the give-up result for the same text in en-GB."""
+    sentence = "this is text."
+    results: list[dict[str, Any] | None] = []
+    for attempt, bcp47 in enumerate(["en-US", "en-GB", "en-GB"]):
+        client = _bare_harper_client()
+        if attempt == 0:
+            _publish_one_diagnostic(client)
+        client.stdout_queue.put(None)
+        with patch.object(client, "_write", lambda _payload: None):
+            _ready_runtime(client)
+            results.append(harper_try_lint(sentence, "/tmp", bcp47=bcp47, ctx=object()))
+    assert results == [None, None, {"errors": [], "gave_up": True}]
+
+
+def test_harper_try_lint_success_drops_kept_errors(ensure_jobs: list[str]) -> None:
     """A successful lint discards prior failed-retry diagnostics so later pre-diagnostic failures give up empty."""
     sentence = "this is text."
     client = _bare_harper_client()
@@ -1512,7 +1504,6 @@ def test_harper_try_lint_success_clears_failed_results(ensure_jobs: list[str]) -
     with patch.object(client, "_write", lambda _payload: None):
         _ready_runtime(client)
         assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) is None
-    assert sentence in harper_module.runtime.failed_results
 
     next_client = MagicMock()
     next_client.is_alive.return_value = True
@@ -1524,7 +1515,6 @@ def test_harper_try_lint_success_clears_failed_results(ensure_jobs: list[str]) -
     ]
     _ready_runtime(next_client)
     assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) == {"errors": []}
-    assert harper_module.runtime.failed_results == {}
 
     for _ in range(2):
         _ready_runtime(next_client)

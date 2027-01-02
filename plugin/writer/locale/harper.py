@@ -209,7 +209,7 @@ class HarperRuntime:
     failed_at: float
     linting_client: HarperLSClient | None
     failed_lints: collections.Counter[str]
-    failed_results: dict[str, list[Any]]
+    failed_results: dict[tuple[str, str], list[Any]]
     start_failure_message: str
     start_failure_shown: bool
     start_failures: int
@@ -1039,11 +1039,12 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
         # a give-up marker so the caller caches it in memory only (not saved
         # with the document) and moves on to sentences behind it.
         # A give-up returns any diagnostics published on this or an earlier
-        # failed try for the same text. Dropping them would leave no underline.
+        # failed try for the same text and dialect. Dropping them would leave
+        # no underline.
         log.exception("[harper] lint failed on ready client; empty aErrors this walk")
         runtime.failed_lints[text] += 1
         if isinstance(exc, HarperSuggestionsError):
-            runtime.failed_results[text] = exc.results
+            runtime.failed_results[text, bcp47] = exc.results
         gave_up = runtime.failed_lints[text] >= _MAX_LINT_FAILURES
         if not gave_up:
             runtime.note_missed_lint()
@@ -1051,7 +1052,7 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
         harper_ensure_ready_async(user_config_dir, bcp47)
         if gave_up:
             log.error("[harper] giving up on sentence after %d lint failures (text_len=%d)", runtime.failed_lints[text], len(text))
-            kept = runtime.failed_results.pop(text, [])
+            kept = runtime.failed_results.pop((text, bcp47), [])
             return {**_diagnostics_to_errors(text, kept, normalize_spaces_1to1(text)), "gave_up": True}
         return None
 
@@ -1062,7 +1063,7 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
             grammar_obs("harper_try_lint_none", reason=none_reason or "unknown", ensure_submitted=submitted)
         return None
     runtime.failed_lints.pop(text, None)
-    runtime.failed_results.pop(text, None)
+    runtime.failed_results.pop((text, bcp47), None)
     return res
 
 
