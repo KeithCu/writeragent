@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import logging
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable
@@ -20,8 +19,6 @@ from plugin.scripting.session_manager import calc_workbook_base_session_id
 if TYPE_CHECKING:
     from plugin.calc.python.deferred_results import DeferredResult
     from plugin.calc.python.spill import SpillRecord
-
-log = logging.getLogger(__name__)
 
 _LOCK = threading.RLock()
 _STATES: weakref.WeakKeyDictionary[Any, WorkbookState] = weakref.WeakKeyDictionary()

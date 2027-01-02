@@ -566,6 +566,18 @@ class TestConfigSyncFileIO:
         data = self._load_written()
         assert data['text_model'] == 'gpt'
 
+    def test_repair_does_not_overwrite_when_backup_fails(self):
+        # Also include an out-of-range field so to_persist != raw_loaded holds.
+        broken = '{"text_model": "gpt", "temperature": 1.5,}'
+        with open(self.config_path, 'w', encoding='utf-8') as f:
+            f.write(broken)
+        reset_config_for_tests()
+        with patch('plugin.framework.config._backup_config_file', return_value=None):
+            assert get_config('text_model') == 'gpt'
+            assert get_config('temperature') == 1.0
+        with open(self.config_path, 'r', encoding='utf-8') as f:
+            assert f.read() == broken
+
     def test_get_config_repair_persist_does_not_drop_concurrent_set(self):
         """GET-path repair persist must not rewrite over a concurrent save."""
         broken = '{"text_model": "gpt",}'
@@ -649,6 +661,52 @@ class TestConfigSyncFileIO:
         assert "custom_note" in get_config_dict()
         with open(self.config_path, "r", encoding="utf-8") as f:
             assert "gpt-4" in f.read()
+
+    @pytest.mark.parametrize("encoding", ["cp1252", "utf-16"])
+    def test_non_utf8_config_does_not_overwrite_when_backup_fails(self, encoding):
+        raw = json.dumps({"text_model": "gpt-4", "custom_note": "Schön"}, ensure_ascii=False).encode(encoding)
+        with open(self.config_path, "wb") as f:
+            f.write(raw)
+        reset_config_for_tests()
+
+        with patch("plugin.framework.config._backup_config_file", return_value=None):
+            model = get_config("text_model")
+
+        assert model == "gpt-4"
+        with open(self.config_path, "rb") as f:
+            assert f.read() == raw
+
+    def test_save_retries_backup_after_failed_repair_backup(self):
+        raw = json.dumps({"text_model": "gpt-4", "custom_note": "Schön"}, ensure_ascii=False).encode("cp1252")
+        with open(self.config_path, "wb") as f:
+            f.write(raw)
+        reset_config_for_tests()
+
+        with patch("plugin.framework.config.shutil.copy2", side_effect=OSError(28, "No space left on device")):
+            assert get_config("text_model") == "gpt-4"
+        assert not os.path.exists(self._backup_path())
+        with open(self.config_path, "rb") as f:
+            assert f.read() == raw
+
+        save({"image_model": "flux"})
+
+        assert os.path.exists(self._backup_path())
+        with open(self._backup_path(), "rb") as f:
+            assert f.read() == raw
+        assert self._load_written()["image_model"] == "flux"
+
+    def test_save_still_writes_when_backup_retry_fails(self):
+        raw = json.dumps({"text_model": "gpt-4", "custom_note": "Schön"}, ensure_ascii=False).encode("cp1252")
+        with open(self.config_path, "wb") as f:
+            f.write(raw)
+        reset_config_for_tests()
+
+        with patch("plugin.framework.config.shutil.copy2", side_effect=OSError(28, "No space left on device")):
+            assert get_config("text_model") == "gpt-4"
+            save({"image_model": "flux"})
+
+        assert not os.path.exists(self._backup_path())
+        assert self._load_written()["image_model"] == "flux"
 
     def test_out_of_range_temperature_does_not_discard_api_keys(self):
         """One invalid numeric field must not collapse the whole config to {}."""

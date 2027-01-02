@@ -536,7 +536,7 @@ def insert_html_fragment_at_cursor(
         _restore_link_styles(model, link_marks, added, imported)
     if tail is not None and advance:
         cursor.gotoRange(tail.getStart(), False)
-    return store_imported_pictures(model, added, in_header_footer=in_header_footer(cursor.getText()))
+    return store_imported_pictures(added, in_header_footer=in_header_footer(cursor.getText()))
 
 
 def _math_attempt_entry(
@@ -2453,22 +2453,49 @@ def insert_mixed_or_plain_html(
 PARAGRAPH_BREAKS = ("\n", "\r\n")
 
 
-def delete_preceding_break(cursor: Any) -> bool:
-    """Delete a paragraph break immediately before *cursor*; return True if one was deleted."""
+def select_preceding_break(cursor: Any) -> bool:
+    """Select a paragraph break immediately before *cursor*; return True if one was selected."""
     cursor.collapseToStart()
     if not cursor.goLeft(1, True):
         return False
     if cursor.getString() in PARAGRAPH_BREAKS:
-        cursor.setString("")
         return True
     cursor.collapseToEnd()
     return False
+
+
+def delete_preceding_break(cursor: Any) -> bool:
+    """Delete a paragraph break immediately before *cursor*; return True if one was deleted."""
+    if not select_preceding_break(cursor):
+        return False
+    cursor.setString("")
+    return True
 
 
 def starts_new_page(cursor: Any) -> bool:
     """True when *cursor*'s paragraph carries a direct page or column break or a direct page style."""
     para = next(iter_elements(cursor.createEnumeration()), None)
     return direct_page_break(para if para is not None else cursor) is not None
+
+
+def preserve_prev_char_values_on_empty(empty_para: Any, prev_para: Any) -> None:
+    """Copy *prev_para*'s direct Char* values onto empty *empty_para* before joining.
+
+    When *prev_para* is non-empty, joining it onto an empty paragraph without direct Char*
+    hits case 3 of ``SwTextNode::FormatToTextAttr``
+    (``sw/source/core/txtnode/thints.cxx:2573-2655``), moving *prev_para*'s paragraph-level
+    Char* onto its runs. When *prev_para* is empty, ``sw_JoinText``
+    (``sw/source/core/doc/docedt.cxx``, the ``else`` branch of ``if( pTextNd->Len() )``)
+    resets its character attributes and copies the joined paragraph's own. Copying
+    *prev_para*'s direct Char* onto *empty_para* first hits case 4 in the non-empty case
+    and preserves the same values in the empty case, leaving mixed run formatting untouched.
+    """
+    # Drop None entries: SvxBoxItem::QueryValue (editeng/source/items/frmitems.cxx) returns None
+    # for Char*BorderComplexColor on borderless sides, and writing None back raises
+    # IllegalArgumentException (the matching Char*Border already carries that side).
+    kept_chars = {n: v for n, v in field_restore.direct_char_values(prev_para) if v is not None}
+    if kept_chars:
+        set_para_props(empty_para, kept_chars)
 
 
 def drop_leftover_paragraph(
@@ -2533,7 +2560,15 @@ def drop_leftover_paragraph(
     # Join the leftover onto the last imported block by deleting that block's break.
     # While recording, the break belongs to our own tracked insertion, so deleting it
     # removes it rather than adding a Delete redline.
-    joined = delete_preceding_break(leftover)
+    joined = select_preceding_break(leftover)
+    if joined:
+        if at_paragraph_start:
+            text_obj = leftover.getText()
+            empty_para = paragraph_at(text_obj, leftover.getEnd())
+            prev_para = paragraph_at(text_obj, leftover.getStart())
+            if empty_para is not None and prev_para is not None:
+                preserve_prev_char_values_on_empty(empty_para, prev_para)
+        leftover.setString("")
     if joined and crossref_bms and model is not None:
         # Deleting the preceding break spans two paragraphs, so Writer's isDeleteMark
         # (sw/source/core/doc/docbm.cxx:1025-1029) drops CrossRefHeadingBookmark /

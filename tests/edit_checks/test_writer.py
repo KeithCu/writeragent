@@ -27,7 +27,18 @@ from tests.edit_checks.writer import (
 )
 from tests.edit_checks.writer_catalog import ACTIONS_BY_NAME
 from tests.edit_checks.writer_types import Allowed
-from tests.writer.roundtrip import CHART_CLSID, SnapshotParts, _SnapshotState, _table, is_range_anchor, visible
+from tests.writer.roundtrip import (
+    CHART_CLSID,
+    SnapshotParts,
+    _SnapshotState,
+    _VISIBLE_PARA,
+    _VISIBLE_TEXT_PARA,
+    _collect_runs,
+    _table,
+    is_range_anchor,
+    visible,
+    visible_elements,
+)
 
 
 def _set_cell_text(snap: dict[str, Any], table_name: str, cell_name: str, text: str) -> None:
@@ -773,3 +784,85 @@ def test_save_docx_page_edit_survives_when_two_saved_styles_change() -> None:
     saved_init = _page_styles_snap({"Standard": {"LeftMargin": 2000}, "Converted1": {"LeftMargin": 2000}})
     saved_ok = _page_styles_snap({"Standard": {"LeftMargin": 3000}, "Converted1": {"LeftMargin": 3000}})
     assert writer_save_differences([before, after], saved_init, saved_ok, ".docx") == []
+
+
+def _fake_enum(items: list[Any]) -> Any:
+    it = iter(items)
+    nxt: dict[str, Any] = {"ready": True, "val": None}
+
+    def _has_more() -> bool:
+        if not nxt["ready"]:
+            return nxt["val"] is not None
+        nxt["ready"] = False
+        nxt["val"] = next(it, None)
+        return nxt["val"] is not None
+
+    def _next() -> Any:
+        assert _has_more()
+        val = nxt["val"]
+        nxt["ready"] = True
+        nxt["val"] = None
+        return val
+
+    enum = MagicMock()
+    enum.hasMoreElements.side_effect = _has_more
+    enum.nextElement.side_effect = _next
+    return enum
+
+
+def test_collect_runs_descends_into_all_nested_containers() -> None:
+    def _text_portion(text: str) -> Any:
+        p = MagicMock()
+        p.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else None
+        p.getString.return_value = text
+        p.getPropertyValues.side_effect = lambda names: [None] * len(names)
+        return p
+
+    def _container_portion(kind: str, inner_text: str) -> Any:
+        container = MagicMock()
+        container.createEnumeration.side_effect = lambda: _fake_enum([_text_portion(inner_text)])
+        p = MagicMock()
+        p.getPropertyValue.side_effect = lambda name: kind if name == "TextPortionType" else container
+        return p
+
+    meta_field = MagicMock()
+    meta_field.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.MetadataField"
+    meta_field.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.MetadataField"]
+    # SwXMetaField::getPresentation(false) returns prefix + content + suffix.
+    meta_field.getPresentation.return_value = "meta-field"
+    meta_field.getPropertyValue.side_effect = lambda _name: None
+    meta_field.createEnumeration.side_effect = lambda: _fake_enum([_text_portion("meta-field")])
+    meta_field_portion = MagicMock()
+    meta_field_portion.getPropertyValue.side_effect = lambda name: "TextField" if name == "TextPortionType" else meta_field
+
+    state = _SnapshotState(named_lists=frozenset(), include_direct=False, cell_content=False)
+    with patch("tests.writer.roundtrip._plain", side_effect=lambda v: v):
+        runs = _collect_runs(
+            _fake_enum([
+                _container_portion("ContentControl", "cc"),
+                _container_portion("InContentMetadata", "meta"),
+                meta_field_portion,
+                _text_portion("after"),
+            ]),
+            state,
+        )
+    texts = [run[2] for run in runs if run[0] == "text"]
+    assert texts == ["cc", "meta", "meta-field", "after"]
+    assert not any(run[0] == "TextField" for run in runs)
+    assert ("ContentControl", "", True, None) in runs
+    assert ("ContentControl", "", False, None) in runs
+    assert ("InContentMetadata", "", True, None) in runs
+    assert ("InContentMetadata", "", False, None) in runs
+    assert ("MetadataField", "", True, None) in runs
+    assert ("MetadataField", "", False, None) in runs
+
+    para = {
+        **{name: 0 for name in (*_VISIBLE_PARA, *_VISIBLE_TEXT_PARA)},
+        "text": "ccmeta",
+        "ListLabelString": "",
+        "runs": runs,
+        "anchored": [],
+    }
+    with patch("tests.writer.roundtrip._visible_look", return_value=()):
+        vis_runs = visible_elements([para])[0]["runs"]
+    assert all(run[0] not in ("ContentControl", "InContentMetadata", "MetadataField") for run in vis_runs)

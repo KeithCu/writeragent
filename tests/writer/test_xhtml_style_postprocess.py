@@ -882,6 +882,99 @@ def test_xhtml_to_semantic_html_drops_field_breaks_and_normalizes_following_nbsp
     assert '<span>plain</span>\nkept' in out
 
 
+def test_drop_field_breaks_handles_styled_wrapper_spans():
+    from plugin.writer.xhtml_style_postprocess import _drop_field_breaks
+
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="page-number"/>\n</span><span class="text-T1">\xa0tail</span>'
+        )
+        == '<span class="text-T1"><span title="page-number"/></span><span class="text-T1"> tail</span>'
+    )
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="date">1/1/27</span>\n</span>\xa0after'
+        )
+        == '<span class="text-T1"><span title="date">1/1/27</span></span> after'
+    )
+    assert (
+        _drop_field_breaks(
+            '<span title="page-number"/>\n<span class="text-T1">\xa0tail</span>'
+        )
+        == '<span title="page-number"/><span class="text-T1"> tail</span>'
+    )
+    # Do not swallow a following field span or alter an nbsp before &, tag, or another nbsp.
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="date">today</span>\n</span><span title="time">now</span>'
+        )
+        == '<span class="text-T1"><span title="date">today</span></span><span title="time">now</span>'
+    )
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="page-number"/>\n</span><span class="text-T1">\xa0&amp; more</span>'
+        )
+        == '<span class="text-T1"><span title="page-number"/></span><span class="text-T1">\xa0&amp; more</span>'
+    )
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="page-number"/>\n</span><span class="text-T1">\xa0\xa0tail</span>'
+        )
+        == '<span class="text-T1"><span title="page-number"/></span><span class="text-T1">\xa0\xa0tail</span>'
+    )
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="time">now</span>\n</span>\xa0</p>'
+        )
+        == '<span class="text-T1"><span title="time">now</span></span>\xa0</p>'
+    )
+    # When the sidecar flags a real nbsp after a field, keep wrapper-separated nbsp intact
+    # while still normalizing unstyled fields.
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="page-number"/>\n</span><span class="text-T1">\xa0tail</span>',
+            keep_wrapped_nbsp=True,
+        )
+        == '<span class="text-T1"><span title="page-number"/></span><span class="text-T1">\xa0tail</span>'
+    )
+    assert (
+        _drop_field_breaks(
+            '<span title="page-number"/>\n\xa0tail',
+            keep_wrapped_nbsp=True,
+        )
+        == '<span title="page-number"/> tail'
+    )
+
+
+def test_has_field_nbsp():
+    from plugin.writer.xhtml_style_postprocess import has_field_nbsp
+
+    assert has_field_nbsp(
+        '<text:span text:style-name="T1"><text:page-number style:num-format="A"/>'
+        '</text:span><text:span text:style-name="T1">\xa0tail</text:span>'
+    )
+    assert has_field_nbsp(
+        '<text:span text:style-name="T1"><text:date>1/1/27</text:date>'
+        '</text:span><text:span text:style-name="T1">\xa0tail</text:span>'
+    )
+    assert has_field_nbsp(
+        '<text:span text:style-name="T1"><text:page-number style:num-format="A"/>'
+        '</text:span><text:change-end text:change-id="ct1"/>'
+        '<text:span text:style-name="T1">\xa0tail</text:span>'
+    )
+    assert not has_field_nbsp(
+        '<text:span text:style-name="T1"><text:page-number style:num-format="A"/>'
+        '</text:span><text:span text:style-name="T1"><text:s/>tail</text:span>'
+    )
+    assert not has_field_nbsp(
+        '<text:span text:style-name="T1">plain</text:span>\xa0tail'
+    )
+    assert not has_field_nbsp('Section<text:change-end text:change-id="ct1"/>\xa04')
+    assert not has_field_nbsp('Section<text:change text:change-id="ct1"/>\xa04')
+    assert not has_field_nbsp('<text:note text:note-class="footnote"></text:note>\xa0tail')
+    assert not has_field_nbsp('<text:bookmark-ref text:ref-name="b">1</text:bookmark-ref>\xa0tail')
+
+
 def test_drop_tracked_changes_keeps_body_markers_and_insertions():
     from plugin.writer.xhtml_style_postprocess import drop_tracked_changes
 

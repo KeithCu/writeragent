@@ -57,7 +57,7 @@ There is **no** `/api/config` endpoint (removed — config is Settings / `writer
 
 **Document targeting:** `X-Document-URL` header on MCP requests (see below).
 
-**Concurrency:** Multiple MCP clients may call `tools/call` in parallel. See [Concurrency and parallel `tools/call`](#concurrency-and-parallel-toolscall) and [Threading architecture — MCP](framework/threading.md#2-http-server-and-mcp-protocol-pluginmcp).
+**Concurrency:** Multiple MCP clients may call `tools/call` in parallel. See [Concurrency and parallel `tools/call`](#concurrency-and-parallel-toolscall) and [Threading architecture — MCP](framework/threading.md#2-http-server-and-mcp-protocol-pluginmcp_server).
 
 ### Live smoke test (running LibreOffice)
 
@@ -378,7 +378,7 @@ Sidebar `mcp:request` and `mcp:result` run on the HTTP worker that emitted them.
 
 **Tests:** [`tests/mcp_server/test_long_running_concurrency.py`](../tests/mcp_server/test_long_running_concurrency.py), [`tests/mcp_server/test_mcp_protocol.py`](../tests/mcp_server/test_mcp_protocol.py).
 
-**Full design:** [Threading architecture — MCP](framework/threading.md#2-http-server-and-mcp-protocol-pluginmcp) (paths, diagram, known limits: sidebar chat, gate dict lifetime, save-as key changes).
+**Full design:** [Threading architecture — MCP](framework/threading.md#2-http-server-and-mcp-protocol-pluginmcp_server) (paths, diagram, known limits: sidebar chat, gate dict lifetime, save-as key changes).
 
 ### Per-connection vs global configuration (multiple servers)
 
@@ -463,7 +463,7 @@ The MCP server is **implemented and opt-in** (default off). Live summary (paths 
 - **Stdio bridge (optional):** [`scripts/mcp_bridge.py`](../scripts/mcp_bridge.py) for clients that speak stdio MCP.
 - **Prompts / guidance:** specialized-delegation and review rules live in [`plugin/framework/prompts.py`](../plugin/framework/prompts.py); MCP `manual_read` maps the same pieces via [`plugin/chatbot/agent_manual.py`](../plugin/chatbot/agent_manual.py).
 
-Orientation for AI assistants: [`AGENTS.md`](../AGENTS.md). Deep threading notes: [threading architecture — MCP](framework/threading.md#2-http-server-and-mcp-protocol-pluginmcp).
+Orientation for AI assistants: [`AGENTS.md`](../AGENTS.md). Deep threading notes: [threading architecture — MCP](framework/threading.md#2-http-server-and-mcp-protocol-pluginmcp_server).
 
 ---
 

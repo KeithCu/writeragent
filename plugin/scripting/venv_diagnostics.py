@@ -137,13 +137,14 @@ _BROKEN_SUFFIX = "_broken"
 
 
 # SystemExit from a package at import must not drop the rest of the group's results.
-def _import_try_block(key: str, module: str, *, name: str = "", report_broken: bool = False) -> str:
+def _import_try_block(key: str, module: str, *, name: str = "", report_broken: bool = False, check: str = "") -> str:
     """One child try/except for one import. Source is plain Python (no f-string, walrus, or match)."""
     stmt = f"from {module} import {name}" if name else f"import {module}"
     top = module.partition(".")[0]
     lines = [
         "try:",
         f"    {stmt}",
+        *([f"    {check}"] if check else []),
         f'    out["{key}"] = "present"',
         "except BaseException as exc:" if report_broken else "except BaseException:",
         f'    out["{key}"] = None',
@@ -252,7 +253,7 @@ _VISION_PROBE_SCRIPT = _import_probe_script(
         _import_try_block(key, entry.partition(":")[0], name=entry.partition(":")[2], report_broken=True)
         for key, entry in _OCR_ENGINE_ENTRIES.items()
     ),
-    _import_try_block("css_inline", "css_inline", report_broken=True),
+    _import_try_block("css_inline", "css_inline", report_broken=True, check='css_inline.inline("<p>x</p>")'),
     _import_try_block("paddleocr", "paddleocr", report_broken=True),
     _import_try_block("ultralytics", "ultralytics", report_broken=True),
     _import_try_block("skimage", "skimage", report_broken=True),

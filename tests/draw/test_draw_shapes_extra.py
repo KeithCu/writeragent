@@ -529,8 +529,61 @@ def test_create_diagram_connection_line_end_enum_folds():
         "shape_create_diagram",
         {
             "nodes": [{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
-            "connections": [{"from": "a", "to": "b", "line_end": "Arrow"}],
+            "connections": [{"from": "a", "to": "b", "line_end": "Arrow", "start_side": "Bottom", "end_side": "Top"}],
         },
     )
     assert prep.error is None
     assert prep.kwargs["connections"][0]["line_end"] == "arrow"
+    assert prep.kwargs["connections"][0]["start_side"] == "bottom"
+    assert prep.kwargs["connections"][0]["end_side"] == "top"
+
+
+@pytest.mark.parametrize("field,bad_value", [("start_side", "diagonal"), ("end_side", ""), ("start_side", ["top"])])
+def test_create_diagram_invalid_connection_side_creates_nothing(field, bad_value):
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+    page = MagicMock()
+    page.Width = 28000
+    page.Height = 15750
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.get_pages.return_value.getByIndex.return_value = page
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        with patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert:
+            out = CreateDiagram().execute(
+                ctx,
+                layout="horizontal_flow",
+                nodes=[{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
+                connections=[{"from": "a", "to": "b", field: bad_value}],
+            )
+            mock_upsert.assert_not_called()
+    assert out["status"] == "error"
+    assert out["code"] == "INVALID_PARAM"
+    assert field in out["message"]
+
+
+def test_create_diagram_forwards_connection_sides_and_omits_null():
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+    page = MagicMock()
+    page.Width = 28000
+    page.Height = 15750
+    page.getCount.return_value = 0
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.get_pages.return_value.getByIndex.return_value = page
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        with patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert, patch("plugin.draw.shapes._execute_connect_shapes") as mock_conn:
+            mock_upsert.side_effect = [
+                {"status": "ok", "index": 0},
+                {"status": "ok", "index": 1},
+            ]
+            mock_conn.return_value = {"status": "ok", "index": 2}
+            out = CreateDiagram().execute(
+                ctx,
+                layout="horizontal_flow",
+                nodes=[{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
+                connections=[{"from": "a", "to": "b", "start_side": "bottom", "end_side": None}],
+            )
+    assert out["status"] == "ok"
+    conn_kw = mock_conn.call_args.kwargs
+    assert conn_kw["start_side"] == "bottom"
+    assert "end_side" not in conn_kw

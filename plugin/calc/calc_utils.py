@@ -28,6 +28,7 @@ from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT, VALUE
 from plugin.calc.address_utils import format_address, format_range, index_to_column, parse_address
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.datetime_wire import format_category_from_type
+from plugin.calc.formula_dialect import REF_SHEET_3D, REF_SHEET_DELETED, REF_SHEET_RELATIVE
 from plugin.framework.errors import CalcError, ToolExecutionError, best_effort, is_disposal, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, execute_dispatch, get_ctx, supports_service
@@ -42,10 +43,6 @@ CELL_CONTENT_FLAGS = 23  # CellFlags: VALUE=1, DATETIME=2, STRING=4, FORMULA=16
 FORMULA_RESULT_VALUE = 1
 FORMULA_RESULT_STRING = 2
 FORMULA_RESULT_ERROR = 4
-# com.sun.star.sheet.ReferenceFlags (offapi/com/sun/star/sheet/ReferenceFlags.idl).
-REF_SHEET_RELATIVE = 16
-REF_SHEET_DELETED = 32
-REF_SHEET_3D = 64
 
 
 def range_args(raw: Any, *, exactly_one: bool = False) -> list[Any]:

@@ -700,7 +700,6 @@ class _ShapeAnchor(NamedTuple):
 
     para: int
     offset: int
-    anchor_type: Any
     page_positioned: bool
 
 
@@ -738,14 +737,14 @@ def _cursor_at_para_offset(text_obj: Any, para: Any, offset: int) -> Any:
 
 
 def _shape_anchor(text_obj: Any, shape: Any) -> _ShapeAnchor:
-    """Paragraph index, portion-map offset, and anchor type of *shape* in *text_obj*."""
+    """Paragraph index and portion-map offset of *shape* in *text_obj*."""
     para = _anchor_paragraph(text_obj, shape)
     page_positioned = shape.getPropertyValue("VertOrientRelation") in _PAGE_RELATIONS
     offset = 0
     if para >= 0:
         elems = list(iter_elements(text_obj.createEnumeration()))
         offset = _anchor_offset_in_para(elems[para], shape.getAnchor().getStart())
-    return _ShapeAnchor(para, offset, shape.getPropertyValue("AnchorType"), page_positioned)
+    return _ShapeAnchor(para, offset, page_positioned)
 
 
 def _move_shape_to_anchor(shape: Any, para_idx: int, offset: int) -> None:
@@ -1790,25 +1789,11 @@ def replace_xtext_with_html(
                     ):
                         # To actually remove the trailing break, select from the end of the previous paragraph
                         # to the end of the document, and set String to empty.
-                        # Joining an empty 7pt paragraph onto a trailing empty 12pt paragraph keeps
-                        # the trailing size, so the previous paragraph's direct Char* are saved first.
-                        kept_empty_chars = (
-                            field_restore.direct_char_values(prev) if not prev.getString() else ()
-                        )
+                        html_import.preserve_prev_char_values_on_empty(last, prev)
                         c = text_obj.createTextCursorByRange(prev)
                         c.gotoEndOfParagraph(False)
                         c.gotoRange(last.getEnd(), True)
                         c.setString("")
-                        if kept_empty_chars:
-                            survivor = None
-                            for elem in iter_elements(text_obj.createEnumeration()):
-                                survivor = elem
-                            if (
-                                survivor is not None
-                                and supports_service(survivor, "com.sun.star.text.Paragraph")
-                                and not survivor.getString()
-                            ):
-                                set_para_props(survivor, dict(kept_empty_chars))
             else:
                 if old_style:
                     html_import.restore_trailing_table_para_style(text_obj, old_style)

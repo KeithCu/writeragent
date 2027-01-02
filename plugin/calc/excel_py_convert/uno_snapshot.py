@@ -7,7 +7,6 @@ Also owns the ``ExcelPyDagMeta`` udprop that auto-open writes and the save snaps
 from __future__ import annotations
 
 import json
-import logging
 from typing import TYPE_CHECKING, Any
 
 from plugin.calc.address_utils import canonical, format_address, split_sheet_prefix
@@ -22,8 +21,6 @@ from plugin.framework.json_utils import safe_json_loads
 
 if TYPE_CHECKING:
     from plugin.calc.excel_py_convert.models import ConversionReport
-
-log = logging.getLogger(__name__)
 
 
 FORMULA_SCAN_CHUNK_ROWS = 2048

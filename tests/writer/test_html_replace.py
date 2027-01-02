@@ -342,6 +342,9 @@ def test_trailing_paragraph_still_deleted_when_walk_is_empty_text():
         def getEnd(self):
             return object()
 
+        def getPropertySetInfo(self):
+            return None
+
     deleted = []
 
     class _Text:
@@ -947,8 +950,8 @@ def test_restore_kept_shapes_by_text_pairs_and_respects_page_positioned() -> Non
         host_para_props.HostPara("Standard", {}, "Hdr3"),
     )
     shape = MagicMock()
-    anchor = html_replace._ShapeAnchor(para=1, offset=0, anchor_type="AT_PARAGRAPH", page_positioned=False)
-    page_anchor = html_replace._ShapeAnchor(para=1, offset=0, anchor_type="AT_PARAGRAPH", page_positioned=True)
+    anchor = html_replace._ShapeAnchor(para=1, offset=0, page_positioned=False)
+    page_anchor = html_replace._ShapeAnchor(para=1, offset=0, page_positioned=True)
     text_obj = MagicMock()
     model = MagicMock()
 

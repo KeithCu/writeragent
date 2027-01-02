@@ -166,10 +166,6 @@ GMP_FILLABLE_FIELDS: tuple[tuple[str, str], ...] = (
     ("fld_risk_comments", "Risk Assessment Comments"),
 )
 _FIXTURE_ODS = _AFC_DIR / "fixtures" / POPULATION_ODS_NAME
-_FIXTURE_CANDIDATES = (
-    _FIXTURE_ODS,
-    _AFC_DIR / "fixtures" / "Population v2.xlsx",
-)
 _TENANT_LETTER_ODT = _TENANT_DIR / "fixtures" / LETTER_ODT_NAME
 _TENANT_SURVEY_XLSX = _TENANT_DIR / "fixtures" / SURVEY_XLSX_NAME
 _CADAVER_BUDGET_XLSX = _CADAVER_DIR / "fixtures" / CADAVER_BUDGET_XLSX_NAME
@@ -227,13 +223,6 @@ def build_eval_subprocess_env(
     env[ENV_MAX_TOOL_ROUNDS] = str(rounds)
     env[ENV_CHAT_MAX_TOKENS] = str(max_tokens)
     return env
-
-
-def find_afc_fixture() -> Path | None:
-    for path in _FIXTURE_CANDIDATES:
-        if path.is_file():
-            return path
-    return None
 
 
 def find_afc_population_ods() -> Path:

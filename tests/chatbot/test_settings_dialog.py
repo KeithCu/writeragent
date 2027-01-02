@@ -1095,3 +1095,84 @@ def test_apply_settings_result_grammar_model_per_endpoint(tmp_path):
             grammar_endpoint=ep_b,
         )
         assert get_config("doc.grammar_proofreader_model") == {ep_a: "grammar-a", ep_b: "grammar-b"}
+
+
+def test_apply_settings_trims_api_key_and_treats_whitespace_as_empty():
+    """Settings OK trims surrounding whitespace from api_key and treats blank spaces as empty.
+
+    A keystore ref (even with surrounding whitespace) is never written as a key value.
+    """
+    from plugin.chatbot.settings_dialog import apply_settings_result
+    from plugin.framework.config import api_key_slot_value, save
+
+    url = "https://api.example.test"
+    save({"endpoint": url})
+
+    with patch("plugin.chatbot.settings_dialog.keystore.can_store", return_value=False):
+        with patch("plugin.chatbot.settings_dialog.save") as mock_save:
+            handle = apply_settings_result(MagicMock(), {"api_key": "   "}, [])
+            assert handle is None
+            mock_save.assert_not_called()
+        assert api_key_slot_value(url) == ""
+
+        handle = apply_settings_result(MagicMock(), {"api_key": "  sk-new  "}, [])
+        assert handle is not None
+        handle.join()
+        assert api_key_slot_value(url) == "sk-new"
+
+        with patch("plugin.chatbot.settings_dialog.save") as mock_save:
+            handle = apply_settings_result(MagicMock(), {"api_key": "  sk-new  "}, [])
+            assert handle is None
+            mock_save.assert_not_called()
+
+        with patch("plugin.chatbot.settings_dialog.save") as mock_save:
+            handle = apply_settings_result(MagicMock(), {"api_key": "  keystore:12345678  "}, [])
+            assert handle is None
+            mock_save.assert_not_called()
+        assert api_key_slot_value(url) == "sk-new"
+
+        handle = apply_settings_result(MagicMock(), {"api_key": "  \t  "}, [])
+        assert handle is not None
+        handle.join()
+        assert api_key_slot_value(url) == ""
+
+
+def test_endpoint_switch_does_not_copy_or_clear_with_legacy_untrimmed_key():
+    """Untrimmed legacy keys are not leaked to or cleared on a newly saved endpoint.
+
+    OK on the same endpoint still rewrites a padded stored key trimmed.
+    """
+    from plugin.chatbot.settings_dialog import apply_settings_result
+    from plugin.framework.config import api_key_slot_value, get_config, save
+    from plugin.framework.url_utils import normalize_endpoint_url
+
+    old = "https://openrouter.ai/api"
+    new = "http://127.0.0.1:11434/v1"
+    old_norm = normalize_endpoint_url(old)
+    new_norm = normalize_endpoint_url(new)
+
+    with patch("plugin.chatbot.settings_dialog.keystore.can_store", return_value=False):
+        # Legacy padded key on the old host must not be copied to the new host.
+        save({"endpoint": old, "api_keys_by_endpoint": {old_norm: "  sk-old  "}})
+        handle = apply_settings_result(MagicMock(), {"endpoint": new, "api_key": "  sk-old  "}, [])
+        if handle is not None:
+            handle.join()
+        keys = get_config("api_keys_by_endpoint")
+        assert keys[old_norm] == "  sk-old  "
+        assert new_norm not in keys
+
+        # Legacy whitespace-only key on the old host must not clear the new host's key.
+        save({"endpoint": old, "api_keys_by_endpoint": {old_norm: "   ", new_norm: "sk-B"}})
+        handle = apply_settings_result(MagicMock(), {"endpoint": new, "api_key": "   "}, [])
+        if handle is not None:
+            handle.join()
+        keys = get_config("api_keys_by_endpoint")
+        assert keys[old_norm] == "   "
+        assert keys[new_norm] == "sk-B"
+
+        # Same endpoint OK still rewrites a legacy padded key trimmed.
+        save({"endpoint": old, "api_keys_by_endpoint": {old_norm: "  sk-old  "}})
+        handle = apply_settings_result(MagicMock(), {"endpoint": old, "api_key": "  sk-old  "}, [])
+        if handle is not None:
+            handle.join()
+        assert api_key_slot_value(old) == "sk-old"

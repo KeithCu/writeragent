@@ -95,7 +95,7 @@ def test_mcp_notification_after_prepare_cancels_running_tool():
     scope = SendCancellation()
     protocol._request_scopes[(session, req_id)] = [scope]
 
-    prepared = protocol._prepare_mcp_execution("tool", {}, req_id=req_id, session=session, cancel=scope)
+    prepared = protocol._prepare_mcp_execution("tool", {}, cancel=scope)
     assert prepared.context.send_cancellation.is_cancelled() is False
 
     cancel_item = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": req_id}}
@@ -130,7 +130,7 @@ def test_cancel_after_store_before_prepare():
     }
     protocol._process_jsonrpc(cancel_item, session=session)
 
-    prepared = protocol._prepare_mcp_execution("tool", {}, req_id=req_id, session=session, cancel=scope)
+    prepared = protocol._prepare_mcp_execution("tool", {}, cancel=scope)
     assert scope.is_cancelled() is True
     result = protocol._invoke_prepared_mcp_tool(prepared, "tool", {})
     assert result == {"status": "error", "code": "USER_STOPPED", "message": "Stopped by user"}

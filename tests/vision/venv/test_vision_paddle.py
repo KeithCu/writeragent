@@ -462,6 +462,18 @@ def test_decode_image_bytes_composites_transparent_image_onto_white():
     assert (arr == 255).all()
 
 
+@pytest.mark.parametrize(("mode", "fmt"), [("I;16", "PNG"), ("I;16B", "TIFF")])
+def test_decode_image_bytes_scales_16bit_greyscale(mode: str, fmt: str):
+    # Without scaling, Pillow's convert("RGB") clips values above 255 to white ([0, 255, 255, 255]).
+    img = Image.new(mode, (4, 1))
+    img.putdata([0, 255, 32768, 65535])
+    buf = io.BytesIO()
+    img.save(buf, format=fmt)
+    arr = paddle_mod.decode_image_bytes(buf.getvalue())
+    assert arr.shape == (1, 4, 3)
+    assert arr.tolist() == [[[0, 0, 0], [0, 0, 0], [128, 128, 128], [255, 255, 255]]]
+
+
 def test_normalize_structure_pages_keeps_all_region_pages():
     page1 = [{"type": "text", "bbox": [10, 10, 100, 30], "res": [{"text": "One"}]}]
     page2 = [{"type": "text", "bbox": [10, 40, 100, 60], "res": [{"text": "Two"}]}]

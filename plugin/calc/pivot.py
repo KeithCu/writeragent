@@ -18,7 +18,6 @@ names are unique in the document, and refresh materializes the output.
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any, Callable, NoReturn
 
 try:
@@ -72,8 +71,6 @@ from plugin.calc.manipulator import refuse_occupied_cells
 from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 from plugin.framework.errors import CalcError, ToolExecutionError, WriterAgentException, best_effort, is_disposal, make_tool_ok, name_miss_details, reraise_if_disposed
 from plugin.framework.i18n import _
-
-log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext

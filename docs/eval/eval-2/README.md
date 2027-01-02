@@ -138,23 +138,23 @@ Draw-primary `--launch` copies **only** `Process Flow Map.odg` into
 `$TMP/writeragent-eval2-draw` and opens that canvas (Draw is the
 product). The gold PDF is not staged.
 
-Oracles: [`scripts/eval_2_ods_oracle.py`](../../scripts/eval_2_ods_oracle.py)
+Oracles: [`scripts/eval_2_ods_oracle.py`](../../../scripts/eval_2_ods_oracle.py)
 (AFC workbook),
-[`scripts/eval_2_tenant_oracle.py`](../../scripts/eval_2_tenant_oracle.py)
+[`scripts/eval_2_tenant_oracle.py`](../../../scripts/eval_2_tenant_oracle.py)
 (Writer memo),
-[`scripts/eval_2_cadaver_oracle.py`](../../scripts/eval_2_cadaver_oracle.py)
+[`scripts/eval_2_cadaver_oracle.py`](../../../scripts/eval_2_cadaver_oracle.py)
 (Writer proposal),
-[`scripts/eval_2_gmp_oracle.py`](../../scripts/eval_2_gmp_oracle.py)
+[`scripts/eval_2_gmp_oracle.py`](../../../scripts/eval_2_gmp_oracle.py)
 (Writer memo + Draw form),
-[`scripts/eval_2_floorstand_oracle.py`](../../scripts/eval_2_floorstand_oracle.py)
+[`scripts/eval_2_floorstand_oracle.py`](../../../scripts/eval_2_floorstand_oracle.py)
 (Writer email + Calc budget),
-[`scripts/eval_2_calc_primary_oracle.py`](../../scripts/eval_2_calc_primary_oracle.py)
+[`scripts/eval_2_calc_primary_oracle.py`](../../../scripts/eval_2_calc_primary_oracle.py)
 (branch-profitability workbook),
-[`scripts/eval_2_reverse_tenant_oracle.py`](../../scripts/eval_2_reverse_tenant_oracle.py)
+[`scripts/eval_2_reverse_tenant_oracle.py`](../../../scripts/eval_2_reverse_tenant_oracle.py)
 (Theatre CBA workbook),
-[`scripts/eval_2_long_writer_oracle.py`](../../scripts/eval_2_long_writer_oracle.py)
+[`scripts/eval_2_long_writer_oracle.py`](../../../scripts/eval_2_long_writer_oracle.py)
 (Writer pack: TOC / styles / comments), and
-[`scripts/eval_2_draw_oracle.py`](../../scripts/eval_2_draw_oracle.py)
+[`scripts/eval_2_draw_oracle.py`](../../../scripts/eval_2_draw_oracle.py)
 (Draw process map). Rubrics:
 [`afc-sample-83d10b06/rubric.eval2.md`](afc-sample-83d10b06/rubric.eval2.md),
 [`tenant-retention-ed2bc14c/rubric.eval2.md`](tenant-retention-ed2bc14c/rubric.eval2.md),

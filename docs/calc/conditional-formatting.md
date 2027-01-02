@@ -118,7 +118,7 @@ File: [`plugin/calc/conditional.py`](../../plugin/calc/conditional.py).
 
 - New tools (or a structured sub-API) using **`XConditionalFormats.createByRange`**, **`ConditionalFormat.createEntry`**, and configuration of **`DataBar`**, **`ColorScale`**, **`IconSet`** services.  
 - Expect **large** JSON schemas (many optional visual parameters) and substantial UNO testing.  
-- Cross-reference: [`onlyoffice_calc_impressplan.md`](../onlyoffice_calc_impressplan.md) section A.3 (preset helpers vs UNO).
+- Cross-reference: [`onlyofficeai_analysis.md`](../archive/onlyofficeai_analysis.md) §7.3 (preset helpers vs UNO).
 ---
 
 ## 6. Debugging tips

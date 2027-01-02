@@ -803,7 +803,7 @@ def run_deep_research(
         _check_stopped(stop_checker)
 
         try:
-            return synthesize_deep_report(
+            report = synthesize_deep_report(
                 llm_chat,
                 query,
                 cited_learnings,
@@ -811,8 +811,12 @@ def run_deep_research(
                 plain_text_format,
                 sources=sources,
             )
+            if not report.strip():
+                raise ToolExecutionError("Deep research synthesis returned an empty report.")
+            return report
         except Exception as exc:
-            # Synthesis timeouts still return raw notes (except USER_STOPPED) so the cache can retry.
+            # Synthesis timeouts and empty reports still return raw notes (except USER_STOPPED)
+            # so the run keeps collected evidence without caching it.
             if _is_user_stopped(exc):
                 raise
             log.exception("deep_research: synthesis failed; returning collected evidence")
