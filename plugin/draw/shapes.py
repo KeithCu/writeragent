@@ -3149,6 +3149,14 @@ def _live_shape(page: Any, shape: Any, name: str) -> Any:
     return shape
 
 
+def _created_slot(created_shapes: list[tuple[Any, str]], name: str, shape: Any) -> int | None:
+    """Position in *created_shapes* of the shape an edit hit, or None for a shape the batch did not create."""
+    for pos, (s_obj, c_name) in enumerate(created_shapes):
+        if c_name == name or uno_same(s_obj, shape):
+            return pos
+    return None
+
+
 def _remove_live_shapes(page: Any, shapes: list[tuple[Any, str]], *, doc: Any, record: bool = False) -> None:
     """Re-fetch any detached proxies in *shapes* and remove them from *page*."""
     if not shapes:
@@ -3271,27 +3279,12 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                         shape_obj = edited if isinstance(idx_val, int) else None
                         # Edits to shapes created in this batch are removed with them by drop_created,
                         # so exclude them from applied_edits (which drives the error message and undo rollback).
-                        res_name = res.get("name")
-                        created_pos = (
-                            next(
-                                (
-                                    i
-                                    for i, (s_obj, c_name) in enumerate(created_shapes)
-                                    if (c_name and res_name == c_name) or (edited is not None and uno_same(s_obj, edited))
-                                ),
-                                -1,
-                            )
-                            if isinstance(idx_val, int) and created_shapes
-                            else -1
-                        )
-                        if created_pos >= 0:
-                            # Keep the entry's name current if the edit renamed the new shape.
-                            created_shapes[created_pos] = (
-                                edited if edited is not None else created_shapes[created_pos][0],
-                                res_name or created_shapes[created_pos][1],
-                            )
+                        created_pos = _created_slot(created_shapes, res["name"], edited)
+                        if created_pos is None:
+                            applied_edits.append(res["name"] or idx_val)
                         else:
-                            applied_edits.append(res_name or idx_val)
+                            # Keep the entry's name current if the edit renamed the new shape.
+                            created_shapes[created_pos] = (edited, res["name"])
                     entry: dict[str, Any] = {"action": res["action"], "index": idx_val, "name": res["name"]}
                     if shape_obj is not None:
                         tracked_entries.append((entry, shape_obj))
