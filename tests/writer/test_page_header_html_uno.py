@@ -4082,10 +4082,12 @@ def test_header_rewrite_follows_surviving_paragraph_text_uno(ctx, doc):
         header = _region_text(doc, "header")
         assert _shape_anchor_pos(doc, header, name)[0] == 2, (kind, "redo")
 
-        # Deleting the host line while other lines survive reports SHAPES_MOVED.
-        res = _set(doc, ctx, "header", "<p>NEW hdr</p><p>Hdr1</p><p>Hdr3</p>")
+        # Deleting the host line while other lines survive keeps the old index (2, not the last line 3) and reports SHAPES_MOVED.
+        res = _set(doc, ctx, "header", "<p>NEW hdr</p><p>Hdr1</p><p>Hdr3</p><p>Hdr4</p>")
         assert res["status"] == "ok", (kind, res)
         assert [w["code"] for w in res.get("warnings", []) if w.get("code") == "SHAPES_MOVED"] == ["SHAPES_MOVED"], (kind, res)
+        pos = _shape_anchor_pos(doc, _region_text(doc, "header"), name)
+        assert pos[0] == 2, (kind, pos)
 
 
 @native_test

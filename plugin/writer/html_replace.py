@@ -85,6 +85,8 @@ log = logging.getLogger("writeragent.writer")
 
 # Vertical positions measured from the page, which do not change with the anchor paragraph.
 _PAGE_RELATIONS = (PAGE_FRAME, PAGE_PRINT_AREA, PAGE_PRINT_AREA_BOTTOM, PAGE_PRINT_AREA_TOP)
+# Sentinel "matches no paragraph" for _moved_shapes; cannot be -1 because _anchor_paragraph returns -1 in a table cell.
+_UNPAIRED_HOST_PARA = -2
 
 
 def _restore_style_numbering_restart(
@@ -601,7 +603,7 @@ def replace_single_range_with_content(
         # their wrapper. Other shapes follow their paragraph's surviving text;
         # the old position is used only when no text survives.
         rep.moved_shapes = _restore_kept_shapes_by_text(
-            model, text_obj, surviving, old_hosts, restore_page_positioned=True
+            model, text_obj, surviving, old_hosts, header_footer_write=False
         )
     return rep
 
@@ -768,15 +770,19 @@ def _restore_kept_shapes_by_text(
     kept: Sequence[tuple[Any, str, _ShapeAnchor]],
     old_hosts: Sequence[host_para_props.HostPara | None],
     *,
-    restore_page_positioned: bool,
+    header_footer_write: bool,
 ) -> list[str]:
     """Restore *kept* shapes onto the surviving paragraph matching their old text; return moved names.
 
     When no non-empty paragraph text survives, fall back to the old paragraph index.
-    When the host line was deleted or did not pair, leave the import's placement and
-    report the move. *restore_page_positioned* is true for body writes, where the anchor
-    paragraph decides which page the shape sits on; header/footer shapes positioned from
-    the page (such as watermarks) stay where the import left them and are not reported.
+    When the host line was deleted or did not pair, *header_footer_write* (``page_set_header_footer_text``)
+    puts the shape back on its old paragraph index when that index still exists because a
+    header/footer shape's position is measured from its anchor paragraph and the import parks
+    unpaired shapes on the last paragraph; otherwise (whole-text ``apply_content``) the import's
+    placement is left as is. Either way the move is reported against ``_UNPAIRED_HOST_PARA``.
+    *header_footer_write* also keeps page-positioned shapes (such as watermarks) untouched and
+    unreported, while whole-text ``apply_content`` restores them because there the anchor
+    paragraph decides which page the shape sits on.
     """
     elems = list(iter_elements(text_obj.createEnumeration()))
     pairs = host_para_props.pair_hosts_by_text(elems, old_hosts)
@@ -798,13 +804,16 @@ def _restore_kept_shapes_by_text(
             None,
         )
         if new_idx is None:
-            # The host line was deleted or did not pair. Leave the import's
-            # placement and report the move.
-            moved_against.append((shape, name, -2))
+            # The host line was deleted or did not pair. A header/footer has few lines and
+            # measures the shape from its anchor paragraph, so keep the old index when it
+            # still exists; whole-text apply_content leaves the import's placement. Report either way.
+            if header_footer_write:
+                restore.append((shape, name, old))
+            moved_against.append((shape, name, _UNPAIRED_HOST_PARA))
             continue
         target = old._replace(
             para=new_idx,
-            page_positioned=False if restore_page_positioned else old.page_positioned,
+            page_positioned=old.page_positioned if header_footer_write else False,
         )
         restore.append((shape, name, target))
         moved_against.append((shape, name, new_idx))
@@ -1841,14 +1850,15 @@ def replace_xtext_with_html(
     with UndoStepOrRollback(model, title, what="this header or footer rewrite"):
         with TablesKeptApart(model, html):
             mutate()
-        # Compared here because TablesKeptApart adds paragraphs between tables when it exits.
+        # Shapes are restored and compared after TablesKeptApart exits because it adds
+        # paragraphs between tables; while recording, shapes are only compared.
         if not clearing and not recording and uncarried:
             report.moved_shapes = _restore_kept_shapes_by_text(
                 model,
                 text_obj,
                 [(shape, name, old) for (shape, name), old in zip(uncarried, old_anchors)],
                 hosts,
-                restore_page_positioned=False,
+                header_footer_write=True,
             )
         elif not clearing:
             report.moved_shapes = _moved_shapes(
