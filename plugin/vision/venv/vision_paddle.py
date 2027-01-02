@@ -317,6 +317,9 @@ def decode_image_bytes(image: Any, *, scale: float = 1.0) -> Any:
             rgba = img.convert("RGBA")
             bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
             rgb = Image.alpha_composite(bg, rgba).convert("RGB")
+        elif img.mode.startswith("I;16"):
+            # Pillow's convert('RGB') clips I;16* values above 255 to white instead of scaling.
+            rgb = Image.fromarray((np.asarray(img) >> 8).astype(np.uint8)).convert("RGB")
         else:
             rgb = img.convert("RGB")
         if scale > 0 and scale != 1.0:
