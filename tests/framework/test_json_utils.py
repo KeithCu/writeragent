@@ -98,7 +98,103 @@ def test_safe_json_loads_repairs_ambiguous_latex_when_string_looks_like_math() -
     assert safe_json_loads(r'{"a": "\nu = 3 \times 10^4"}') == {"a": "\\nu = 3 \\times 10^4"}
     assert safe_json_loads(r'{"a": "a \neq b"}') == {"a": "a \\neq b"}
     assert safe_json_loads(r'{"a": "$a\neq b$"}') == {"a": "$a\\neq b$"}
+    assert safe_json_loads(r'{"a": "$\nuπ$"}') == {"a": "$\\nuπ$"}
+    assert safe_json_loads(r'{"a": "$x\neπ$"}') == {"a": "$x\\neπ$"}
+    assert safe_json_loads(r'{"a": "$$a\ne b$$"}') == {"a": "$$a\\ne b$$"}
+    assert safe_json_loads(r'{"a": "$$\nu = 1$$"}') == {"a": "$$\\nu = 1$$"}
+    assert safe_json_loads(r'{"a": "$$\n\nu = 1\n$$"}') == {"a": "$$\n\\nu = 1\n$$"}
+    assert safe_json_loads(r'{"a": "\\(a\ne b\\)"}') == {"a": "\\(a\\ne b\\)"}
+    assert safe_json_loads(r'{"a": "\\[a\ne b\\]"}') == {"a": "\\[a\\ne b\\]"}
     assert safe_json_loads(r'{"a": "\frac{a}{b}\neq c"}') == {"a": "\\frac{a}{b}\\neq c"}
+    assert safe_json_loads(r'{"a": "Cost is $5. $a\ne b$"}') == {"a": "Cost is $5. $a\\ne b$"}
+    assert safe_json_loads(r'{"a": "Cost is $5. $$a\ne b$$"}') == {"a": "Cost is $5. $$a\\ne b$$"}
+    # Silent-corruption pass when the outer decoder already turned \n into a newline.
+    assert safe_json_loads('{"a": "$a\neq b$"}') == {"a": "$a\\neq b$"}
+    assert safe_json_loads('{"a": "$\nu = 1$"}') == {"a": "$\\nu = 1$"}
+    assert safe_json_loads('{"a": "$$\nu = 1$$"}') == {"a": "$$\\nu = 1$$"}
+
+
+def test_safe_json_loads_ignores_lone_dollar_and_outside_dollar_math() -> None:
+    """A lone ``$``, price pairs, empty ``$$``, or text outside ``$...$`` is not math."""
+    lone_price = 'cost = "$5"\ni = 0'
+    assert safe_json_loads(json.dumps({"code": lone_price})) == {"code": lone_price}
+    assert safe_json_loads('{"code": "cost = \\"$5\\"\ni = 0"}') == {"code": lone_price}
+
+    two_prices = 'cost = "$5"\nprice = "$10"\ni = 0'
+    assert safe_json_loads(json.dumps({"code": two_prices})) == {"code": two_prices}
+
+    two_dollar_strings = 'cost = "$5"\ni = 0\nlabel = "$" + str(i)'
+    assert safe_json_loads(json.dumps({"code": two_dollar_strings})) == {"code": two_dollar_strings}
+
+    shell_vars = 'echo "$HOME"\ni=0\necho "$i"'
+    assert safe_json_loads(json.dumps({"code": shell_vars})) == {"code": shell_vars}
+
+    regex_anchors = 'a = re.compile("^x$")\ni = 0\nb = re.compile("^y$")'
+    assert safe_json_loads(json.dumps({"code": regex_anchors})) == {"code": regex_anchors}
+
+    assert safe_json_loads(json.dumps({"code": 'tag = "$$"\ni = 0'})) == {"code": 'tag = "$$"\ni = 0'}
+    assert safe_json_loads(json.dumps({"code": 'other = "$$$$"\ne = 1'})) == {"code": 'other = "$$$$"\ne = 1'}
+
+    outside_math = "See $x = 1$.\ni = 0"
+    assert safe_json_loads(json.dumps({"text": outside_math})) == {"text": outside_math}
+
+    price_then_math = "Cost is $5.\ni = 0\nSee $x$"
+    assert safe_json_loads(json.dumps({"text": price_then_math})) == {"text": price_then_math}
+
+
+def test_safe_json_loads_ignores_escaped_dollars_as_math_delimiters() -> None:
+    """JSON-escaped LaTeX dollars (``\\\\$``) never open or close math spans."""
+    # Escaped currency inside real paired math keeps `\ne` intact.
+    assert safe_json_loads(r'{"a":"$\\$5\ne\\$10$"}') == {"a": "$\\$5\\ne\\$10$"}
+    # Escaped currency with no outer math pair leaves `\ne` as a newline.
+    assert safe_json_loads(r'{"a":"cost is \\$5\ne\\$10"}') == {"a": "cost is \\$5\ne\\$10"}
+    assert safe_json_loads(r'{"a":"cost is \\$x\ne y\\$"}') == {"a": "cost is \\$x\ne y\\$"}
+    # Plain currency without backslashes also leaves `\ne` as a newline.
+    assert safe_json_loads(r'{"a":"cost is $5\ne$10"}') == {"a": "cost is $5\ne$10"}
+    # Escaped dollars inside display math and before a lone `$` do not close early.
+    assert safe_json_loads(r'{"a":"$$\\$5\ne\\$10$$"}') == {"a": "$$\\$5\\ne\\$10$$"}
+    assert safe_json_loads(r'{"a":"$$x\ne y\\$$"}') == {"a": "$$x\ne y\\$$"}
+    # Normal paired math and a JSON-encoded LaTeX line break (`\\\\$`) still pair.
+    assert safe_json_loads(r'{"a":"$a\ne b$"}') == {"a": "$a\\ne b$"}
+    assert safe_json_loads(r'{"a":"$a\ne b\\\\$"}') == {"a": "$a\\ne b\\\\$"}
+    assert safe_json_loads(r'{"a":"$a\\\\$\ne b"}') == {"a": "$a\\\\$\ne b"}
+    # Run of 6 backslashes decodes to `\\` + `\$`, so the dollar stays escaped.
+    assert safe_json_loads(r'{"a":"$a\ne b\\\\\\$ c\ne d$"}') == {"a": "$a\\ne b\\\\\\$ c\\ne d$"}
+    # Single-quoted payload and invalid-JSON single backslash `\$` (via literal_eval).
+    assert safe_json_loads(r"{'a': '$\\$5\ne\\$10$'}") == {"a": "$\\$5\\ne\\$10$"}
+    assert safe_json_loads(r'{"a":"$\$5\ne\$10$"}') == {"a": "$\\$5\\ne\\$10$"}
+    # Silent-corruption pass when the outer decoder already turned `\n` into a newline.
+    assert safe_json_loads('{"a":"$\\\\$5\ne\\\\$10$"}') == {"a": "$\\$5\\ne\\$10$"}
+
+
+def test_safe_json_loads_scopes_dollar_math_in_single_quoted_payloads() -> None:
+    """A ``$`` or math span in one single-quoted arg does not rewrite another."""
+    assert safe_json_loads("{'price': '$5', 'code': 'total = 0\\ni = 0'}") == {
+        "price": "$5",
+        "code": "total = 0\ni = 0",
+    }
+    assert safe_json_loads("{'formula': '$a + b$', 'code': 'total = 0\\ni = 0'}") == {
+        "formula": "$a + b$",
+        "code": "total = 0\ni = 0",
+    }
+    assert safe_json_loads("{'formula': '$a\\ne b$', 'code': 'total = 0\\ni = 0'}") == {
+        "formula": "$a\\ne b$",
+        "code": "total = 0\ni = 0",
+    }
+    assert safe_json_loads("{'code': 'cost = \"$5\"\\ni = 0'}") == {
+        "code": 'cost = "$5"\ni = 0',
+    }
+    assert safe_json_loads("{'price': '$x', 'code': 'total = 0\\ni = 0', 'note': 'y$'}") == {
+        "price": "$x",
+        "code": "total = 0\ni = 0",
+        "note": "y$",
+    }
+    assert safe_json_loads(
+        'Here\'s the call: {"formula": "\\frac{a}{b}", "code": "total = 0\\ni = 0"}'
+    ) == {
+        "formula": "\\frac{a}{b}",
+        "code": "total = 0\ni = 0",
+    }
 
 
 def test_safe_json_loads_keeps_ordinary_breaks_that_look_like_short_latex() -> None:

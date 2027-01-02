@@ -520,7 +520,13 @@ class ToolCallingMixin:
     def _fail_before_user_row(self, message: str, text: str, *, skip_append_user: bool) -> None:
         # Mirror _abort_before_user_row: Ask was emptied before setup failed,
         # so restore it unless this is a peer send (skip_append_user=True).
+        # Peer sends already stored their user row before entering
+        # _do_send_chat_with_tools, so store the error as an assistant row
+        # (matching _handle_stream_error) so the next request does not see an
+        # unanswered peer turn.
         self._panel._fail_send(message, restore_query=None if skip_append_user else text)
+        if skip_append_user:
+            persist_assistant_on_turn(self._panel, content=message)
 
     def _do_send_chat_with_tools(
         self,
@@ -837,7 +843,7 @@ class ToolCallingMixin:
 
     def spawn_llm_worker(self, batched: BatchingStreamQueue, client: LlmClient, max_tokens: int, tools: list[dict[str, Any]], round_num: int, force_compact: bool = False) -> None:
         """Spawn a background thread that streams the LLM response into the batcher."""
-        update_activity_state("tool_loop", round_num=round_num)
+        update_activity_state("tool_loop", round_num=round_num, status_control=self._panel.status_control, owner=id(self._panel))
         bound_spawn = self._bind_spawn(client)
         if bound_spawn.session is not None:
             log.debug("Tool loop round %d: sending %d messages to API...", round_num, len(bound_spawn.session.messages))
@@ -872,7 +878,7 @@ class ToolCallingMixin:
                 resume_status=resume_status,
                 stream_call=stream_call,
                 done_kind=StreamQueueKind.STREAM_DONE,
-                on_success=lambda: update_activity_state("tool_loop", round_num=round_num),
+                on_success=lambda: update_activity_state("tool_loop", round_num=round_num, status_control=self._panel.status_control, owner=id(self._panel)),
                 error_log_msg="Tool loop round %d: API ERROR" % round_num,
                 strip_round_0_image=(round_num == 0),
             )
@@ -887,7 +893,7 @@ class ToolCallingMixin:
         tools: list[dict[str, Any]] | None = None,
     ) -> None:
         """Spawn a background thread for a final stream into the batcher."""
-        update_activity_state("exhausted_rounds")
+        update_activity_state("exhausted_rounds", status_control=self._panel.status_control, owner=id(self._panel))
         finishing = _("Finishing...")
         self._panel._set_status(finishing)
         self._panel._append_response("\nAI: ")

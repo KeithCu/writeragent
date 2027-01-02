@@ -13,7 +13,7 @@ from com.sun.star.awt import Point, Size
 from com.sun.star.drawing.FillStyle import SOLID
 from com.sun.star.util import DateTime
 
-from plugin.draw.bridge import DrawBridge, _is_slide_sorter, _settle_view_switch, iter_page_annotations
+from plugin.draw.bridge import DrawBridge, _draw_view_mode_name, _is_slide_sorter, _settle_view_switch, iter_page_annotations
 from plugin.framework.uno_context import execute_dispatch, uno_same
 from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.testing_runner import native_test
@@ -819,6 +819,46 @@ def test_slide_set_layout_in_notes_view_leaves_notes_page_uno(ctx, doc):
         assert res.get("status") == "ok", res
         assert page.Layout == 19
         assert page.getNotesPage().Layout == 21
+    finally:
+        execute_dispatch(ctx, controller, ".uno:NormalMultiPaneGUI")
+        if _is_slide_sorter(controller):
+            _settle_view_switch(ctx, controller, want_sorter=False)
+        process_events_to_idle(ctx, rounds=2, force=True)
+
+
+@native_test
+@with_native_doc("impress", hidden=False)
+def test_get_active_page_index_in_notes_view_uno(ctx, doc):
+    """In Notes view, get_active_page_index() reports the slide whose notes page is shown."""
+    pages = doc.getDrawPages()
+    while pages.getCount() < 3:
+        pages.insertNewByIndex(pages.getCount())
+    controller = doc.getCurrentController()
+    bridge = DrawBridge(doc, ctx=ctx)
+    try:
+        controller.setCurrentPage(pages.getByIndex(2))
+        process_events_to_idle(ctx, rounds=2, force=True)
+        assert bridge.get_active_page_index() == 2
+
+        execute_dispatch(ctx, controller, ".uno:NotesMode")
+        process_events_to_idle(ctx, rounds=2, force=True)
+        assert _draw_view_mode_name(controller) == "NOTES"
+        assert bridge.get_active_page_index() == 2
+
+        controller.setCurrentPage(pages.getByIndex(1))
+        process_events_to_idle(ctx, rounds=2, force=True)
+        assert bridge.get_active_page_index() == 1
+
+        controller.setCurrentPage(pages.getByIndex(0).getNotesPage())
+        process_events_to_idle(ctx, rounds=2, force=True)
+        assert bridge.get_active_page_index() == 0
+
+        controller.setCurrentPage(pages.getByIndex(2).getNotesPage())
+        process_events_to_idle(ctx, rounds=2, force=True)
+        execute_dispatch(ctx, controller, ".uno:NotesMasterPage")
+        process_events_to_idle(ctx, rounds=2, force=True)
+        assert controller.getPropertyValue("IsMasterPageMode") is True
+        assert bridge.get_active_page_index() == 0
     finally:
         execute_dispatch(ctx, controller, ".uno:NormalMultiPaneGUI")
         if _is_slide_sorter(controller):

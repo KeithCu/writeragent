@@ -86,7 +86,7 @@ from plugin.framework.errors import (
     uno_read,
 )
 from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements, range_contains_table
-from plugin.framework.html_stripper import text_has_real_html_tag
+from plugin.framework.html_stripper import strip_html_comments_and_raw_bodies, text_has_real_html_tag
 from plugin.framework.uno_context import supports_service, uno_same
 from plugin.writer import (
     edit_locks,
@@ -680,11 +680,18 @@ def _edit_insert_at(
             return rep
 
         report = session.record_mutation(mutate, proposed_preview=plain)
-    msg = "Inserted content at end." if target == "end" else "Inserted content at beginning."
+    if html_import.content_adds_nothing(content):
+        res: dict[str, Any] = {
+            "status": "ok",
+            "message": "Nothing was inserted (content is empty or adds nothing; document left unchanged).",
+            "inserted": False,
+        }
+    else:
+        msg = "Inserted content at end." if target == "end" else "Inserted content at beginning."
+        res = {"status": "ok", "message": msg}
     # Re-read the edge after the insert: SwXText::getStart/getEnd return live cursors that shift with edits.
     after = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
-    res = attach_edited_context(
-        {"status": "ok", "message": msg}, ctx.doc, collapsed_anchor(after))
+    res = attach_edited_context(res, ctx.doc, collapsed_anchor(after))
     return write_report.attach_write_report(res, report)
 
 def _cell_untracked_refusal(doc: Any, cell: Any) -> dict[str, Any] | None:
@@ -1942,7 +1949,9 @@ class ApplyDocumentContent(ToolBase):
                 return self._tool_error("old_content is empty after normalization.", code="INVALID_PARAM")
 
         plain = decoded if use_preserve else self._replacement_plain(content)
-        has_table = not use_preserve and bool(re.search(r"<table\b", content, re.IGNORECASE))
+        has_table = not use_preserve and bool(
+            re.search(r"<table\b", strip_html_comments_and_raw_bodies(content), re.IGNORECASE)
+        )
         all_matches = bool(kwargs.get("all_matches", False))
 
         if target == "search" and not has_anchors:

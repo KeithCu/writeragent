@@ -171,7 +171,7 @@ def run_worker_stdio_loop(handler: Callable[[dict[str, Any]], dict[str, Any]], *
             write_pickle_frame(stdout_bin, res, max_payload_bytes=max_payload_bytes)
             wrote = True
         except IpcFrameError as exc:
-            out = error_dict(ec.RESULT_TOO_LARGE, f"Result exceeds maximum payload size: {exc}", req_id=req.get("id"))
+            out = error_dict(ec.RESULT_TOO_LARGE, str(exc), req_id=req.get("id"))
             if should_exit:
                 out["exiting"] = True
             # The cell already ran; only this reply can report the lost or newly created namespace.

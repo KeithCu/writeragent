@@ -55,6 +55,7 @@ from tests.writer.doc_builders import (
 )
 from com.sun.star.awt.FontSlant import ITALIC
 from com.sun.star.lang import Locale
+from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 from com.sun.star.util.NumberFormat import PERCENT
@@ -1144,6 +1145,93 @@ def test_table_insert_uses_pinned_caret_uno(ctx, doc):
         el = enum.nextElement()
         items.append("<TABLE>" if el.supportsService("com.sun.star.text.TextTable") else el.getString())
     assert items == ["Alpha ", "<TABLE>", "beta gamma", "Second para"], items
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_insert_while_typing_keeps_word_and_caret_uno(ctx, doc):
+    """Inserting a table while typing at word end or mid-word keeps the word whole, the caret on it, and heading breaks intact."""
+    text = doc.getText()
+    controller = doc.getCurrentController()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _body_elements():
+        return list(iter_elements(text.createEnumeration()))
+
+    def _body_items():
+        return [
+            "<TABLE>" if el.supportsService("com.sun.star.text.TextTable") else el.getString()
+            for el in _body_elements()
+        ]
+
+    for record in (False, True):
+        for initial, offset, typed, expected, snapped in (
+            ("qxu", 3, "zkwvjqxzu", "qxuzkwvjqxzu", False),
+            ("qxu", 2, "zkw", "qxzkwu", True),
+        ):
+            text.setString("")
+            doc.setPropertyValue("RecordChanges", record)
+            try:
+                cur = text.createTextCursor()
+                text.insertString(cur, initial, False)
+                cur.gotoStart(False)
+                cur.goRight(offset, False)
+                controller.getViewCursor().gotoRange(cur, False)
+
+                res = TableInsert().execute(tctx, rows=2, columns=2)
+                assert res["status"] == "ok", (record, initial, offset, res)
+                assert doc.getPropertyValue("RecordChanges") is record
+                assert bool(res.get("snapped_to_paragraph")) is snapped
+                if record:
+                    assert res.get("tracked") is True
+                text.insertString(controller.getViewCursor(), typed, False)
+                assert _body_items() == [expected, "<TABLE>", ""], (record, initial, offset)
+                if record:
+                    doc.setPropertyValue("RecordChanges", False)
+                    reject_all_changes(doc, ctx)
+                    assert doc.getTextTables().getCount() == 0, (record, initial, offset)
+                else:
+                    # Undo the typed text, then the table insert.
+                    doc.getUndoManager().undo()
+                    doc.getUndoManager().undo()
+                    assert _body_items() == [initial], (record, initial, offset)
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+
+    # Heading with a page break: table goes below in FollowStyle, and Reject keeps PAGE_BEFORE.
+    follow = (
+        doc.getStyleFamilies()
+        .getByName("ParagraphStyles")
+        .getByName("Heading 1")
+        .getPropertyValue("FollowStyle")
+    )
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "First page", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "Quarterly results", False)
+    cur.gotoStartOfParagraph(False)
+    cur.setPropertyValue("ParaStyleName", "Heading 1")
+    cur.setPropertyValue("BreakType", PAGE_BEFORE)
+    cur.gotoEndOfParagraph(False)
+    controller.getViewCursor().gotoRange(cur, False)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = TableInsert().execute(tctx, rows=1, columns=1)
+        assert res["status"] == "ok", res
+        assert res.get("tracked") is True
+        assert "snapped_to_paragraph" not in res
+        els = _body_elements()
+        assert [
+            "<TABLE>" if el.supportsService("com.sun.star.text.TextTable") else el.getString()
+            for el in els
+        ] == ["First page", "Quarterly results", "<TABLE>", ""]
+        assert els[3].getPropertyValue("ParaStyleName") == follow
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    reject_all_changes(doc, ctx)
+    assert doc.getTextTables().getCount() == 0
+    assert str(_body_elements()[1].getPropertyValue("BreakType").value) == "PAGE_BEFORE"
 
 
 @native_test
@@ -6089,6 +6177,64 @@ def test_table_set_cell_append_keeps_word_paragraph_mark_look_uno(ctx):
         um.undo()
         assert filled.getString() == "Filled4"
         assert _visible_cell_runs(filled) == [("Filled", 150.0), ("4", 100.0)]
+    finally:
+        TestingFactory.close_doc(wdoc)
+
+
+@native_test
+def test_table_set_cell_one_char_last_run_keeps_look_uno(ctx):
+    """Replacing a one-character last run keeps that run's look; one Undo restores it; a later append still sees the paragraph-mark hint."""
+    mark = "<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"
+    wdoc = load_word_docx(
+        ctx,
+        [[
+            mark + word_run("A"),
+            mark + word_run("Filled", "<w:b/>") + word_run("4"),
+            mark + word_run("Filled", "<w:b/>") + word_run("4"),
+        ]],
+    )
+    try:
+        wdoc.setPropertyValue("RecordChanges", False)
+        tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+        tbl = wdoc.getTextTables().getByIndex(0)
+        name = tbl.getName()
+        um = wdoc.getUndoManager()
+        letter = tbl.getCellByName("A1")
+        filled_x = tbl.getCellByName("B1")
+        filled_5 = tbl.getCellByName("C1")
+        assert letter.getString() == "A"
+        assert _visible_cell_runs(letter) == [("A", 100.0)]
+        assert _visible_cell_runs(filled_x) == [("Filled", 150.0), ("4", 100.0)]
+
+        res = TableSetCell().execute(tool_ctx, name=name, cell="A1", text="Ax")
+        assert res["status"] == "ok", res
+        assert letter.getString() == "Ax"
+        assert all(weight != 150.0 for _text, weight in _visible_cell_runs(letter)), _visible_cell_runs(letter)
+        um.undo()
+        assert letter.getString() == "A"
+        assert _visible_cell_runs(letter) == [("A", 100.0)]
+
+        res = TableSetCell().execute(tool_ctx, name=name, cell="A1", text="Ax")
+        assert res["status"] == "ok", res
+        end = letter.createTextCursor()
+        end.gotoEnd(False)
+        assert float(end.getPropertyValue("CharWeight")) == 150.0, end.getPropertyValue("CharWeight")
+        res = TableSetCell().execute(tool_ctx, name=name, cell="A1", text="Ax more")
+        assert res["status"] == "ok", res
+        assert letter.getString() == "Ax more"
+        assert all(weight != 150.0 for _text, weight in _visible_cell_runs(letter)), _visible_cell_runs(letter)
+
+        res = TableSetCell().execute(tool_ctx, name=name, cell="B1", text="Filled4x")
+        assert res["status"] == "ok", res
+        assert filled_x.getString() == "Filled4x"
+        bold = [text for text, weight in _visible_cell_runs(filled_x) if weight == 150.0]
+        assert bold == ["Filled"], _visible_cell_runs(filled_x)
+
+        res = TableSetCell().execute(tool_ctx, name=name, cell="C1", text="Filled5")
+        assert res["status"] == "ok", res
+        assert filled_5.getString() == "Filled5"
+        bold = [text for text, weight in _visible_cell_runs(filled_5) if weight == 150.0]
+        assert bold == ["Filled"], _visible_cell_runs(filled_5)
     finally:
         TestingFactory.close_doc(wdoc)
 

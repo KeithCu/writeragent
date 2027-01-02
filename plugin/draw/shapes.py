@@ -222,10 +222,16 @@ def _try_writer_at_page_shape_finalize(shape: Any, page_idx: int = 0, relation: 
 
 
 def _try_writer_reapply_position_after_anchor(shape: Any, position: Any, size: Any) -> None:
-    """Writer: setting ``AnchorPageNo`` / orient can reset placement; re-apply ``Position``/``Size``."""
+    """Writer: setting ``AnchorPageNo`` / orient can reset placement; re-apply ``Size``, then ``Position``.
+
+    The position goes last because ``setSize`` can move an upright connector whose layout is still
+    pending: ``SvxShape::setSize`` (``svx/source/unodraw/unoshape.cxx``) resizes the logic rect, which
+    can lie a page margin away from the drawn track, and ``SwDrawContact::Changed_``
+    (``sw/source/core/draw/dcontact.cxx``) adds that shift to the stored position.
+    """
     def _apply() -> None:
-        shape.setPosition(position)
         shape.setSize(size)
+        shape.setPosition(position)
     if uno_write(_apply):
         log.debug("shape_upsert writer_reapply_pos: pos=(%s,%s) size=(%sx%s)", position.X, position.Y, size.Width, size.Height)
     else:

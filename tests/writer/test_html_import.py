@@ -1483,6 +1483,10 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
         "CharWeight": 100.0,
         "CharPosture": 2,
         "CharStrikeout": 1,
+        "CharStyleName": "Emphasis",
+        "CharEscapement": 14000,
+        "CharEscapementHeight": 58,
+        "CharAutoEscapement": True,
     }
     kept = html_import.keep_deleted_inline_char_props(neighbor, deleted, keep_deleted_emphasis=True)
     assert kept["CharFontName"] == "DejaVu Sans"
@@ -1493,6 +1497,10 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
     assert kept["CharUnderline"] == 1
     assert kept["CharPosture"] == 2
     assert kept["CharStrikeout"] == 1
+    assert kept["CharStyleName"] == "Emphasis"
+    assert kept["CharEscapement"] == 14000
+    assert kept["CharEscapementHeight"] == 58
+    assert kept["CharAutoEscapement"] is True
     assert kept["CharLocale"] == "en"
 
     tagged = html_import.keep_deleted_inline_char_props(neighbor, deleted, keep_deleted_emphasis=False)
@@ -1502,6 +1510,34 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
     assert "CharUnderline" not in tagged
     assert "CharPosture" not in tagged
     assert "CharStrikeout" not in tagged
+    assert "CharStyleName" not in tagged
+    assert "CharEscapement" not in tagged
+    assert "CharEscapementHeight" not in tagged
+    assert "CharAutoEscapement" not in tagged
+
+    plain_between_sub = html_import.keep_deleted_inline_char_props(
+        {
+            "CharLocale": "en",
+            "CharEscapement": -14000,
+            "CharEscapementHeight": 58,
+            "CharAutoEscapement": True,
+        },
+        {"CharLocale": "en"},
+        keep_deleted_emphasis=True,
+    )
+    assert "CharEscapement" not in plain_between_sub
+    assert "CharEscapementHeight" not in plain_between_sub
+    assert "CharAutoEscapement" not in plain_between_sub
+
+    mixed_esc = html_import.keep_deleted_inline_char_props(
+        neighbor,
+        {k: v for k, v in deleted.items() if k not in ("CharStyleName", "CharEscapement", "CharEscapementHeight")},
+        keep_deleted_emphasis=True,
+        mixed_names=("CharStyleName", "CharEscapement"),
+    )
+    assert "CharStyleName" not in mixed_esc
+    assert "CharEscapement" not in mixed_esc
+    assert "CharEscapementHeight" not in mixed_esc
 
     mixed_font = html_import.keep_deleted_inline_char_props(
         neighbor,
@@ -1864,6 +1900,16 @@ def test_inject_leading_block_guard(body: str, keep_list: bool, expected: bool) 
         ('<h2 id="bm"></h2>', False),
         ("<!-- costs $$ -->", True),
         ("<!-- <br> -->", True),
+        ("<script>alert(1)</script>", True),
+        ("<style>p{color:red}</style>", True),
+        ("<p><script>x</script></p>", True),
+        ("<p><style>p{}</style></p>", True),
+        ("<script>const x = '$$y$$';</script>", True),
+        ("<style>p{}</style><script>x</script>", True),
+        ("  <script>x</script>  ", True),
+        ("<script>alert(1)</script>Hello", False),
+        ("<style>p{}</style><p>Hello</p>", False),
+        ("<!-- <script> -->Hello", False),
     ],
 )
 def test_content_adds_nothing(content: str, adds_nothing: bool) -> None:

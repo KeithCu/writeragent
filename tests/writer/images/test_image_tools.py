@@ -249,6 +249,7 @@ class TestWriterImageCursorConversion:
         with (
             patch("plugin.writer.page.resolve_page_style", return_value=style),
             patch("plugin.writer.page.header_footer_layout", return_value=(False, 0)),
+            patch.object(image_tools, "_graphic_from_provider", return_value=_loadable_graphic()),
             patch.object(image_tools, "_create_embedded_graphic", return_value=MagicMock()),
         ):
             with pytest.raises(RuntimeError, match="header insert failed"):
@@ -738,6 +739,12 @@ class TestAddImageToGallery:
         theme.update.assert_called_once()
 
 
+def _loadable_graphic():
+    graphic = MagicMock()
+    graphic.GraphicType = 1
+    return graphic
+
+
 def test_insert_image_into_header_footer_reports_resolved_style_name():
     from plugin.writer.images import image_tools
 
@@ -748,6 +755,7 @@ def test_insert_image_into_header_footer_reports_resolved_style_name():
     with (
         patch("plugin.writer.page.resolve_page_style", return_value=style),
         patch("plugin.writer.page.set_header_footer_auto_height"),
+        patch.object(image_tools, "_graphic_from_provider", return_value=_loadable_graphic()),
         patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value=MagicMock()),
     ):
         result = image_tools.insert_image_into_header_footer(MagicMock(), "/tmp/logo.png", "header", style_name="Default Page Style")
@@ -796,7 +804,10 @@ def test_insert_image_into_header_footer_omitted_style_uses_first_page_when_stan
         first_page_style="Converted1",
         in_use={"Standard": False, "Converted1": True},
     )
-    with patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value=MagicMock()):
+    with (
+        patch.object(image_tools, "_graphic_from_provider", return_value=_loadable_graphic()),
+        patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value=MagicMock()),
+    ):
         result = image_tools.insert_image_into_header_footer(doc, "/tmp/logo.png", "header")
     assert result["style_name"] == "Converted1"
 
@@ -817,6 +828,7 @@ def test_image_insert_named_unused_style_notes_that_nothing_shows():
     assert prep.error is None, prep.error
     with (
         patch("os.path.isfile", return_value=True),
+        patch.object(image_tools, "_graphic_from_provider", return_value=_loadable_graphic()),
         patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value=MagicMock()),
     ):
         result = ImageInsert().execute(ctx, **prep.kwargs)
@@ -926,9 +938,47 @@ def test_insert_image_into_header_footer_reports_layout_changed():
     model = MagicMock()
     with (
         patch("plugin.writer.page.resolve_page_style", return_value=style),
+        patch.object(image_tools, "_graphic_from_provider", return_value=_loadable_graphic()),
         patch("plugin.writer.images.image_tools._insert_embedded_at_writer_cursor", return_value=MagicMock()),
     ):
         first = image_tools.insert_image_into_header_footer(model, "/tmp/logo.png", "header")
         second = image_tools.insert_image_into_header_footer(model, "/tmp/logo.png", "header")
     assert first["layout_changed"] is True
     assert second["layout_changed"] is False
+
+
+def test_insert_image_into_header_footer_refuses_unloadable_image_before_enabling():
+    """A missing or undecodable picture must not turn the header on."""
+    style = MagicMock()
+    style.getPropertyValue.side_effect = lambda name: False if name == "HeaderIsOn" else MagicMock()
+    with (
+        patch("plugin.writer.page.resolve_page_style", return_value=style),
+        patch.object(image_tools, "_graphic_from_provider", return_value=None),
+        pytest.raises(RuntimeError, match="Could not load image"),
+    ):
+        image_tools.insert_image_into_header_footer(MagicMock(), "/tmp/missing.png", "header", ctx=MagicMock())
+    header_on_writes = [c.args for c in style.setPropertyValue.call_args_list if c.args[0] == "HeaderIsOn"]
+    assert header_on_writes == []
+
+
+def test_insert_image_into_header_footer_rolls_back_enable_when_insert_fails():
+    """If the picture loaded but the insert failed, a header that was off is turned back off."""
+    style = MagicMock()
+    props = {"HeaderIsOn": False, "HeaderIsDynamicHeight": True, "HeaderText": MagicMock()}
+
+    def get_prop(name):
+        return props[name]
+
+    def set_prop(name, val):
+        props[name] = val
+
+    style.getPropertyValue.side_effect = get_prop
+    style.setPropertyValue.side_effect = set_prop
+    with (
+        patch("plugin.writer.page.resolve_page_style", return_value=style),
+        patch.object(image_tools, "_graphic_from_provider", return_value=_loadable_graphic()),
+        patch.object(image_tools, "_insert_embedded_at_writer_cursor", side_effect=RuntimeError("insert failed")),
+        pytest.raises(RuntimeError, match="insert failed"),
+    ):
+        image_tools.insert_image_into_header_footer(MagicMock(), "/tmp/logo.png", "header", ctx=MagicMock())
+    assert props["HeaderIsOn"] is False

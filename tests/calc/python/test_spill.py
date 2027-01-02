@@ -2533,3 +2533,105 @@ def test_one_cell_result_does_not_read_owned_values(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(_spill, "_rect_values", _boom)
     assert _spill._spill_is_blocked(MagicMock(), "x", sheet, "Sheet1", 0, 0, 1, 1, rec, (-1, 0)) is False
+
+
+def _record_set_data_array_echo(
+    sheet: Any,
+    state: WorkbookState,
+    snapshots: list[dict[tuple[str, int, int], Any]],
+    *,
+    fail: dict[str, bool] | None = None,
+) -> None:
+    real_range = sheet.getCellRangeByPosition
+
+    def _wrapped(c1: int, r1: int, c2: int, r2: int) -> Any:
+        rng = real_range(c1, r1, c2, r2)
+        real_set = rng.setDataArray
+
+        def _set(data: Any) -> Any:
+            snapshots.append(dict(state.spill_echo))
+            if fail is not None and fail["on"]:
+                raise RuntimeError("simulated write failure")
+            return real_set(data)
+
+        rng.setDataArray = _set
+        return rng
+
+    sheet.getCellRangeByPosition = _wrapped
+
+
+def test_perform_deferred_spill_sets_and_restores_spill_echo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """During a deferred spill write, spill_echo holds passed entries plus the origin corner, and is restored afterwards."""
+    monkeypatch.setattr(main, "is_current", lambda: True)
+    reset_calc_workbook_states()
+    doc = CalcDocStub(url="file:///echo_spill.ods", props={"RuntimeUID": "uid-echo-spill"})
+    sheet = doc.getSheets().getByIndex(0)
+    code = "echo_grid"
+    sheet.getCellByPosition(0, 0).setFormula(f'=PY("{code}")')
+    state = WorkbookState.for_doc(doc)
+    assert state is not None
+
+    snapshots: list[dict[tuple[str, int, int], Any]] = []
+    fail = {"on": False}
+    _record_set_data_array_echo(sheet, state, snapshots, fail=fail)
+
+    try:
+        state.spill_echo = {("Sheet1", 9, 9): 9.0}
+        perform_deferred_spill(
+            "Sheet1",
+            0,
+            0,
+            [[None, 20]],
+            doc=doc,
+            sheet=sheet,
+            code=code,
+            key=state.key,
+            echo={("Sheet1", 5, 5): 5.0},
+        )
+        assert snapshots == [{("Sheet1", 5, 5): 5.0, ("Sheet1", 0, 0): ""}]
+        assert state.spill_echo == {("Sheet1", 9, 9): 9.0}
+
+        snapshots.clear()
+        fail["on"] = True
+        perform_deferred_spill(
+            "Sheet1",
+            0,
+            0,
+            [[10, 20]],
+            doc=doc,
+            sheet=sheet,
+            code=code,
+            key=state.key,
+            echo={("Sheet1", 5, 5): 5.0},
+        )
+        assert snapshots == [{("Sheet1", 5, 5): 5.0, ("Sheet1", 0, 0): 10.0}]
+        assert state.spill_echo == {("Sheet1", 9, 9): 9.0}
+    finally:
+        WorkbookState.forget_key(state.key)
+
+
+def test_queue_deferred_spill_write_captures_spill_echo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """queue_deferred_spill_write copies state.spill_echo at queue time and hands it to the flushed write."""
+    monkeypatch.setattr(main, "is_current", lambda: True)
+    reset_calc_workbook_states()
+    doc = CalcDocStub(url="file:///echo_queue.ods", props={"RuntimeUID": "uid-echo-queue"})
+    sheet = doc.getSheets().getByIndex(0)
+    code = "echo_queue"
+    sheet.getCellByPosition(0, 0).setFormula(f'=PY("{code}")')
+    state = WorkbookState.for_doc(doc)
+    assert state is not None
+
+    snapshots: list[dict[tuple[str, int, int], Any]] = []
+    _record_set_data_array_echo(sheet, state, snapshots)
+
+    try:
+        prepared = _spill.PreparedSpill("Sheet1", 0, 0, sheet=sheet, key=state.key, code=code)
+        state.spill_echo = {("Sheet1", 4, 2): 77.0}
+        _spill.queue_deferred_spill_write(state, doc, prepared, [[11, 22]])
+        # Clear before flushing to confirm the queued write kept its own snapshot.
+        state.spill_echo = {}
+        state.debounce.flush_for_tests("spill:Sheet1:0:0")
+        assert snapshots == [{("Sheet1", 4, 2): 77.0, ("Sheet1", 0, 0): 11.0}]
+        assert state.spill_echo == {}
+    finally:
+        WorkbookState.forget_key(state.key)

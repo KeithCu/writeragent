@@ -242,6 +242,8 @@ def test_cell_address_from_font_state_reads_tagged_style_name():
 
     assert cell_address_from_font_state(_font_state(CELL_LINK_FONT_PREFIX + "Q1 Data.C5")) == "Q1 Data.C5"
     assert cell_address_from_font_state(_font_state(CELL_LINK_FONT_PREFIX + "Sheet2.A1")) == "Sheet2.A1"
+    assert cell_address_from_font_state(_font_state(CELL_LINK_FONT_PREFIX + "'Bob''s list'.B1")) == "'Bob''s list'.B1"
+    assert cell_address_from_font_state(_font_state(CELL_LINK_FONT_PREFIX + "'v1.2'.B1")) == "'v1.2'.B1"
     assert cell_address_from_font_state(_font_state("")) is None
     assert cell_address_from_font_state(_font_state("Bold")) is None
     assert cell_address_from_font_state(_font_state(CELL_LINK_FONT_PREFIX + "not a cell")) is None
@@ -404,3 +406,60 @@ def test_navigate_to_cell_selects_single_cell():
     sheet.getCellByPosition.assert_called_once_with(1, 2)
     controller.select.assert_called_once_with(sheet.getCellByPosition.return_value)
     sheet.getCellRangeByPosition.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("cell://Bob's list.B1", "'Bob''s list'.B1"),
+        ("cell://'Bob's list'.B1", "'Bob''s list'.B1"),
+        ("cell://'Bob''s list'.B1", "'Bob''s list'.B1"),
+        ("cell://Bob's list!B1", "'Bob''s list'.B1"),
+        ("cell://Bob%27s%20list.B1", "'Bob''s list'.B1"),
+        ("cell://v1.2.B1", "'v1.2'.B1"),
+        ("cell://'v1.2'.B1", "'v1.2'.B1"),
+        ("cell://v1.2!B1", "'v1.2'.B1"),
+        ("cell://Bob's list.A1:Bob's list.B5", "'Bob''s list'.A1:B5"),
+        ("cell://v1.2.A1:v1.2.B5", "'v1.2'.A1:B5"),
+        ("cell://Sheet1.B1", "Sheet1.B1"),
+        ("cell://sheet1.B1", "sheet1.B1"),
+        ("cell://Unknown's.B1", None),
+        ("cell://u1.2.B1", None),
+    ],
+)
+def test_normalize_cell_address_with_sheet_names(raw, expected):
+    assert normalize_cell_address(raw, ("Sheet1", "Bob's list", "v1.2")) == expected
+
+
+def test_cell_ref_at_index_allows_apostrophe_in_double_quoted_href():
+    for addr in ("'Bob''s list'.B1", "'v1.2'.B1"):
+        text = f'<p>See <a href="writeragent-cell://{addr}">jump</a> here.</p>'
+        assert cell_ref_at_index(text, text.index("writeragent-cell")) == addr
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_head", "sheet_name"),
+    [
+        ("cell://Bob's list.B1", "'Bob''s list'.B1", "Bob's list"),
+        ("cell://v1.2.B1", "'v1.2'.B1", "v1.2"),
+    ],
+)
+def test_navigate_to_cell_resolves_special_sheet_names(raw, expected_head, sheet_name):
+    from plugin.calc.navigation import navigate_to_cell
+
+    doc, sheet, controller = _nav_doc(sheet_name)
+    doc.getSheets.return_value.getElementNames.return_value = ("Sheet1", "Bob's list", "v1.2")
+    with patch("plugin.calc.navigation.resolve_sheet_and_cell", return_value=(sheet, 1, 0)) as resolve:
+        assert navigate_to_cell(doc, raw) is True
+    resolve.assert_called_once_with(doc, expected_head)
+    sheet.getCellByPosition.assert_called_once_with(1, 0)
+    controller.select.assert_called_once_with(sheet.getCellByPosition.return_value)
+
+
+def test_navigate_to_cell_unknown_special_sheet_returns_false():
+    from plugin.calc.navigation import navigate_to_cell
+
+    doc, _sheet, controller = _nav_doc("Sheet1")
+    doc.getSheets.return_value.getElementNames.return_value = ("Sheet1", "Bob's list", "v1.2")
+    assert navigate_to_cell(doc, "cell://Unknown's.B1") is False
+    controller.select.assert_not_called()

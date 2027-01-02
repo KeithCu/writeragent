@@ -21,6 +21,7 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, 
 from plugin.doc.compound_undo import UndoLock, undo_titles
 from plugin.doc.text_helpers import iter_elements, iter_portions
 from plugin.doc.undo import Undo
+from plugin.draw import shapes as shapes_module
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.pages import AddSlide
 from plugin.draw.tables import insert_draw_table
@@ -4613,6 +4614,30 @@ def test_writer_upsert_vertical_connector_docx_roundtrip_uno(ctx):
                 assert all(abs(got - want) <= 20 for got, want in zip(down_after, expected)), (
                     f"edit moved Down unexpectedly: {down_after} != {expected}"
                 )
+
+
+@native_test
+@with_native_doc("writer")
+def test_writer_upright_connector_keeps_margin_position_while_layout_is_pending_uno(ctx, doc):
+    """An upright connector lands where it was asked to even when Writer has not laid it out before the position re-apply."""
+    reapply = shapes_module._try_writer_reapply_position_after_anchor
+
+    def _reapply_before_layout(shape, position, size):
+        # Locked controllers hold the layout back, as a busy LibreOffice does now and then.
+        doc.lockControllers()
+        try:
+            reapply(shape, position, size)
+        finally:
+            doc.unlockControllers()
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    with patch.object(shapes_module, "_try_writer_reapply_position_after_anchor", _reapply_before_layout):
+        res = UpsertShape().execute(
+            tctx, action="create", shape_type="connector", name="Down", page=0, x=3000, y=5000, width=0, height=2500, origin="margin"
+        )
+    assert res["status"] == "ok", res
+    pos = settled_shape(doc.getDrawPage(), res["index"]).getPosition()
+    assert abs(pos.X - 3000) <= 20 and abs(pos.Y - 5000) <= 20, (pos.X, pos.Y)
 
 
 @native_test

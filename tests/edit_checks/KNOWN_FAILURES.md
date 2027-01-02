@@ -20,7 +20,7 @@ Markers:
 | Table | Total | Product bug | Documented limit | LibreOffice / upstream | Format limit | Harmless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `writer_actions.py` `KNOWN_FAILURES` (non-`save`) | 25 | 1 | 1 | 23 | 0 | 0 |
-| `writer_actions.py` `KNOWN_FAILURES` (`save`) | 40 | 0 | 0 | 18 | 12 | 10 |
+| `writer_actions.py` `KNOWN_FAILURES` (`save`) | 40 | 0 | 0 | 18 | 13 | 9 |
 | `calc_actions.py` `CALC_KNOWN_FAILURES` | 4 | 0 | 1 | 3 | 0 | 0 |
 | `calc_random.py` `CALC_RANDOM_KNOWN_FAILURES` | 7 | 0 | 0 | 7 | 0 | 0 |
 | `impress_actions.py` `IMPRESS_KNOWN_FAILURES` (LO `< 26.8` gated) | 4 | 0 | 0 | 4 | 0 | 0 |
@@ -29,7 +29,7 @@ Markers:
 | `object_actions.py` `KNOWN_FAILURES` (non-`save`) | 14 | 7 | 0 | 5 | 0 | 2 |
 | `object_actions.py` `KNOWN_FAILURES` (`save`) | 14 | 0 | 0 | 11 | 3 | 0 |
 | `object_actions.py` `_known_for_version` (Calc, LO `< 26.8`) | 4 | 0 | 0 | 4 | 0 | 0 |
-| **Total** | **112** | **8** | **2** | **75** | **15** | **12** |
+| **Total** | **112** | **8** | **2** | **75** | **16** | **11** |
 
 `save` entries by format:
 
@@ -86,7 +86,7 @@ Markers:
 | `stop sharing a header or footer` | Format limit | One "different odd and even pages" setting covers headers and footers together. |
 | `apply a character style` | Format limit | A run holds one character style, and a linked word already has the link's. Depends on the drawn word. |
 | `set the page columns` | Format limit | `.docx` has one set of columns per section: the page's columns come back on text sections (`SectionPropertyMap::CloseSectionGroup`, `sw/source/writerfilter/dmapper/PropertyMap.cxx`), and a section already there keeps only its own (`MSWordExportBase::SectionProperties`, `sw/source/filter/ww8/wrtw8sty.cxx`). |
-| `set the page size` | Harmless | The tab stops of unused header, footer and index styles move, and unused page styles get the new size. A page side over about 1155 mm is cut to that on export (`DocxAttributeOutput::FormatFrameSize`, `sw/source/filter/ww8/docxattributeoutput.cxx`); the check does not report this. |
+| `set the page size` | Format limit | A page side over about 1155 mm is cut on `.docx` export (`DocxAttributeOutput::FormatFrameSize`, `sw/source/filter/ww8/docxattributeoutput.cxx:9456-9460`). The tab stops of unused header, footer and index styles move, and unused page styles get the new size. |
 | `set the page margins` | Harmless | The tab stops of unused header, footer and index styles move. |
 | `add a watermark`, `change the watermark` | Harmless | The watermark is saved right; its text and the unused Endnote page style read back differently. |
 | `remove the watermark` | Harmless | The logo and the caption frame swap their stacking order when a `.docx` with a watermark is reopened. |

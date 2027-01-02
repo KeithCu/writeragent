@@ -13,7 +13,7 @@ mode is on.
 import logging
 from typing import Any, Callable, TypeVar
 
-from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
+from com.sun.star.text.ControlCharacter import APPEND_PARAGRAPH, PARAGRAPH_BREAK  # type: ignore
 
 _T = TypeVar("_T")
 
@@ -67,6 +67,7 @@ from plugin.writer.replace_refusals import (
 
 from ..match_location import describe_match_location
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
+from ..search_normalize import is_word_char
 from ..specialized_base import ToolWriterTableBase, enum_param
 from ..table_grid import BandDeleteFormulaState, CellValueBackup, TableFormulaRefresh, WordTotalsZeroGuard, band_cell_names, band_insert_formula_notes, bind_other_table_formulas, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, protected_merge_covers_band, row_spanning_cells, text_tables, warnings_after_band_delete, warnings_after_refused_band_delete, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_table_cells, table_dims
@@ -1355,10 +1356,46 @@ class TableSplitCell(ToolWriterTableBase):
         return result
 
 
+def _table_insert_target(doc: Any, text: Any, cursor: Any) -> tuple[Any, bool]:
+    """Return ``(target, moved)`` for placing a table at *cursor* without splitting a word.
+
+    A caret inside a word or at the end of a word counts: the user may still be
+    typing that word, and ``scripts/mcp_typing_check.py`` compares a word typed
+    around the call with a word already there, so both carets must give the same
+    document. In that case, ``APPEND_PARAGRAPH`` appends an empty paragraph below
+    the caret's paragraph (``SwXText::insertControlCharacter`` calls
+    ``AppendTextNode``, ``sw/source/core/unocore/unotext.cxx``), moves only the
+    passed cursor into it, and leaves the user's caret on the word. The table
+    then goes in at content index 0 of that paragraph, so
+    ``SwXTextTable::attach`` (``sw/source/core/unocore/unotbl.cxx``) skips
+    ``SplitNode``. Inserting at the caret paragraph's own start would instead
+    move its page break or page style onto the table (``SwDoc::InsertTable``,
+    ``sw/source/core/docnode/ndtbl.cxx``), which Reject drops. ``AppendTextNode``
+    keeps the paragraph style (``SwTextNode::MakeNewTextNode`` returns before the
+    follow-style step when ``bNext``, ``sw/source/core/txtnode/ndtxt.cxx``), so
+    the new paragraph is given the style's ``FollowStyle``.
+    """
+    probe = text.createTextCursorByRange(cursor.getStart())
+    if probe.isStartOfParagraph() or not probe.goLeft(1, True):
+        return cursor, False
+    prev_char = probe.getString()
+    if not prev_char or not is_word_char(prev_char[-1]):
+        return cursor, False
+    target = text.createTextCursorByRange(cursor.getStart())
+    moved = not target.isEndOfParagraph()
+    text.insertControlCharacter(target, APPEND_PARAGRAPH, False)
+    style = target.getPropertyValue("ParaStyleName")
+    follow = doc.getStyleFamilies().getByName("ParagraphStyles").getByName(style).getPropertyValue("FollowStyle")
+    if follow != style:
+        target.setPropertyValue("ParaStyleName", follow)
+    return target, moved
+
+
 class TableInsert(ToolWriterTableBase):
     name: str | None = "table_insert"
     description: str = (
         "Insert a table. Writer: text table at the view cursor (or document end); "
+        "a caret inside or right after a word puts the table below that paragraph instead of splitting it; "
         "pass parent + cell to nest inside an existing table cell (inserts at the cell end). "
         "Refuses a protected host cell or a caret in a protected section. "
         "Draw/Impress: TableShape. parent/cell are Writer-only. "
@@ -1447,9 +1484,10 @@ class TableInsert(ToolWriterTableBase):
                         return lock.error()
             written_cells = 0
             created_name = ""
+            snapped = False
 
             def _apply() -> None:
-                nonlocal written_cells, created_name
+                nonlocal written_cells, created_name, snapped
                 table = doc.createInstance("com.sun.star.text.TextTable")
                 table.initialize(rows, columns)
                 if host is not None:
@@ -1458,7 +1496,10 @@ class TableInsert(ToolWriterTableBase):
                         host.insertTextContent(host.getEnd(), table, False)
                 else:
                     text = doc.getText()
-                    target = cursor if cursor is not None else text.getEnd()
+                    if cursor is not None:
+                        target, snapped = _table_insert_target(doc, text, cursor)
+                    else:
+                        target = text.getEnd()
                     with TablesKeptApart(doc):
                         text.insertTextContent(target, table, False)
 
@@ -1480,6 +1521,8 @@ class TableInsert(ToolWriterTableBase):
                 "cells_written": written_cells,
                 "nesting": {"is_nested": True, "parent_table": parent, "parent_cell": host_cell_name} if parent else not_nested(),
             }
+            if snapped:
+                res["snapped_to_paragraph"] = True
             if recording:
                 flag_tracked(res)
             append_warnings(res, zero_guard.warnings())

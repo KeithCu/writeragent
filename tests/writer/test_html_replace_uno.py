@@ -1773,6 +1773,202 @@ def test_inline_search_html_replace_mixed_runs_and_tag_styles_uno(ctx: Any, doc:
     assert float(kept.getPropertyValue("CharWeight")) >= 150.0
 
 
+@native_test
+@with_native_doc("writer")
+def test_inline_html_replace_undo_keeps_paragraph_font_and_size_uno(ctx: Any, doc: Any) -> None:
+    """Undo of a partial inline HTML replace keeps whole-paragraph direct font and size."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    undo_mgr = doc.getUndoManager()
+    text = doc.getText()
+
+    for target in ("search", "selection"):
+        reset_body(doc, ctx, "one two three")
+        whole = find_first(doc, "one two three")
+        whole.setPropertyValue("CharFontName", "DejaVu Sans")
+        whole.setPropertyValue("CharHeight", 11.0)
+        two = find_first(doc, "two")
+        two.setPropertyValue("CharColor", 0xFF0000)
+        two.setPropertyValue("CharUnderline", SINGLE)
+        if target == "selection":
+            doc.getCurrentController().select(two)
+        undo_mgr.clear()
+
+        if target == "search":
+            res = tool.execute(tctx, target="search", old_content="two", content="<b>two</b>")
+        else:
+            res = tool.execute(tctx, target="selection", content="<b>two</b>")
+        assert res.get("status") == "ok", f"{target}: {res}"
+        assert text.getString() == "one two three"
+        after_two = find_first(doc, "two")
+        assert float(after_two.getPropertyValue("CharWeight")) >= 150.0, target
+        assert int(after_two.getPropertyValue("CharColor")) == 0xFF0000, target
+        assert int(after_two.getPropertyValue("CharUnderline")) == SINGLE, target
+
+        undo_mgr.undo()
+        assert text.getString() == "one two three", target
+        for word in ("one", "two", "three"):
+            rng = find_first(doc, word)
+            assert rng.getPropertyValue("CharFontName") == "DejaVu Sans", f"{target}/{word}"
+            assert float(rng.getPropertyValue("CharHeight")) == 11.0, f"{target}/{word}"
+        undone_two = find_first(doc, "two")
+        assert float(undone_two.getPropertyValue("CharWeight")) == 100.0, target
+        assert int(undone_two.getPropertyValue("CharColor")) == 0xFF0000, target
+        assert int(undone_two.getPropertyValue("CharUnderline")) == SINGLE, target
+
+    # Clearing unwanted adjacent run formatting on the markers also keeps paragraph font across Undo.
+    reset_body(doc, ctx, "one two three")
+    whole = find_first(doc, "one two three")
+    whole.setPropertyValue("CharFontName", "DejaVu Sans")
+    whole.setPropertyValue("CharHeight", 11.0)
+    one = find_first(doc, "one ")
+    one.setPropertyValue("CharColor", 0xFF0000)
+    one.setPropertyValue("CharStyleName", "Emphasis")
+    undo_mgr.clear()
+
+    res = tool.execute(tctx, target="search", old_content="two", content="<strong>two</strong>")
+    assert res.get("status") == "ok", res
+    after_two = find_first(doc, "two")
+    assert float(after_two.getPropertyValue("CharWeight")) >= 150.0
+    assert after_two.getPropertyValue("CharPosture") == SLANT_NONE
+    assert int(after_two.getPropertyValue("CharColor")) != 0xFF0000
+
+    undo_mgr.undo()
+    for word in ("one", "two", "three"):
+        rng = find_first(doc, word)
+        assert rng.getPropertyValue("CharFontName") == "DejaVu Sans", word
+        assert float(rng.getPropertyValue("CharHeight")) == 11.0, word
+
+    # A word keeping Emphasis beside a red italic neighbour must clear the neighbour's colour from the markers.
+    reset_body(doc, ctx, "one two three")
+    whole = find_first(doc, "one two three")
+    whole.setPropertyValue("CharFontName", "DejaVu Sans")
+    whole.setPropertyValue("CharHeight", 11.0)
+    one = find_first(doc, "one ")
+    one.setPropertyValue("CharColor", 0xFF0000)
+    one.setPropertyValue("CharPosture", ITALIC)
+    find_first(doc, "two").setPropertyValue("CharStyleName", "Emphasis")
+    undo_mgr.clear()
+
+    res = tool.execute(tctx, target="search", old_content="two", content="<b>two</b>")
+    assert res.get("status") == "ok", res
+    after_two = find_first(doc, "two")
+    assert after_two.getPropertyValue("CharStyleName") == "Emphasis"
+    assert int(after_two.getPropertyValue("CharColor")) != 0xFF0000
+    assert float(after_two.getPropertyValue("CharWeight")) >= 150.0
+
+    undo_mgr.undo()
+    for word in ("one", "two", "three"):
+        rng = find_first(doc, word)
+        assert rng.getPropertyValue("CharFontName") == "DejaVu Sans", word
+        assert float(rng.getPropertyValue("CharHeight")) == 11.0, word
+
+
+@native_test
+@with_native_doc("writer")
+def test_inline_html_replace_keeps_char_style_look_beside_direct_neighbour_uno(ctx: Any, doc: Any) -> None:
+    """A replaced Emphasis word stays italic when the text after it has the same direct colour and is italic."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    reset_body(doc, ctx, "two three")
+    whole = find_first(doc, "two three")
+    whole.setPropertyValue("CharFontName", "DejaVu Sans")
+    whole.setPropertyValue("CharHeight", 11.0)
+    three = find_first(doc, " three")
+    three.setPropertyValue("CharColor", 0xFF0000)
+    three.setPropertyValue("CharPosture", ITALIC)
+    two = find_first(doc, "two")
+    two.setPropertyValue("CharStyleName", "Emphasis")
+    two.setPropertyValue("CharColor", 0xFF0000)
+
+    res = tool.execute(tctx, target="search", old_content="two", content="<b>two</b>")
+    assert res.get("status") == "ok", res
+    after_two = find_first(doc, "two")
+    assert after_two.getPropertyValue("CharStyleName") == "Emphasis"
+    assert int(after_two.getPropertyValue("CharColor")) == 0xFF0000
+    assert after_two.getPropertyValue("CharPosture") == ITALIC
+
+
+@native_test
+@with_native_doc("writer")
+def test_inline_html_replace_keeps_char_style_and_superscript_uno(ctx: Any, doc: Any) -> None:
+    """Partial inline HTML replace keeps Emphasis character style or superscript for search and selection."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    for target in ("search", "selection"):
+        reset_body(doc, ctx, "one two three")
+        two = find_first(doc, "two")
+        two.setPropertyValue("CharStyleName", "Emphasis")
+        if target == "selection":
+            doc.getCurrentController().select(two)
+            res = tool.execute(tctx, target="selection", content="<b>two</b>")
+        else:
+            res = tool.execute(tctx, target="search", old_content="two", content="<b>two</b>")
+        assert res.get("status") == "ok", f"char_style/{target}: {res}"
+        after_two = find_first(doc, "two")
+        assert after_two.getPropertyValue("CharStyleName") == "Emphasis", target
+        assert after_two.getPropertyValue("CharPosture") == ITALIC, target
+        assert float(after_two.getPropertyValue("CharWeight")) >= 150.0, target
+
+    # Tagged old_content drops the replaced word's Emphasis character style.
+    reset_body(doc, ctx, "one two three")
+    find_first(doc, "two").setPropertyValue("CharStyleName", "Emphasis")
+    res = tool.execute(tctx, target="search", old_content="<em>two</em>", content="<b>two</b>")
+    assert res.get("status") == "ok", res
+    after_two = find_first(doc, "two")
+    assert after_two.getPropertyValue("CharStyleName") == ""
+    assert after_two.getPropertyValue("CharPosture") == SLANT_NONE
+    assert float(after_two.getPropertyValue("CharWeight")) >= 150.0
+
+    for target in ("search", "selection"):
+        reset_body(doc, ctx, "x2 plus y")
+        sup = find_first(doc, "2")
+        sup.setPropertyValue("CharEscapement", 14000)
+        sup.setPropertyValue("CharEscapementHeight", 58)
+        if target == "selection":
+            doc.getCurrentController().select(sup)
+            res = tool.execute(tctx, target="selection", content="<b>2</b>")
+        else:
+            res = tool.execute(tctx, target="search", old_content="2", content="<b>2</b>")
+        assert res.get("status") == "ok", f"super/{target}: {res}"
+        after_sup = find_first(doc, "2")
+        assert int(after_sup.getPropertyValue("CharEscapement")) == 14000, target
+        assert int(after_sup.getPropertyValue("CharEscapementHeight")) == 58, target
+        assert float(after_sup.getPropertyValue("CharWeight")) >= 150.0, target
+
+    # Tagged old_content drops superscript; <sub> overrides superscript on plain old_content.
+    reset_body(doc, ctx, "x2 plus y")
+    sup = find_first(doc, "2")
+    sup.setPropertyValue("CharEscapement", 14000)
+    sup.setPropertyValue("CharEscapementHeight", 58)
+    res = tool.execute(tctx, target="search", old_content="<sup>2</sup>", content="<b>2</b>")
+    assert res.get("status") == "ok", res
+    after_sup = find_first(doc, "2")
+    assert int(after_sup.getPropertyValue("CharEscapement")) == 0
+    assert float(after_sup.getPropertyValue("CharWeight")) >= 150.0
+
+    reset_body(doc, ctx, "x2 plus y")
+    sup = find_first(doc, "2")
+    sup.setPropertyValue("CharEscapement", 14000)
+    sup.setPropertyValue("CharEscapementHeight", 58)
+    res = tool.execute(tctx, target="search", old_content="2", content="<sub>2</sub>")
+    assert res.get("status") == "ok", res
+    assert int(find_first(doc, "2").getPropertyValue("CharEscapement")) < 0
+
+    # A plain word between two subscript runs must stay at baseline (CharAutoEscapement dropped with escapement).
+    reset_body(doc, ctx, "one two three")
+    for needle in ("one ", " three"):
+        nbr = find_first(doc, needle)
+        nbr.setPropertyValue("CharEscapement", -14000)
+        nbr.setPropertyValue("CharEscapementHeight", 58)
+    res = tool.execute(tctx, target="search", old_content="two", content="<b>two</b>")
+    assert res.get("status") == "ok", res
+    after_two = find_first(doc, "two")
+    assert int(after_two.getPropertyValue("CharEscapement")) == 0
+    assert float(after_two.getPropertyValue("CharWeight")) >= 150.0
+
+
 def _docx_host_slice(html: str, old: str, new: str) -> str:
     """Return the host-paragraph slice of a two-paragraph read, with *old* replaced by *new*."""
     edited = html.replace(old, new)

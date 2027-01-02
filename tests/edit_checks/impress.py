@@ -171,6 +171,20 @@ def _add_comment(ctx: Any, page: Any, author: str, text: str) -> None:
     _run_on_vcl_main(ctx, _insert)
 
 
+def _grow_table(ctx: Any, model: Any, rows: int, cols: int) -> None:
+    """Insert rows and columns on the VCL main thread.
+
+    ``TableModel::insertColumns`` and ``insertRows`` (svx/source/table/tablemodel.cxx:587,777)
+    omit SolarMutexGuard; see ``tests/harness/vcl_main.py``.
+    """
+
+    def _insert() -> None:
+        model.getRows().insertByIndex(1, rows)
+        model.getColumns().insertByIndex(1, cols)
+
+    _run_on_vcl_main(ctx, _insert)
+
+
 _SAVE_POS_TOLERANCE = 3
 
 # Batch-read in one XMultiPropertySet::getPropertyValues call per slide/shape/paragraph/portion
@@ -1764,14 +1778,15 @@ def build_basic_impress(ctx: Any, doc: Any) -> None:
     s1.add(tbl)
     tbl.Name = "MetricsTable"
     model = tbl.Model
-    model.getRows().insertByIndex(1, 2)
-    model.getColumns().insertByIndex(1, 2)
+    _grow_table(ctx, model, 2, 2)
     tbl.setPosition(Point(3000, 5000))
     tbl.setSize(Size(21000, 9000))
     for r_idx, row in enumerate((("Region", "Q1", "Q2"), ("North", "10", "12"), ("South", "8", "9"))):
         for c_idx, val in enumerate(row):
             model.getCellByPosition(c_idx, r_idx).setString(val)
-    model.createCursorByRange(model.getCellRangeByPosition(1, 2, 2, 2)).merge()
+    # TableModel::merge / CellCursor::merge omit SolarMutexGuard (svx/source/table/tablemodel.cxx:1043);
+    # see tests/harness/vcl_main.py.
+    _run_on_vcl_main(ctx, lambda: model.createCursorByRange(model.getCellRangeByPosition(1, 2, 2, 2)).merge())
     set_notes_text(s1, "Discuss regional split.")
 
     # Slide 2: picture beside a chart.
@@ -1862,8 +1877,7 @@ def build_basic_draw(ctx: Any, doc: Any) -> None:
     p1.add(tbl)
     tbl.Name = "DrawTable"
     model = tbl.Model
-    model.getRows().insertByIndex(1, 2)
-    model.getColumns().insertByIndex(1, 2)
+    _grow_table(ctx, model, 2, 2)
     tbl.setPosition(Point(2000, 3000))
     tbl.setSize(Size(15000, 9000))
     for r_idx, row in enumerate((("Item", "A", "B"), ("Row1", "1", "2"), ("Row2", "3", "4"))):

@@ -750,3 +750,23 @@ def test_endless_iterator_raises_unsupported_result_type_error(make_iterator: An
 def test_iterator_error_keeps_exception_type() -> None:
     with pytest.raises(ValueError, match="KeyError"):
         to_wire(map(lambda k: {}[k], ["x"]))
+
+
+def test_oversized_list_like_matches_release_without_deal_error() -> None:
+    over = 1_048_577
+    packed_list = to_wire([0] * over)
+    assert is_split_grid(packed_list)
+    assert packed_list["shape"] == [over]
+    assert len(host_unpack_data(packed_list)) == over
+
+    assert to_wire(range(over))["shape"] == [over]
+
+    wide = to_wire([[0] * 18_279])
+    assert is_split_grid(wide)
+    assert wide["shape"] == [1, 18_279]
+    assert len(host_unpack_data(wide)[0]) == 18_279
+
+    np = pytest.importorskip("numpy")
+    arr_wire = to_wire(np.zeros(over, dtype=np.int8))
+    assert is_split_grid(arr_wire)
+    assert arr_wire["shape"] == [over]

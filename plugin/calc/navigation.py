@@ -11,22 +11,33 @@ import re
 import time
 import weakref
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import unquote
 import uno
 from com.sun.star.awt import Point
 
-from plugin.calc.address_utils import MAX_COL, MAX_ROW, format_address, parse_address, qualify_a1, split_sheet_prefix
+from plugin.calc.address_utils import (
+    MAX_COL,
+    MAX_ROW,
+    format_address,
+    parse_address,
+    qualify_a1,
+    split_sheet_prefix,
+    split_sheet_prefix_with_names,
+)
 from plugin.calc.calc_utils import query_interface, resolve_sheet_and_cell
-from plugin.framework.errors import best_effort
+from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.uno_context import uno_same
 from plugin.framework.uno_listeners import BaseMouseListener, BaseStatusListener
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 log = logging.getLogger(__name__)
 
 _XACCESSIBLE_TEXT = "com.sun.star.accessibility.XAccessibleText"
 
-_CELL_HREF_RE = re.compile(r"""href\s*=\s*(["'])(?:cell://|writeragent-cell://)([^"']+)\1""", re.IGNORECASE)
+_CELL_HREF_RE = re.compile(r"""href\s*=\s*(["'])(?:cell://|writeragent-cell://)((?:(?!\1).)+)\1""", re.IGNORECASE)
 WRITERAGENT_CELL_URL_PREFIX = "writeragent-cell://"
 
 _CELL_LINK_LISTENERS: dict[int, Any] = {}
@@ -111,8 +122,35 @@ def _normalize_a1(a1: str) -> tuple[int, int] | None:
     return col, row
 
 
-def normalize_cell_address(raw: str) -> str | None:
-    """Return a canonical cell or range address (``Sheet1.B2``, ``B2``, ``Sheet1.A1:B5``) or *None*."""
+def _parse_normalized_parts(
+    text: str,
+    splitter: Callable[[str], tuple[str | None, str]],
+) -> tuple[str | None, str] | None:
+    sheet, a1 = splitter(text)
+    start, sep, end = a1.partition(":")
+    first = _normalize_a1(start)
+    if first is None:
+        return None
+    addr = format_address(*first)
+    if sep:
+        # A range end may repeat the sheet (Sheet2.A1:Sheet2.B5); the start's sheet wins.
+        last = _normalize_a1(splitter(end)[1])
+        if last is None:
+            return None
+        if last != first:
+            top_left = (min(first[0], last[0]), min(first[1], last[1]))
+            bottom_right = (max(first[0], last[0]), max(first[1], last[1]))
+            addr = f"{format_address(*top_left)}:{format_address(*bottom_right)}"
+    return sheet, addr
+
+
+def normalize_cell_address(raw: str, sheet_names: Sequence[str] | None = None) -> str | None:
+    """Return a canonical cell or range address (``Sheet1.B2``, ``B2``, ``Sheet1.A1:B5``) or *None*.
+
+    When *sheet_names* is given and the plain parser cannot split *raw*
+    (for example unquoted ``Bob's list.B1`` or ``v1.2.B1``), retry with
+    :func:`split_sheet_prefix_with_names` and emit Calc's quoted form.
+    """
     text = raw.strip()
     for prefix in ("cell://", WRITERAGENT_CELL_URL_PREFIX):
         if text.lower().startswith(prefix):
@@ -124,27 +162,18 @@ def normalize_cell_address(raw: str) -> str | None:
             break
     if not text:
         return None
-    sheet, a1 = split_sheet_prefix(text)
-    start, sep, end = a1.partition(":")
-    first = _normalize_a1(start)
-    if first is None:
+    # Try the plain splitter first so ordinary names keep their existing casing
+    # and form; fall back to known sheet names for unquoted apostrophes/dots.
+    parsed = _parse_normalized_parts(text, split_sheet_prefix)
+    if parsed is None and sheet_names:
+        parsed = _parse_normalized_parts(text, lambda ref: split_sheet_prefix_with_names(ref, sheet_names))
+    if parsed is None:
         return None
-    addr = format_address(*first)
-    if sep:
-        # A range end may repeat the sheet (Sheet2.A1:Sheet2.B5); the start's sheet wins.
-        last = _normalize_a1(split_sheet_prefix(end)[1])
-        if last is None:
-            return None
-        if last != first:
-            top_left = (min(first[0], last[0]), min(first[1], last[1]))
-            bottom_right = (max(first[0], last[0]), max(first[1], last[1]))
-            addr = f"{format_address(*top_left)}:{format_address(*bottom_right)}"
+    sheet, addr = parsed
     if sheet is None:
         return addr
     # Keep a plain name plain: link addresses are navigation keys, not formula
-    # text, and the sidebar HTML link regexes in plugin/chatbot/rich_text_paste.py
-    # and _CELL_HREF_RE accept `Sheet Name.B2` but not a quote inside the
-    # address. qualify_a1 quotes many more names (hyphens, a leading digit) for
+    # text. qualify_a1 quotes many more names (hyphens, a leading digit) for
     # formulas, and those names must stay unquoted here; quote only names that
     # would otherwise split (dot/bang/apostrophe) or lose a leading $.
     if sheet.startswith("$") or any(ch in sheet for ch in ".!'"):
@@ -154,7 +183,10 @@ def normalize_cell_address(raw: str) -> str | None:
 
 def navigate_to_cell(doc: Any, address: str) -> bool:
     """Select *address* (a cell, or a whole ``A1:B5`` range) in the Calc document (PyUNO select, not sidebar dispatch)."""
-    normalized = normalize_cell_address(address) or ""
+    normalized = normalize_cell_address(address)
+    if normalized is None:
+        sheet_names = uno_read(lambda: tuple(doc.getSheets().getElementNames()), ())
+        normalized = normalize_cell_address(address, sheet_names) or ""
     head, sep, tail = normalized.rpartition(":") if ":" in split_sheet_prefix(normalized)[1] else (normalized, "", "")
     resolved = resolve_sheet_and_cell(doc, head)
     if not resolved:

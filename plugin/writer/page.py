@@ -1334,6 +1334,17 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
 
         auto_height = kwargs.get("auto_height")
 
+        # Clearing a region that is already off would only turn it on and empty undo
+        # (set_header_footer_auto_height); leave the page style and undo stack alone.
+        if not was_on and not content.strip() and auto_height is None:
+            return {
+                "status": "ok",
+                "style_name": style_name,
+                "region": region,
+                "updated": False,
+                "format": "html",
+            }
+
         # A refused write must not touch the page style first: every page-style write empties the
         # document's undo stack (set_header_footer_auto_height), and the rollback cannot restore it.
         try:

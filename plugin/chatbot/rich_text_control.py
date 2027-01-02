@@ -41,6 +41,7 @@ from plugin.chatbot.rich_text import (
     apply_chat_char_props,
     apply_rich_control_para_margins,
     link_plain_cell_refs,
+    render_calc_cell_refs,
 )
 from plugin.framework.vcl_pumping import focus_preserved, process_events_to_idle
 
@@ -229,13 +230,16 @@ class RichTextChatWidget:
         self._paint_items(session_history_items(session, self._greeting))
 
     def _with_cell_links(self, rows: list[tuple[str, str]]) -> list[tuple[str, str]]:
-        """Auto-link plain cell references in assistant rows for Calc panels."""
+        """Auto-link plain cell refs and resolve ``cell://`` hrefs once for Calc panels."""
         if self.cell_link_sheet_names is None:
             return rows
-        names = self.cell_link_sheet_names()
+        names = tuple(self.cell_link_sheet_names())
         # Only the painted copy changes; _shown and session history keep the
         # model's text so stream diffs still compare against the list.
-        return [(role, link_plain_cell_refs(content, names) if role == "assistant" else content) for role, content in rows]
+        return [
+            (role, render_calc_cell_refs(link_plain_cell_refs(content, names), names) if role == "assistant" else content)
+            for role, content in rows
+        ]
 
     def _paint_items(self, items: list[tuple[str, str]]) -> None:
         """Replace the control with a formatted paint of *items*."""

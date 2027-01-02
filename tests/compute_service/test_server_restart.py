@@ -26,6 +26,15 @@ from typing import Any
 
 import pytest
 
+from compute_service.json_forward import (
+    CellPos,
+    CellResult,
+    CellsResultsReply,
+    CellsResultsRequest,
+    CellsSyncReply,
+    CellsSyncRequest,
+    SetCell,
+)
 from scripts.benchmark_compute_service import ManagedBenchmarkServer
 from tests.harness.compute_mix import (
     HttpSheetTransport,
@@ -38,7 +47,7 @@ from tests.harness.compute_mix import (
     make_real_cell_code,
 )
 from tests.harness.compute_raw_client import parse_base_url
-from tests.harness.compute_sim import SheetClient
+from tests.harness.compute_sim import SheetClient, eval_fake_cell
 from tests.harness.order_runs import COMPUTE_SEED_ENV, kill_live_pids, resolve_seeds
 
 _WORKERS = 3
@@ -240,14 +249,79 @@ def _make_sheet_client(
 
 def _recover_and_check(client: SheetClient, wb: str) -> None:
     deadline = time.monotonic() + _QUIET_LIMIT_SEC
-    sent = client.send_recovery_run()
+
+    def _send() -> bool:
+        # A full resend omits code for cells still awaiting late code, so flush them before
+        # running or the recovery pass leaves them without code (status='skipped').
+        return client.send_late() and client.send_recovery_run()
+
+    sent = _send()
     while not sent and time.monotonic() < deadline:
         time.sleep(0.1)
-        sent = client.send_recovery_run()
+        sent = _send()
     assert sent, f"{wb}: recovery run was never accepted within {_QUIET_LIMIT_SEC:.1f}s"
     while not client.poll_once(drop_reply=False):
         assert time.monotonic() < deadline, f"{wb}: did not go quiet within {_QUIET_LIMIT_SEC:.1f}s"
     client.check_matches_plain_run()
+
+
+def test_recover_and_check_flushes_late_code_before_recovery_run() -> None:
+    """Late code announced before shutdown is retried and resent before the recovery run."""
+
+    class _ScriptedTransport:
+        def __init__(self) -> None:
+            self.reqs: list[CellsSyncRequest] = []
+            self.dropped_late = False
+            self.sent_code: dict[CellPos, str] = {}
+
+        def sync(self, req: CellsSyncRequest) -> CellsSyncReply | None:
+            self.reqs.append(req)
+            if not self.dropped_late and req.ops:
+                self.dropped_late = True
+                return None
+            for op in req.ops:
+                if isinstance(op, SetCell):
+                    self.sent_code[op.cell] = op.code
+            return {"status": "ok", "pass_id": 2 if req.run else 1, "started": req.run, "missing": []}
+
+        def results(self, req: CellsResultsRequest, *, drop_reply: bool = False) -> CellsResultsReply | None:
+            del req, drop_reply
+            items: list[CellResult] = [
+                {
+                    "seq": seq,
+                    "pass_id": 2,
+                    "cell": list(pos),
+                    "status": "ok",
+                    "result": eval_fake_cell(self.sent_code[pos], None, None, {}),
+                }
+                for seq, pos in enumerate(sorted(self.sent_code), start=1)
+            ]
+            return {"status": "ok", "pass_id": 2, "running": False, "results": items}
+
+    transport = _ScriptedTransport()
+    client = SheetClient(
+        lambda _n, _kind: 0,
+        time.monotonic,
+        transport,
+        threading.Lock(),
+        allow_transport_retry=True,
+        fast_quiet=True,
+    )
+    with client.lock:
+        client.announce_late_locked()
+    (pos,) = tuple(client.cells)
+
+    _recover_and_check(client, "wb-test")
+
+    assert transport.sent_code == {pos: client.cells[pos].code}
+    assert len(transport.reqs) == 4
+    # reqs[1] is the dropped late send; reqs[2] is the retry full resend carrying the cell's code
+    # before reqs[3] runs recovery.
+    assert transport.reqs[1].partial and any(isinstance(op, SetCell) and op.cell == pos for op in transport.reqs[1].ops)
+    assert not transport.reqs[2].partial and any(
+        isinstance(op, SetCell) and op.cell == pos for op in transport.reqs[2].ops
+    )
+    assert transport.reqs[3].run and transport.reqs[3].ops == ()
 
 
 @pytest.mark.slow

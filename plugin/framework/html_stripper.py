@@ -98,6 +98,9 @@ class _Tag(NamedTuple):
     is_real: bool
 
 
+_COMMENT_TAG = _Tag(name="", is_close=False, is_empty=False, is_real=True)
+
+
 def _is_tag_start(ch: str) -> bool:
     """Character after ``<`` that can open a tag: a letter, ``/``, ``!``, or ``?``."""
     return ch.isalpha() or ch in "/!?"
@@ -180,6 +183,16 @@ def _scan_markup(
             if char == "<":
                 if run_start < i - 1:
                     yield text[run_start : i - 1], None
+                # Treat closed HTML comments (including <!--> and <!--->) as one opaque token
+                # so inner '<', '>', quotes, or length past _TAG_BUFFER_LIMIT do not split them
+                # into prose; matches HTMLParser::GetNextToken (svtools/source/svhtml/parhtml.cxx).
+                if text.startswith("<!--", i - 1):
+                    end = text.find("-->", i + 1)
+                    if end != -1:
+                        comment_end = end + 3
+                        yield text[i - 1 : comment_end], _COMMENT_TAG
+                        i = run_start = comment_end
+                        continue
                 tag_buf = "<"
                 skipped = 0
             continue
@@ -198,7 +211,11 @@ def _scan_markup(
                 i = end
             else:
                 tag_buf += char
-                quote = char
+                if _tag_rejected(tag_buf, skipped):
+                    yield tag_buf, None
+                    tag_buf, skipped, run_start = "", 0, i
+                else:
+                    quote = char
         elif char == "<":
             yield tag_buf, None
             tag_buf = "<"
@@ -255,6 +272,22 @@ def mask_prose_angle_brackets(text: str) -> str:
     return _rewrite_prose_angle_brackets(text, "_", "_")
 
 
+def strip_html_comments_and_raw_bodies(text: str) -> str:
+    """Drop HTML comments whole and drop ``<script>`` / ``<style>`` element bodies.
+
+    Keeps the ``<script>`` / ``<style>`` tags themselves so ``content_adds_nothing``
+    still sees that markup was present (otherwise ``"  <script>x</script>  "``
+    would collapse to bare spaces and count as text).
+    """
+    if not text or "<" not in text:
+        return text
+    return "".join(
+        run
+        for run, tag in _scan_markup(text, _SEARCH_DISCARD_TAGS)
+        if tag is not _COMMENT_TAG
+    )
+
+
 class StreamingHTMLStripper:
     """Stateful, stream-friendly HTML tag stripper.
 
@@ -275,8 +308,6 @@ class StreamingHTMLStripper:
     # Body held until the close tag, a blank line, or _DISCARD_BODY_LIMIT.
     _discard_body: str
     _entity_tail: str
-    # Set when a completed buffer was a real tag. Detection reuses this machine.
-    dropped_real_tag: bool
 
     def __init__(self) -> None:
         self.tag_buffer = ""
@@ -286,7 +317,6 @@ class StreamingHTMLStripper:
         self._discard_until = ""
         self._discard_body = ""
         self._entity_tail = ""
-        self.dropped_real_tag = False
 
     def _release_tag_buffer(self, out: list[str], *, force_emit: bool) -> None:
         """Stop buffering a tag. Emit unless we are discarding element text."""
@@ -317,8 +347,6 @@ class StreamingHTMLStripper:
         self.tag_buffer = ""
         self._skipped = 0
         self._exempt_quote = False
-        if tag.is_real:
-            self.dropped_real_tag = True
         if self._discard_until:
             if tag.is_real and tag.is_close and tag.name == self._discard_until:
                 self._discard_until = ""
@@ -433,16 +461,15 @@ class StreamingHTMLStripper:
 
 
 def text_has_real_html_tag(text: str) -> bool:
-    """True when *text* contains a tag :func:`strip_html_tags` would remove.
+    """True when *text* contains a real HTML tag, comment, or declaration.
 
-    Same machine as the live stream, so a generic token the stripper keeps
-    is not reported as HTML left in the hidden document.
+    Uses :func:`_scan_markup` so generic tokens such as ``List<String>`` are
+    not reported as HTML, while unclosed comments and ``<!-->`` do not hide
+    tags that follow them.
     """
     if not text or "<" not in text:
         return False
-    stripper = StreamingHTMLStripper()
-    stripper.feed(text)
-    return stripper.dropped_real_tag
+    return any(tag is not None and tag.is_real for _run, tag in _scan_markup(text))
 
 
 # Crude regex strip for short, trusted fragments (labels, anchors, our own export output);
