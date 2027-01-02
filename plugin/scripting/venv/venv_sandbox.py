@@ -63,7 +63,12 @@ from plugin.scripting.payload_codec import (
 from plugin.scripting.calc_range import materialize_inputs
 from plugin.scripting.excel_xl import make_xl
 from plugin.scripting.named_scripts import named_scripts_for
-from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image_payload, to_wire
+from plugin.scripting.venv.to_wire import (
+    UnsupportedResultTypeError,
+    WireConversionError,
+    plot_image_payload,
+    to_wire,
+)
 from plugin.scripting.venv import optional_import
 from plugin.contrib.compiled_python_executor.executor import SandboxExecutor, format_user_traceback
 from plugin.contrib.compiled_python_executor._validate import refused_import
@@ -901,20 +906,9 @@ def _arm_alarm(executor: SandboxExecutor, deadline: float, timeout_sec: int) -> 
     return None
 
 
-_PLAIN_WIRE_MESSAGE_PREFIXES = (
-    "A cell can't show ",
-    "Result is too deeply nested",
-    "Reading the ",
-    "numpy.timedelta64 value ",
-    "numpy.clongdouble cannot cross",
-)
-
-
 def _format_conversion_error(exc: Exception, message: str) -> str:
     """Include the exception type unless *exc* already carries a plain wire message."""
-    if isinstance(exc, UnsupportedResultTypeError) or (
-        type(exc) is ValueError and message.startswith(_PLAIN_WIRE_MESSAGE_PREFIXES)
-    ):
+    if isinstance(exc, (UnsupportedResultTypeError, WireConversionError)):
         return message
     exc_type = type(exc).__name__
     return f"{exc_type}: {message}" if message and message != exc_type else exc_type
@@ -1664,7 +1658,7 @@ def _run_on_executor(
                 if not isinstance(e, UnsupportedResultTypeError):
                     log.exception(
                         "venv_sandbox result conversion failed for value %s",
-                        describe_wire_value(result),
+                        type(result).__name__,
                     )
                 err_code, message = _format_base_exception(executor, e, deadline, timeout_sec)
                 user_tb = ""

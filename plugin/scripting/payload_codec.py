@@ -392,21 +392,25 @@ SPLIT_GRID_WIRE_DTYPE = "float64"
 _FLOAT64_BYTES = 8
 
 
-def _deal_product_grid_ok(grid: object) -> bool:
-    """Deal domain for live Calc→worker pack.
+# Contract domain cap only; the limit users meet on results is the IPC frame size.
+PACK_DIM_CAP = 1 << 31
 
-    Caps at Calc sheet bounds. 1D length uses the row cap; each 2D row uses
-    the column cap. Jagged rows are in domain; flatten raises ValueError.
+
+def _deal_product_grid_ok(grid: object) -> bool:
+    """Deal domain for packed grids.
+
+    Uses ``PACK_DIM_CAP`` (a contract domain, not a Calc sheet limit).
+    Jagged rows are in domain; flatten raises ValueError.
     """
     if not isinstance(grid, (list, tuple)):
         return False
-    if len(grid) > DEAL_MAX_ROW_INDEX + 1:
+    if len(grid) > PACK_DIM_CAP:
         return False
     if len(grid) == 0:
         return True
     first = grid[0]
     if isinstance(first, (list, tuple)):
-        max_cols = DEAL_MAX_COL_INDEX + 1
+        max_cols = PACK_DIM_CAP
         for row in grid:
             if not isinstance(row, (list, tuple)) or len(row) > max_cols:
                 return False
@@ -767,25 +771,19 @@ def _uniform_column_kind(kinds: list[str]) -> str | None:
     return first if all(k == first for k in kinds) else None
 
 
-def _envelope_column_kinds_unchecked(envelope: dict[str, Any], *, ncols: int) -> list[str]:
-    """Per-column unpack kinds from wire ``column_kinds`` without the Calc-width deal pre."""
+@deal.pre(
+    lambda envelope, *_unused, ncols=0, **__: _deal_wire_dict_ok(envelope)
+    and isinstance(ncols, int)
+    # Same contract domain as _deal_product_grid_ok (pack), so every width pack accepts is in domain here.
+    and 0 <= ncols <= PACK_DIM_CAP
+)
+def envelope_column_kinds(envelope: dict[str, Any], *, ncols: int) -> list[str]:
+    """Per-column unpack kinds from wire ``column_kinds``."""
     # crosshair: off
     kinds = envelope.get("column_kinds")
     if isinstance(kinds, list) and len(kinds) == ncols:
         return ["int" if k == "int" else ("bool" if k == "bool" else "float") for k in kinds]
     return ["float"] * ncols
-
-
-@deal.pre(
-    lambda envelope, *_unused, ncols=0, **__: _deal_wire_dict_ok(envelope)
-    and isinstance(ncols, int)
-    # Same Calc column cap as _deal_product_grid_ok (pack), so every width pack accepts is in domain here.
-    and 0 <= ncols <= DEAL_MAX_COL_INDEX + 1
-)
-def envelope_column_kinds(envelope: dict[str, Any], *, ncols: int) -> list[str]:
-    """Per-column unpack kinds from wire ``column_kinds``."""
-    # crosshair: off
-    return _envelope_column_kinds_unchecked(envelope, ncols=ncols)
 
 
 def _apply_column_kinds_to_ndarray(arr: Any, *, uniform: str | None) -> Any:
@@ -885,15 +883,15 @@ _SHAPE_DIM_CAP = DEAL_MAX_ROW_INDEX + 1
 def _deal_shape_ok(shape: object) -> bool:
     """Tuple shape domain. Rank follows DEAL_MAX_SHAPE_RANK (4 pytest, 2 CrossHair).
 
-    Dim cap is _SHAPE_DIM_CAP: DEAL_MAX_ROW_INDEX + 1, the cells in one Calc
-    column (1_048_576). The CrossHair runner rebinds _SHAPE_DIM_CAP to a small
-    value (_patch_payload_codec in scripts/crosshair_domains.py), so do not
-    branch inside the @deal.pre lambda.
+    Dim cap is ``PACK_DIM_CAP``, a contract domain only; the limit users meet
+    is the IPC frame size. The CrossHair runner rebinds ``PACK_DIM_CAP`` to a
+    small value (_patch_payload_codec in scripts/crosshair_domains.py), so do
+    not branch inside the @deal.pre lambda.
     """
     return (
         isinstance(shape, tuple)
         and len(shape) <= DEAL_MAX_SHAPE_RANK
-        and all(isinstance(d, int) and 0 <= d <= _SHAPE_DIM_CAP for d in shape)
+        and all(isinstance(d, int) and 0 <= d <= PACK_DIM_CAP for d in shape)
     )
 
 
@@ -920,28 +918,6 @@ def _deal_force_min_cells_ok(min_cells: object, force: object) -> bool:
     )
 
 
-def _should_use_binary_envelope(
-    shape: tuple[int, ...],
-    *,
-    min_cells: int = BINARY_MIN_CELLS,
-    force: ForceBinary = "auto",
-) -> bool:
-    """Binary-envelope threshold check without the finite dev-only deal domain caps."""
-    if force == "always":
-        return True
-    if force == "never":
-        return False
-    # ``bool(shape)`` on a CrossHair symbolic tuple returns SymbolicBool;
-    # Python's ``and`` then TypeErrors (``__bool__`` must return bool).
-    # Empty tuple is still False via len; keep this FQN on.
-    if len(shape) == 0:
-        return False
-    n = 1
-    for d in shape:
-        n *= d
-    return n >= min_cells
-
-
 @deal.pre(lambda shape, *_unused, **__: _deal_shape_ok(shape))
 @deal.pre(
     lambda shape, *_unused, min_cells=BINARY_MIN_CELLS, force="auto", **__: _deal_force_min_cells_ok(
@@ -959,7 +935,14 @@ def should_use_binary_envelope(
     force: ForceBinary = "auto",
 ) -> bool:
     """Return True if policy says pack data as split_grid instead of JSON lists."""
-    return _should_use_binary_envelope(shape, min_cells=min_cells, force=force)
+    if force == "always":
+        return True
+    if force == "never":
+        return False
+    # ``bool(shape)`` on a CrossHair symbolic tuple returns SymbolicBool;
+    # Python's ``and`` then TypeErrors (``__bool__`` must return bool).
+    # Empty tuple is still False via len; keep this FQN on.
+    return len(shape) > 0 and cell_count(shape) >= min_cells
 
 
 def _is_numeric_coercible_impl(value: Any) -> bool:
@@ -1049,8 +1032,10 @@ def wire_cell_count(data: Any, *, _depth: int = 0) -> int:
     return len(data)
 
 
-def _grid_from_nested_list_unchecked(grid: list[Any] | list[list[Any]]) -> list[Any] | list[list[Any]]:
-    """Normalize to flat or 2D Python lists without the Calc-sheet deal pre."""
+@deal.pre(lambda grid: isinstance(grid, list) and _deal_product_grid_ok(grid))
+@deal.post(lambda result: isinstance(result, list))
+def grid_from_nested_list(grid: list[Any] | list[list[Any]]) -> list[Any] | list[list[Any]]:
+    """Normalize to flat or 2D Python lists for small grids (below BINARY_MIN_CELLS) or non-split_grid results."""
     # crosshair: off
     if len(grid) == 0:
         return []
@@ -1058,14 +1043,6 @@ def _grid_from_nested_list_unchecked(grid: list[Any] | list[list[Any]]) -> list[
         # Copy cells unchanged. Do not rewrite NaN or None on this list path.
         return [list(row) for row in grid]
     return list(grid)
-
-
-@deal.pre(lambda grid: isinstance(grid, list) and _deal_product_grid_ok(grid))
-@deal.post(lambda result: isinstance(result, list))
-def grid_from_nested_list(grid: list[Any] | list[list[Any]]) -> list[Any] | list[list[Any]]:
-    """Normalize to flat or 2D Python lists for small grids (below BINARY_MIN_CELLS) or non-split_grid results."""
-    # crosshair: off
-    return _grid_from_nested_list_unchecked(grid)
 
 
 def _flatten_update_column_state(column_states: list[int], c: int, val: Any) -> None:
@@ -1298,10 +1275,19 @@ def _iter_split_grid_cells(
         yield 0, idx, val
 
 
-def _flatten_grid_to_components_unchecked(
+@deal.pre(lambda grid: _deal_product_grid_ok(grid))
+@deal.post(lambda *a, result=_DEAL_RETURN, **k: (r := _deal_return(*a, result=result)) is not None and isinstance(r, tuple) and len(r) == 4 and isinstance(r[0], array.array) and isinstance(r[1], dict) and isinstance(r[2], list) and isinstance(r[3], list))
+@deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: (r := _deal_return(*a, result=result)) is not None and (not grid) == (len(r[0]) == 0 and r[1] == {} and r[2] == [] and r[3] == [0]))
+@deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: all(isinstance(key, int) for key in _deal_return(*a, result=result)[1].keys()))
+@deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: (r := _deal_return(*a, result=result)) is not None and len(r[2]) == (0 if not grid else (r[3][1] if len(r[3]) == 2 else 1)))
+@deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: all(isinstance(v, str) for v in _deal_return(*a, result=result)[1].values()))
+@deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: all(kind in ("int", "float", "bool") for kind in _deal_return(*a, result=result)[2]))
+@deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: (r := _deal_return(*a, result=result)) is not None and ((not grid) or len(r[0]) == (r[3][0] * r[3][1] if len(r[3]) == 2 else r[3][0])))
+@deal.raises(ValueError)
+def _flatten_grid_to_components(
     grid: list[Any] | list[list[Any]]
 ) -> tuple[array.array[float], dict[int, str], list[str], list[int]]:
-    """Flatten 1D/2D grid to float64 array, strings dict, column kinds, and shape (no deal pre)."""
+    """Flatten 1D/2D grid to float64 array, strings dict, column kinds, and shape."""
     # crosshair: off
     if not grid:
         return array.array("d"), {}, [], [0]
@@ -1455,51 +1441,6 @@ def _flatten_grid_to_components_unchecked(
 
 
 @deal.pre(lambda grid: _deal_product_grid_ok(grid))
-@deal.post(lambda *a, result=_DEAL_RETURN, **k: (r := _deal_return(*a, result=result)) is not None and isinstance(r, tuple) and len(r) == 4 and isinstance(r[0], array.array) and isinstance(r[1], dict) and isinstance(r[2], list) and isinstance(r[3], list))
-@deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: (r := _deal_return(*a, result=result)) is not None and (not grid) == (len(r[0]) == 0 and r[1] == {} and r[2] == [] and r[3] == [0]))
-@deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: all(isinstance(key, int) for key in _deal_return(*a, result=result)[1].keys()))
-@deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: (r := _deal_return(*a, result=result)) is not None and len(r[2]) == (0 if not grid else (r[3][1] if len(r[3]) == 2 else 1)))
-@deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: all(isinstance(v, str) for v in _deal_return(*a, result=result)[1].values()))
-@deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: all(kind in ("int", "float", "bool") for kind in _deal_return(*a, result=result)[2]))
-@deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: (r := _deal_return(*a, result=result)) is not None and ((not grid) or len(r[0]) == (r[3][0] * r[3][1] if len(r[3]) == 2 else r[3][0])))
-@deal.raises(ValueError)
-def _flatten_grid_to_components(
-    grid: list[Any] | list[list[Any]]
-) -> tuple[array.array[float], dict[int, str], list[str], list[int]]:
-    """Flatten 1D/2D grid to float64 array, strings dict, column kinds, and shape."""
-    # crosshair: off
-    return _flatten_grid_to_components_unchecked(grid)
-
-
-def _host_pack_split_grid_unchecked(
-    grid: list[Any] | list[list[Any]],
-) -> dict[str, Any]:
-    """Pack a 1D/2D grid as split_grid without the Calc-sheet deal pre."""
-    # crosshair: off
-    buf, strings, column_kinds, shape = _flatten_grid_to_components_unchecked(grid)
-
-    envelope: dict[str, Any] = {
-        "__wa_payload__": PAYLOAD_SPLIT_GRID,
-        "dtype": SPLIT_GRID_WIRE_DTYPE,
-        "column_kinds": column_kinds,
-        "shape": shape,
-        "strings": strings,
-        "buffer": buf.tobytes(),
-    }
-
-    log.debug(
-        "payload_codec host_pack split_grid column_kinds=%s shape=%s cells=%s strings=%s raw_bytes=%s",
-        column_kinds,
-        shape,
-        len(buf),
-        len(strings),
-        len(envelope["buffer"]),
-    )
-
-    return envelope
-
-
-@deal.pre(lambda grid: _deal_product_grid_ok(grid))
 @deal.post(lambda *a, result=_DEAL_RETURN, **k: isinstance(_deal_return(*a, result=result), dict))
 @deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: _deal_return(*a, result=result).get("__wa_payload__") == PAYLOAD_SPLIT_GRID)
 @deal.ensure(lambda grid, *a, result=_DEAL_RETURN, **k: _deal_return(*a, result=result).get("dtype") == SPLIT_GRID_WIRE_DTYPE)
@@ -1521,7 +1462,27 @@ def host_pack_split_grid(
     A separate sparse dictionary mapping flat cell indexes to their string value is passed in parallel.
     """
     # crosshair: off
-    return _host_pack_split_grid_unchecked(grid)
+    buf, strings, column_kinds, shape = _flatten_grid_to_components(grid)
+
+    envelope: dict[str, Any] = {
+        "__wa_payload__": PAYLOAD_SPLIT_GRID,
+        "dtype": SPLIT_GRID_WIRE_DTYPE,
+        "column_kinds": column_kinds,
+        "shape": shape,
+        "strings": strings,
+        "buffer": buf.tobytes(),
+    }
+
+    log.debug(
+        "payload_codec host_pack split_grid column_kinds=%s shape=%s cells=%s strings=%s raw_bytes=%s",
+        column_kinds,
+        shape,
+        len(buf),
+        len(strings),
+        len(envelope["buffer"]),
+    )
+
+    return envelope
 
 
 @deal.pre(lambda grid, *_unused, **__: _deal_product_grid_ok(grid))
@@ -1699,7 +1660,7 @@ def host_unpack_split_grid(envelope: dict[str, Any]) -> list[Any] | list[list[An
     # Production wire is length-prefixed Pickle5 carrying split_grid (or nested lists for < BINARY_MIN_CELLS).
     strings = _validate_split_grid_strings(envelope, expected_cells)
     # Uniform kind is needed only on the empty-strings fast path, so it is not computed for a mixed grid.
-    uniform = None if strings else _uniform_column_kind(_envelope_column_kinds_unchecked(envelope, ncols=ncols))
+    uniform = None if strings else _uniform_column_kind(envelope_column_kinds(envelope, ncols=ncols))
 
     flat_list: list[Any]
     if uniform is not None:
@@ -1715,7 +1676,7 @@ def host_unpack_split_grid(envelope: dict[str, Any]) -> list[Any] | list[list[An
             # Python None only comes from the strings map for genuine text/None cells.
             flat_list = list(buf)
     else:
-        column_kinds = _envelope_column_kinds_unchecked(envelope, ncols=ncols)
+        column_kinds = envelope_column_kinds(envelope, ncols=ncols)
         # Index the kind in the cell loop; a per-cell kind list would allocate
         # one Python object per cell only to throw it away.
         flat_list = [
@@ -2052,7 +2013,7 @@ def _child_pack_result(
             if (
                 result.ndim in (1, 2)
                 and is_numeric_wire_kind(kind)
-                and _should_use_binary_envelope(shape, min_cells=min_cells, force=force)
+                and should_use_binary_envelope(shape, min_cells=min_cells, force=force)
             ):
                 return child_pack_split_grid(result)
             # Recurse on tolist() so the list path (grid_from_nested_list)
@@ -2110,11 +2071,11 @@ def _child_pack_result(
         else:
             grid = list(result)
             grid_shape = (len(grid),)
-        # Use the unchecked helpers so dev builds (deal active) match release
-        # builds, which strip @deal.* and bound results only by the IPC frame limit.
-        if _should_use_binary_envelope(grid_shape, min_cells=min_cells, force=force):
-            return _host_pack_split_grid_unchecked(grid)
-        out = _grid_from_nested_list_unchecked(grid)
+        if should_use_binary_envelope(grid_shape, min_cells=min_cells, force=force):
+            # host_pack_split_grid is the stdlib grid packer that both the host
+            # (host_pack_data) and the venv use.
+            return host_pack_split_grid(grid)
+        out = grid_from_nested_list(grid)
         if log.isEnabledFor(logging.DEBUG):
             log.debug("payload_codec child_pack json_list egress %s", describe_wire_value(out))
         return out

@@ -15,13 +15,13 @@ from hypothesis import strategies as st
 
 import deal
 from plugin.framework.deal_shim import (
-    DEAL_MAX_COL_INDEX,
     DEAL_MAX_ROW_INDEX,
     DEAL_MAX_SHAPE_DIM,
     DEAL_MAX_SHAPE_RANK,
     DEAL_MAX_SOURCE,
 )
 from plugin.scripting.payload_codec import (
+    PACK_DIM_CAP,
     PAYLOAD_CALC_RANGE,
     PAYLOAD_DATAFRAME,
     PAYLOAD_IMAGE,
@@ -84,7 +84,7 @@ def test_cell_count_overflow_pre_fails_closed() -> None:
     # Shape dims follow Calc row bound (AFC (300, 1) must pass), not SHAPE_DIM.
     assert cell_count((300, 1)) == 300
     with pytest.raises(deal.PreContractError):
-        cell_count((DEAL_MAX_ROW_INDEX + 2,))
+        cell_count((PACK_DIM_CAP + 1,))
     with pytest.raises(deal.PreContractError):
         cell_count(tuple([1] * (DEAL_MAX_SHAPE_RANK + 1)))
     # min_cells is a cell-count threshold, not a shape side. SHAPE_DIM+1 and
@@ -94,17 +94,17 @@ def test_cell_count_overflow_pre_fails_closed() -> None:
     assert host_pack_data([[1.0]], min_cells=1000) == [[1.0]]
     with pytest.raises(deal.PreContractError):
         should_use_binary_envelope((1,), min_cells=DEAL_MAX_ROW_INDEX + 2)
-    # Product grid uses sheet bounds; SHAPE_DIM+1 stays legal (Population A1:H1517).
+    # Product grid uses PACK_DIM_CAP; SHAPE_DIM+1 stays legal (Population A1:H1517).
     assert is_numeric_grid([0] * (DEAL_MAX_SHAPE_DIM + 1)) is True
     assert is_numeric_grid([[0] * (DEAL_MAX_SHAPE_DIM + 1)]) is True
 
     class _OverRow(list):
         def __len__(self) -> int:
-            return DEAL_MAX_ROW_INDEX + 2
+            return PACK_DIM_CAP + 1
 
     class _OverCol(list):
         def __len__(self) -> int:
-            return DEAL_MAX_COL_INDEX + 2
+            return PACK_DIM_CAP + 1
 
     with pytest.raises(deal.PreContractError):
         is_numeric_grid(_OverRow([0]))

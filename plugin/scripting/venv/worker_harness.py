@@ -311,15 +311,9 @@ def main() -> None:
         response["id"] = req_id
         try:
             write_child_ipc_frame(stdout, response)
-        except IpcPayloadSizeError as e:
-            err_response = {"id": req_id, **error_result(message=str(e))}
-            try:
-                write_child_ipc_frame(stdout, err_response)
-            except Exception:
-                log.exception("Failed to write capped error frame for request id=%s", req_id)
-                break
         except Exception as e:
-            err_response = {"id": req_id, **error_result(message=f"Pickle serialization failed: {e}")}
+            msg = str(e) if isinstance(e, IpcPayloadSizeError) else f"Pickle serialization failed: {e}"
+            err_response = {"id": req_id, **error_result(message=msg)}
             try:
                 write_child_ipc_frame(stdout, err_response)
             except Exception:

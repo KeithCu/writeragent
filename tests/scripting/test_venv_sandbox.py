@@ -3234,8 +3234,30 @@ print(json.dumps({"np_first": np_first, "np_second": np_second, "sk_first": sk_f
             None,
             True,
         ),
+        (
+            "class E(dict):\n    def __repr__(self):\n        raise RuntimeError('r')\n    def items(self):\n        raise RuntimeError('i')\n[E(a=1)]",
+            "RuntimeError: i",
+            "<sandbox>",
+            True,
+        ),
+        (
+            "class D(dict):\n    def items(self):\n        raise ValueError('Reading the rates')\nD(a=1)",
+            "ValueError: Reading the rates",
+            "<sandbox>",
+            True,
+        ),
     ],
-    ids=["unsupported", "snan", "empty_runtime", "keyerror", "import_hint", "map_div0", "mathtext_plot"],
+    ids=[
+        "unsupported",
+        "snan",
+        "empty_runtime",
+        "keyerror",
+        "import_hint",
+        "map_div0",
+        "mathtext_plot",
+        "broken_repr",
+        "user_prefix_collision",
+    ],
 )
 def test_conversion_error_omits_internal_traceback_and_keeps_log(
     code: str,
