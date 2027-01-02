@@ -752,6 +752,39 @@ def test_named_range_identity_qualified_missing_does_not_fall_back_to_global():
     assert "No named range or database range named 'Actuals.SalesData'" in str(exc_info.value)
 
 
+def test_named_range_identity_apostrophe_and_dotted_sheet_prefix():
+    bobs_addr = _fake_addr(1, 0, 2, 3)
+    dotted_addr = _fake_addr(0, 1, 1, 2)
+    global_addr = _fake_addr(0, 0, 0, 0)
+    bobs_nr = _fake_named_range(bobs_addr, sheet_idx=1)
+    dotted_nr = _fake_named_range(dotted_addr, sheet_idx=2)
+    global_nr = _fake_named_range(global_addr, sheet_idx=0)
+    sheets_dict = {
+        "Sheet1": _fake_sheet("Sheet1"),
+        "Bob's list": _fake_sheet("Bob's list", addr=bobs_addr, named_ranges=_named_container({"MyName": bobs_nr})),
+        "v1.2": _fake_sheet("v1.2", addr=dotted_addr, named_ranges=_named_container({"MyName": dotted_nr})),
+    }
+    sheet_names = tuple(sheets_dict)
+    sheets_obj = SimpleNamespace(
+        hasByName=lambda name: name in sheets_dict,
+        getByName=lambda name: sheets_dict[name],
+        getByIndex=lambda idx: sheets_dict[sheet_names[idx]],
+        getElementNames=lambda: sheet_names,
+        getCount=lambda: len(sheet_names),
+    )
+    db_addr = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=1, EndRow=1)
+    db_range = SimpleNamespace(getDataArea=lambda: db_addr, getReferredCells=lambda: None)
+    model = _fake_model(
+        sheets=sheets_obj,
+        named_ranges=_named_container({"MyName": global_nr}),
+        database_ranges=_named_container({"MyDB": db_range}),
+    )
+    assert resolve_table_source_a1(model, parse_table_source_spec({"named_range": "Bob's list.MyName"})) == "'Bob''s list'.B1:C4"
+    assert resolve_table_source_a1(model, parse_table_source_spec({"named_range": "v1.2.MyName"})) == "'v1.2'.A2:B3"
+    assert resolve_table_source_a1(model, parse_table_source_spec({"named_range": "MyName"})) == "Sheet1.A1"
+    assert resolve_table_source_a1(model, parse_table_source_spec({"named_range": "MyDB"})) == "Sheet1.A1:B2"
+
+
 def test_frozen_range_identity_is_not_used_range():
     addr = _fake_addr(2, 4, 3, 5)
     model = _fake_model(sheets=_fake_sheets(names=("Actuals",), addr=addr))
