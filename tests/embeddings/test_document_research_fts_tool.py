@@ -15,9 +15,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.doc.document_research import DOC_READ_STOPPED_MSG
+from plugin.doc.document_research_grep import DEFAULT_GREP_MAX_FILES
 from plugin.embeddings.document_research_fts_tool import SearchNearbyFiles
 from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
-from plugin.framework.send_cancellation import SendCancellation
+from plugin.framework.errors import ToolExecutionError
+from plugin.framework.send_cancellation import SendCancellation, SendCancelled
 
 _UNSET = object()
 
@@ -385,3 +387,89 @@ def test_search_nearby_files_valid_subset_on_empty_index_is_indexing():
     assert result["status"] == "indexing"
     env.rpc.assert_not_called()
     env.wakeup.assert_called_once()
+
+
+def test_search_nearby_files_worker_cancelled_is_user_stopped():
+    tool = SearchNearbyFiles()
+    with _patched_fts_env(
+        hybrid_kwargs={"side_effect": ToolExecutionError("Python worker stopped by user", code="CANCELLED")},
+    ):
+        result = tool.execute(_ctx(), query="budget")
+    assert result["status"] == "error"
+    assert result["code"] == "USER_STOPPED"
+    assert result["message"] == DOC_READ_STOPPED_MSG
+
+
+def test_search_nearby_files_listing_send_cancelled_is_user_stopped():
+    tool = SearchNearbyFiles()
+    with _patched_fts_env(hybrid_kwargs={"return_value": {"hits": []}}):
+        with patch("plugin.doc.document_research.resolve_listing_state", side_effect=SendCancelled()):
+            result = tool.execute(_ctx(), query="budget")
+    assert result["status"] == "error"
+    assert result["code"] == "USER_STOPPED"
+    assert result["message"] == DOC_READ_STOPPED_MSG
+
+
+def test_search_nearby_files_wakeup_send_cancelled_is_user_stopped():
+    tool = SearchNearbyFiles()
+
+    def _cancel_wakeup(fn, *args, **kwargs):
+        raise SendCancelled()
+
+    with _patched_fts_env(
+        is_current=False,
+        main_call_side_effect=_cancel_wakeup,
+        hybrid_kwargs={"return_value": {"hits": []}},
+    ):
+        result = tool.execute(_ctx(), query="budget")
+    assert result["status"] == "error"
+    assert result["code"] == "USER_STOPPED"
+    assert result["message"] == DOC_READ_STOPPED_MSG
+
+
+def test_search_nearby_files_passes_cancel_to_grep_candidates():
+    tool = SearchNearbyFiles()
+    ctx = _ctx()
+    scope = SendCancellation()
+    ctx.send_cancellation = scope
+    grep_return = ([{"url": "file:///tmp/folder/notes.odt", "path": "/tmp/folder/notes.odt"}], False, None)
+    with _patched_fts_env(hybrid_kwargs={"return_value": {"hits": []}}) as env:
+        with patch(
+            "plugin.doc.document_research_grep.resolve_grep_candidates",
+            return_value=grep_return,
+        ) as grep_mock:
+            result = tool.execute(ctx, query="test", file_subset="notes.odt")
+    assert result["status"] == "ok"
+    grep_mock.assert_called_once()
+    assert grep_mock.call_args.kwargs["cancel"] is scope
+    env.rpc.assert_called_once()
+
+
+def test_search_nearby_files_subset_over_max_files_reports_truncated():
+    candidates = [
+        {"url": f"file:///tmp/folder/doc_{idx}.odt", "path": f"/tmp/folder/doc_{idx}.odt"}
+        for idx in range(DEFAULT_GREP_MAX_FILES + 10)
+    ]
+    result, rpc_mock, _scope = _run_search_with_subset(
+        grep_return=(candidates, False, None),
+        file_subset="doc_",
+    )
+    assert result["status"] == "ok"
+    assert result["truncated_files"] is True
+    assert result.get("hint")
+    assert rpc_mock.call_count == DEFAULT_GREP_MAX_FILES
+
+
+def test_search_nearby_files_grep_truncated_flag_is_preserved():
+    candidates = [
+        {"url": f"file:///tmp/folder/doc_{idx}.odt", "path": f"/tmp/folder/doc_{idx}.odt"}
+        for idx in range(2)
+    ]
+    result, rpc_mock, _scope = _run_search_with_subset(
+        grep_return=(candidates, True, None),
+        file_subset="doc_",
+    )
+    assert result["status"] == "ok"
+    assert result["truncated_files"] is True
+    assert result.get("hint")
+    assert rpc_mock.call_count == 2

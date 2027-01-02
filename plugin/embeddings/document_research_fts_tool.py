@@ -12,7 +12,8 @@ from typing import Any, ClassVar
 
 from plugin.doc.document_research import DOC_READ_STOPPED_MSG
 from plugin.embeddings.embeddings_fs import ALL_INDEXABLE_EXTENSIONS
-from plugin.framework.errors import user_stopped_payload
+from plugin.framework.errors import ToolExecutionError, user_stopped_payload
+from plugin.framework.send_cancellation import SendCancelled, is_cancelled
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework import url_utils
 
@@ -73,8 +74,6 @@ class SearchNearbyFiles(ToolBase):
         return True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        from plugin.framework.send_cancellation import is_cancelled
-
         if is_cancelled(ctx.send_cancellation):
             return user_stopped_payload(DOC_READ_STOPPED_MSG)
         from plugin.embeddings.config import folder_search_enabled
@@ -129,13 +128,15 @@ class SearchNearbyFiles(ToolBase):
                 ensure_index_wakeup(ctx.ctx, ctx.doc)
 
             allowed_urls: set[str] | None = None
+            truncated_files = False
             if file_subset:
                 subset = str(file_subset)
-                candidates, _truncated, err = resolve_grep_candidates(
+                candidates, truncated_files, err = resolve_grep_candidates(
                     ctx.ctx,
                     ctx.doc,
                     file_subset=subset,
                     state=state,
+                    cancel=ctx.send_cancellation,
                 )
                 if err:
                     return {"error": err}
@@ -157,10 +158,16 @@ class SearchNearbyFiles(ToolBase):
                 "search_path": store.search_path,
                 "folder_key": folder_key,
                 "allowed_urls": allowed_urls,
+                "truncated_files": truncated_files,
                 "model": embedding_model,
             }
 
-        context_result = _resolve_context(resolve_listing_state(ctx.ctx, ctx.doc))
+        # Listing, subset scan, and index wakeup hop to the main thread and raise
+        # SendCancelled when Stop is requested before the hop runs.
+        try:
+            context_result = _resolve_context(resolve_listing_state(ctx.ctx, ctx.doc))
+        except SendCancelled:
+            return user_stopped_payload(DOC_READ_STOPPED_MSG)
 
         if "error" in context_result:
             return self._tool_error(context_result["error"])
@@ -198,6 +205,12 @@ class SearchNearbyFiles(ToolBase):
                     cancel=scope,
                     doc_url_filter=doc_url_filter,
                 )
+            except ToolExecutionError as exc:
+                # The embeddings worker reports Stop as CANCELLED; trusted RPC keeps that code.
+                if exc.code in ("CANCELLED", "USER_STOPPED"):
+                    raise _FolderHybridSearchCancelled() from exc
+                log.exception("research_search_nearby_files failed")
+                raise _FolderHybridSearchFailed(str(exc)) from exc
             except Exception as exc:
                 log.exception("research_search_nearby_files failed")
                 raise _FolderHybridSearchFailed(str(exc)) from exc
@@ -205,6 +218,7 @@ class SearchNearbyFiles(ToolBase):
                 raise _FolderHybridSearchFailed(str(result["error"]))
             return list(result.get("hits") or [])
 
+        truncated_files = bool(context_result.get("truncated_files"))
         try:
             if filter_urls is None:
                 hits = _hybrid_hits(None)
@@ -213,6 +227,8 @@ class SearchNearbyFiles(ToolBase):
             else:
                 from plugin.doc.document_research_grep import DEFAULT_GREP_MAX_FILES
 
+                if len(filter_urls) > DEFAULT_GREP_MAX_FILES:
+                    truncated_files = True
                 subset_urls = sorted(filter_urls)[:DEFAULT_GREP_MAX_FILES]
                 combined: list[dict[str, Any]] = []
                 for doc_url in subset_urls:
@@ -226,14 +242,21 @@ class SearchNearbyFiles(ToolBase):
         except _FolderHybridSearchFailed as exc:
             return self._tool_error(exc.message, code="FOLDER_HYBRID_SEARCH_ERROR")
 
-        if main.is_current():
-            _wakeup()
-        else:
-            main.call(_wakeup)
+        try:
+            if main.is_current():
+                _wakeup()
+            else:
+                main.call(_wakeup)
+        except SendCancelled:
+            return user_stopped_payload(DOC_READ_STOPPED_MSG)
 
-        return {
+        result: dict[str, Any] = {
             "status": "ok",
             "hits": hits,
             "folder_key": context_result["folder_key"],
             "stale": False,
         }
+        if truncated_files:
+            result["truncated_files"] = True
+            result["hint"] = "File list hit its cap. Narrow file_subset."
+        return result

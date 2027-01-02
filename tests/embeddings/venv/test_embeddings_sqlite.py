@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 sqlite_vec = pytest.importorskip("sqlite_vec")
@@ -70,6 +71,46 @@ def test_corpus_schema_fts_and_vec_round_trip(tmp_path):
         hits = embeddings_sqlite.vec0_search(conn, vector, k=1, model="test-model")
         assert len(hits) == 1
         assert hits[0]["doc_url"] == "file:///a.odt"
+    finally:
+        conn.close()
+
+
+def test_upsert_chunk_with_vector_replaces_reused_chunk_id(tmp_path):
+    """sqlite-vec rejects INSERT OR REPLACE on vec0; a second upsert of the same chunk_id must succeed."""
+    db_path = tmp_path / "corpus.db"
+    conn = embeddings_sqlite.connect_corpus_db(db_path)
+    try:
+        embeddings_sqlite.ensure_schema(conn, dim=4, with_fts=False, with_vec=True, model="m")
+        chunk = {
+            "doc_url": "file:///a.odt",
+            "para_index": 0,
+            "char_start": 0,
+            "char_end": 5,
+            "content_hash": "h",
+            "text": "hello",
+            "file_mtime": 1.0,
+        }
+        chunk_id = embeddings_sqlite.upsert_chunk_with_vector(
+            conn, chunk, [1.0, 0.0, 0.0, 0.0], model="m", with_fts=False, with_vec=True
+        )
+        conn.commit()
+        updated = [0.0, 1.0, 0.0, 0.0]
+        embeddings_sqlite.upsert_chunk_with_vector(
+            conn,
+            {**chunk, "chunk_id": chunk_id},
+            updated,
+            model="m",
+            with_fts=False,
+            with_vec=True,
+        )
+        conn.commit()
+        hits = embeddings_sqlite.vec0_search(conn, updated, k=1, model="m")
+        assert len(hits) == 1
+        assert hits[0]["chunk_id"] == chunk_id
+        tbl = embeddings_sqlite.vec_table_name("m")
+        row = conn.execute(f"SELECT embedding FROM {tbl} WHERE chunk_id = ?", (chunk_id,)).fetchone()
+        stored = np.frombuffer(row["embedding"], dtype=np.float32)
+        assert stored.tolist() == pytest.approx(updated)
     finally:
         conn.close()
 

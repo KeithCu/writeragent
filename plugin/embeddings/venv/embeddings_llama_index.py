@@ -247,7 +247,7 @@ if llama_index_installed():
                     conn,
                     dim=dim,
                     with_fts=self._build_fts,
-                    with_vec=self._build_vectors,
+                    with_vec=self._build_vectors and dim is not None,
                     model=self._embedding_model,
                 )
                 for node in nodes:
@@ -331,6 +331,7 @@ if llama_index_installed():
         _db_path: str = PrivateAttr()
         _near_slop: int = PrivateAttr()
         _similarity_top_k: int = PrivateAttr()
+        _doc_url_filter: str | None = PrivateAttr()
 
         def __init__(
             self,
@@ -338,12 +339,14 @@ if llama_index_installed():
             near_slop: int = DEFAULT_NEAR_SLOP,
             *,
             similarity_top_k: int = MIN_FETCH_K,
+            doc_url_filter: str | None = None,
             **kwargs: Any,
         ) -> None:
             super().__init__(**kwargs)
             self._db_path = db_path
             self._near_slop = near_slop
             self._similarity_top_k = max(1, int(similarity_top_k))
+            self._doc_url_filter = doc_url_filter
 
         def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
             from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, fts_corpus_search
@@ -355,6 +358,7 @@ if llama_index_installed():
                     query_bundle.query_str,
                     k=self._similarity_top_k,
                     near_slop=self._near_slop,
+                    doc_url_filter=self._doc_url_filter,
                 )
                 return [_sqlite_hit_to_node(hit, leg=_FTS_LEG) for hit in hits]
             finally:
@@ -426,6 +430,7 @@ def build_writer_agent_hybrid_retriever(
         db_path=db_path,
         near_slop=near_slop,
         similarity_top_k=fetch_k,
+        doc_url_filter=doc_url_filter,
     )
     # num_queries=1 never calls the LLM, but QueryFusionRetriever still resolves
     # Settings.llm (OpenAI) when llm is omitted — pass MockLLM for offline use.
@@ -507,24 +512,31 @@ def llama_index_ingest(
         delete_by_chunk_locator,
         delete_paragraph_keys,
         ensure_schema,
+        stored_model_dim,
     )
 
     conn = connect_corpus_db(db_path)
     try:
         meta = CorpusMeta.load(meta_path)
         dim = meta.dim if (meta.is_valid and meta.dim > 0) else None
+        if dim is None:
+            stored_dim = stored_model_dim(conn, model_name)
+            if stored_dim is not None and stored_dim > 0:
+                dim = stored_dim
         ensure_schema(conn, dim=dim, with_fts=build_fts, with_vec=build_vectors and dim is not None, model=model_name)
 
         if delete_keys:
             delete_paragraph_keys(conn, delete_keys, with_fts=build_fts, with_vec=build_vectors)
 
         for row in rows:
+            text = str(row.get("text") or "").strip()
+            # Insert stores missing char_end as len(text); delete must use the same locator.
             delete_by_chunk_locator(
                 conn,
                 str(row.get("doc_url") or ""),
                 int(row.get("para_index") or 0),
                 int(row.get("char_start") or 0),
-                int(row.get("char_end") or 0),
+                int(row.get("char_end") or len(text)),
                 with_fts=build_fts,
                 with_vec=build_vectors and dim is not None,
             )
@@ -533,8 +545,13 @@ def llama_index_ingest(
         conn.close()
 
     if not rows:
-        _write_meta(db_path, meta_path, model_name, dim or 0)
-        return {"indexed": 0, "dim": dim or 0, "storage_backend": "llama_index"}
+        write_dim = dim or 0
+        if write_dim <= 0:
+            existing = CorpusMeta.load(meta_path)
+            if existing.is_valid and existing.dim > 0:
+                write_dim = existing.dim
+        _write_meta(db_path, meta_path, model_name, write_dim)
+        return {"indexed": 0, "dim": write_dim, "storage_backend": "llama_index"}
 
     nodes = []
     for row in rows:

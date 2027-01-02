@@ -133,7 +133,7 @@ Workflow hints ([`get_document_research_workflow_hint`](../plugin/framework/prom
 {"doc_url": "file:///…/notes.odt", "score": 0.85, "snippet": "…passage…", "para_index": 12}
 ```
 
-When **`file_subset`** is set, retrieval passes **`doc_url_filter`** for a single matching URL, or runs one hybrid query per URL and merges hits by score (not a post-filter of the global top-k); candidates outside `ALL_INDEXABLE_EXTENSIONS` are skipped, and if every candidate is unsupported or outside the indexed folder it returns an error. The filter URL is computed with `path_to_file_url(path)`, the form the index stores, including for open files (whose `model.getURL()` leaves RFC 3986 sub-delimiters unencoded). A bad `file_subset` is reported even while the index is empty, before the `indexing` answer, and the build is still started.
+When **`file_subset`** is set, retrieval passes **`doc_url_filter`** for a single matching URL, or runs one hybrid query per URL and merges hits by score (not a post-filter of the global top-k); candidates outside `ALL_INDEXABLE_EXTENSIONS` are skipped, and if every candidate is unsupported or outside the indexed folder it returns an error. The filter URL is computed with `path_to_file_url(path)`, the form the index stores, including for open files (whose `model.getURL()` leaves RFC 3986 sub-delimiters unencoded). A bad `file_subset` is reported even while the index is empty, before the `indexing` answer, and the build is still started. Matching more than 50 files searches the first 50 and sets `truncated_files` plus a `hint` to narrow `file_subset`. Stop during listing, hybrid search, or the post-search index wakeup returns `USER_STOPPED`.
 
 - **`snippet`** — for multi-chunk paragraphs, the **full ODF paragraph** (sibling sub-chunks merged by `para_index`); otherwise the embedded chunk from `chunks.body` (up to 512 characters).
 - **`para_index`** — weak hint (ODF extract ordinal). **Do not** treat as an exact LibreOffice jump target.
@@ -737,7 +737,7 @@ This option subclasses LlamaIndex core interfaces to map them directly to the ex
 |---------|------|
 | `WriterAgentEmbedding` | Local `SentenceTransformer` via `embed_texts` |
 | `WriterAgentVectorStore` | Read/write `chunks` / `vec_chunks` |
-| `WriterAgentFTSRetriever` | FTS5 over `passages` |
+| `WriterAgentFTSRetriever` | FTS5 over `passages`; `doc_url_filter` is applied on this leg before fusion |
 | `build_writer_agent_hybrid_retriever` / `run_hybrid_retrieval_pipeline` | RRF fusion → optional cross-encoder rerank → tool hits |
 
 Background indexing and search both honor Settings `embeddings.folder_search_mode` (including `llama_index`) via [`embeddings_indexer.py`](../plugin/embeddings/embeddings_indexer.py) and [`embeddings_service.py`](../plugin/embeddings/embeddings_service.py).

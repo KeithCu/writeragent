@@ -619,8 +619,11 @@ def upsert_chunk_with_vector(
         _load_vec_extension(conn)
         emb = np.asarray(vector, dtype=np.float32)
         tbl_name = vec_table_name(model)
+        # sqlite-vec 0.1.9 rejects INSERT OR REPLACE on vec0 primary keys, so a
+        # reused chunk_id (INTEGER PRIMARY KEY without AUTOINCREMENT) must delete first.
+        conn.execute(f"DELETE FROM {tbl_name} WHERE chunk_id = ?", (chunk_id,))
         conn.execute(
-            f"INSERT OR REPLACE INTO {tbl_name}(chunk_id, embedding) VALUES (?, ?)",
+            f"INSERT INTO {tbl_name}(chunk_id, embedding) VALUES (?, ?)",
             (chunk_id, emb),
         )
     return chunk_id
