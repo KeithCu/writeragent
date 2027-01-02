@@ -66,8 +66,10 @@ def _stable_doc_id(row: dict[str, Any]) -> str:
     # doc_urls contain slashes and colons and can exceed 64 chars, so we hash the raw id.
     doc_url = str(row.get("doc_url") or "")
     para = row.get("para_index")
+    cs = int(row.get("char_start") or 0)
+    ce = int(row.get("char_end") or 0)
     ch = str(row.get("content_hash") or "")[:16]
-    raw_id = f"{doc_url}#{para}#{ch}"
+    raw_id = f"{doc_url}#{para}#{cs}#{ce}#{ch}"
     import hashlib
 
     return hashlib.sha256(raw_id.encode("utf-8")).hexdigest()
@@ -347,17 +349,15 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
                     break
         except Exception:
             continue
-    if dim <= 0:
-        # Fallback common dim for many MiniLM models; will be corrected on first real embed batch.
-        dim = 384
-
     # Ensure meta reflects we are using zvec for this model (even if count is still 0).
-    CorpusMeta.load(meta_path).update(
-        schema_version=SCHEMA_VERSION,
-        embedding_model=embedding_model,
-        dim=dim,
-        storage_backend="zvec",
-    ).save(meta_path)
+    init_meta: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "embedding_model": embedding_model,
+        "storage_backend": "zvec",
+    }
+    if dim > 0:
+        init_meta["dim"] = dim
+    CorpusMeta.load(meta_path).update(**init_meta).save(meta_path)
 
     # Purge deleted files and track indexed files in corpus.db.
     current_urls = {entry.url for entry in files}
@@ -459,6 +459,9 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
                 # No row with the new mtime was stored, so the mtime check will retry this file on the next run.
                 continue
             mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
+            res_dim = int(res.get("dim") or 0)
+            if res_dim > 0:
+                dim = res_dim
             up = int(res.get("upserted") or res.get("indexed") or 0)
             upserted_total += up
             indexed += len(rows)
@@ -478,14 +481,16 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
     except Exception:
         final_count = indexed
 
-    CorpusMeta.load(meta_path).update(
-        schema_version=SCHEMA_VERSION,
-        embedding_model=embedding_model,
-        dim=dim,
-        chunk_count=final_count,
-        storage_backend="zvec",
-        updated_at=str(time.time()),
-    ).save(meta_path)
+    final_meta: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "embedding_model": embedding_model,
+        "chunk_count": final_count,
+        "storage_backend": "zvec",
+        "updated_at": str(time.time()),
+    }
+    if dim > 0:
+        final_meta["dim"] = dim
+    CorpusMeta.load(meta_path).update(**final_meta).save(meta_path)
 
     _hb.emit({"phase": "done", "mode": mode, "indexed_paragraphs": indexed, "upserted": upserted_total}, immediate=True)
 

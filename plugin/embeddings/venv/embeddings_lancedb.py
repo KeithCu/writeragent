@@ -44,8 +44,10 @@ def _stable_doc_id(row: dict[str, Any]) -> str:
     """Stable unique id for a paragraph chunk."""
     doc_url = str(row.get("doc_url") or "")
     para = row.get("para_index")
+    cs = int(row.get("char_start") or 0)
+    ce = int(row.get("char_end") or 0)
     ch = str(row.get("content_hash") or "")[:16]
-    return f"{doc_url}#{para}#{ch}"
+    return f"{doc_url}#{para}#{cs}#{ce}#{ch}"
 
 
 def _get_or_create_table(db_path: str, dim: int) -> Any:
@@ -262,15 +264,14 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
                     break
         except Exception:
             continue
-    if dim <= 0:
-        dim = 384
-
-    CorpusMeta.load(meta_path).update(
-        schema_version=SCHEMA_VERSION,
-        embedding_model=embedding_model,
-        dim=dim,
-        storage_backend="lancedb",
-    ).save(meta_path)
+    init_meta: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "embedding_model": embedding_model,
+        "storage_backend": "lancedb",
+    }
+    if dim > 0:
+        init_meta["dim"] = dim
+    CorpusMeta.load(meta_path).update(**init_meta).save(meta_path)
 
     # Purge deleted files and track indexed files in corpus.db.
     current_urls = {entry.url for entry in files}
@@ -343,11 +344,20 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
                 _embed_texts(embedding_model, ["probe"])
 
             # For clean per-file refresh, delete previous docs for this doc_url.
+            tbl = None
             try:
                 tbl = _open_for_search(coll_path)
-                tbl.delete(f"doc_url = '{entry.url}'")
             except Exception:
                 pass
+            if tbl is not None:
+                try:
+                    tbl.delete(f"doc_url = '{entry.url}'")
+                except Exception as e:
+                    # Failed delete leaves stale/duplicate chunks if re-ingested.
+                    # Skip re-ingest and marking for this file so the next run can retry.
+                    log.warning("lancedb delete failed for %s: %s", entry.name, e)
+                    failed_files.append(entry.name)
+                    continue
 
             if not rows:
                 mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
@@ -364,6 +374,9 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
                 # No row with the new mtime was stored, so the mtime check will retry this file on the next run.
                 continue
             mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
+            res_dim = int(res.get("dim") or 0)
+            if res_dim > 0:
+                dim = res_dim
             up = int(res.get("upserted") or res.get("indexed") or 0)
             upserted_total += up
             indexed += len(rows)
@@ -378,14 +391,16 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
     except Exception:
         final_count = indexed
 
-    CorpusMeta.load(meta_path).update(
-        schema_version=SCHEMA_VERSION,
-        embedding_model=embedding_model,
-        dim=dim,
-        chunk_count=final_count,
-        storage_backend="lancedb",
-        updated_at=str(time.time()),
-    ).save(meta_path)
+    final_meta: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "embedding_model": embedding_model,
+        "chunk_count": final_count,
+        "storage_backend": "lancedb",
+        "updated_at": str(time.time()),
+    }
+    if dim > 0:
+        final_meta["dim"] = dim
+    CorpusMeta.load(meta_path).update(**final_meta).save(meta_path)
 
     _hb.emit({"phase": "done", "mode": mode, "indexed_paragraphs": indexed, "upserted": upserted_total}, immediate=True)
 
