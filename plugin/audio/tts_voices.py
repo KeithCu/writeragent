@@ -551,11 +551,11 @@ def get_scoped_tts_voice(
             return scoped
         return generic if generic and not _voice_belongs_to_other_family(generic) else ""
 
-    # Catalog families
+    # Catalog families (only Piper accepts filesystem paths to custom .onnx models)
     valid_voices = {opt["value"] for opt in context.rows}
     for cand in cands:
         canon = canonical_voice_id(family, cand)
-        if canon in valid_voices or _looks_like_path(canon):
+        if canon in valid_voices or (family == "piper" and _looks_like_path(canon)):
             return canon
 
     return get_default_voice_for_locale(family, locale)

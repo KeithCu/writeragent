@@ -2753,3 +2753,90 @@ def test_no_player_for_synthesized_clip_tells_once(tmp_path: Any) -> None:
         assert statuses == ["No audio player could play the voice; using OS speech"]
     finally:
         tts.stop_speech()
+
+
+def test_signal_stop_proc_does_not_raise_ebadf_in_communicate() -> None:
+    import errno
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    errors: list[BaseException] = []
+    started = threading.Event()
+
+    def _run_communicate() -> None:
+        started.set()
+        try:
+            proc.communicate(input="a" * (256 * 1024), timeout=5.0)
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=_run_communicate, daemon=True)
+    thread.start()
+    try:
+        assert started.wait(timeout=2.0)
+        time.sleep(0.05)
+        tts._signal_stop_proc(proc)
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        assert proc.poll() is not None
+        ebadf = [e for e in errors if isinstance(e, OSError) and e.errno == errno.EBADF]
+        assert ebadf == [], f"communicate raised EBADF after _signal_stop_proc: {ebadf}"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        thread.join(timeout=2.0)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None and not stream.closed:
+                stream.close()
+
+
+def test_run_sentence_pipeline_reports_g2p_fallback_after_first_sentence(tmp_path: Any) -> None:
+    from plugin.audio.kokoro_g2p import g2p_fallback_warning
+
+    statuses: list[str] = []
+    utt = tts._begin_utterance()
+
+    def _fake_kokoro(
+        text: str,
+        _voice: str,
+        _speed: float,
+        on_status: Any,
+        cur_utt: tts.Utterance,
+        py_exe: str | None,
+    ) -> str:
+        del py_exe
+        if text != "Hello.":
+            tts._notify_kokoro_g2p_fallback(
+                g2p_fallback_warning("ja", RuntimeError("boom")),
+                cur_utt,
+                "ja",
+                on_status,
+                g2p="espeak",
+            )
+        clip = tmp_path / f"clip_{len(text)}.wav"
+        clip.write_bytes(b"RIFFdata")
+        return str(clip)
+
+    try:
+        with patch.object(tts, "configured_venv_python", return_value="/venv/bin/python"), \
+             patch.object(tts, "_prepare_kokoro_misaki", return_value=True), \
+             patch.object(tts, "_kokoro_audio_file", side_effect=_fake_kokoro), \
+             patch.object(tts, "_play_audio_file", return_value=True):
+            tts._run_sentence_pipeline(
+                ["Hello.", "こんにちは。", "さようなら。"],
+                "kokoro",
+                "jf_alpha",
+                1.0,
+                statuses.append,
+                utt,
+            )
+        assert statuses == ["Kokoro used English phonemes for non-English voice"]
+    finally:
+        tts.stop_speech()

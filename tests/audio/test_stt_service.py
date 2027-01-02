@@ -291,15 +291,28 @@ def test_run_cmd_returns_child_stdout() -> None:
     assert "hello-stt" in completed.stdout
 
 
+def test_run_cmd_decodes_utf8_with_replace_on_invalid_bytes() -> None:
+    # 0xe2 0x96 0x8f is a UTF-8 tqdm block containing cp1252-undefined 0x8f; 0xff is invalid UTF-8.
+    child = (
+        "import sys; "
+        "sys.stdout.buffer.write(b'Downloading \\xe2\\x96\\x8f \\xff 50%\\n'); "
+        "sys.stdout.buffer.write(b'{\"status\": \"ok\", \"text\": \"hello world\"}\\n'); "
+        "sys.stdout.buffer.flush()"
+    )
+    completed = stt_service._run_cmd([sys.executable, "-c", child], 30)
+    assert completed.returncode == 0
+    assert stt_service.parse_whisper_stdout(completed.stdout) == "hello world"
+
+
 def test_run_cmd_closes_pipes(monkeypatch: pytest.MonkeyPatch) -> None:
     mock_proc = MagicMock()
     mock_proc.poll.return_value = 0
     mock_proc.returncode = 0
     mock_proc.wait.return_value = 0
     mock_stdout = MagicMock()
-    mock_stdout.read.return_value = ""
+    mock_stdout.read.return_value = b""
     mock_stderr = MagicMock()
-    mock_stderr.read.return_value = ""
+    mock_stderr.read.return_value = b""
     mock_proc.stdout = mock_stdout
     mock_proc.stderr = mock_stderr
 
