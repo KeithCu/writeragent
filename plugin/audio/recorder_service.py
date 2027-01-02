@@ -266,12 +266,15 @@ class Recording:
             raise RuntimeError("Recording subprocess stdin is not available.")
         try:
             write_json_line(proc.stdin, {"command": RECORDER_COMMAND_STOP})
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             # A child closes its pipes before poll() reports the exit, so poll()
             # above can still be None. Writing to the closed pipe gives EPIPE on
-            # POSIX and EINVAL on Windows (CPython subprocess.Popen._stdin_write).
+            # POSIX and EINVAL on Windows (CPython subprocess.Popen._stdin_write),
+            # or ValueError when the Python stream was already closed.
             # The monitor and finish() report the crash.
-            if exc.errno in (errno.EPIPE, errno.EINVAL):
+            if (isinstance(exc, OSError) and exc.errno in (errno.EPIPE, errno.EINVAL)) or (
+                isinstance(exc, ValueError) and proc.stdin.closed
+            ):
                 log.debug("Stop command not delivered, recorder stdin is closed: %s", exc)
                 return
             raise RuntimeError(f"Failed to signal recording subprocess: {exc}") from exc
@@ -401,11 +404,11 @@ class Recording:
     def terminate(self) -> None:
         """Best-effort shutdown of a recording child."""
         proc = self.popen
-        if proc.poll() is None:
+        if proc.poll() is None and proc.stdin is not None:
             try:
-                if proc.stdin is not None:
-                    write_json_line(proc.stdin, {"command": RECORDER_COMMAND_STOP})
-            except OSError:
+                write_json_line(proc.stdin, {"command": RECORDER_COMMAND_STOP})
+            except (OSError, ValueError):
+                # Stop line is a courtesy; _reap ends the child either way (ValueError is stdin closed by an earlier reap).
                 pass
         self._reap(_RECORDING_REAP_TIMEOUT_SEC)
 

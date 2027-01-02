@@ -264,9 +264,9 @@ def _signal_stop_proc(proc: subprocess.Popen[Any]) -> None:
 
     Unix sends SIGKILL. Windows kill() is TerminateProcess. terminate()
     and then an immediate kill() never lets a SIGTERM handler run.
+    Do not close proc.stdin here: a background communicate() thread owns it,
+    and closing underneath raises EBADF on POSIX or blocks on the writer lock on Windows.
     """
-    if proc.stdin:
-        best_effort(proc.stdin.close, "stdin close failed")
     try:
         log.info("Terminating speech process (PID %s)", proc.pid)
         proc.kill()
@@ -947,15 +947,18 @@ def _notify_kokoro_g2p_fallback(
     *,
     g2p: str | None = None,
 ) -> None:
-    """Surface Misaki fallback to the chat panel."""
+    """Surface Misaki fallback to the chat panel at most once per utterance."""
     if on_status is None:
         return
     if g2p == "misaki":
         return
     if G2P_FAILED_MARK in warning:
-        notify_tts_status(_("Kokoro used English phonemes for non-English voice"), on_status)
+        msg = _("Kokoro used English phonemes for non-English voice")
     elif utt.misaki_ready(lang) is False:
-        notify_tts_status(_("Misaki not found; Kokoro used English phonemes"), on_status)
+        msg = _("Misaki not found; Kokoro used English phonemes")
+    else:
+        return
+    utt.tell_once(msg)
 
 
 def _prepare_kokoro_misaki(
@@ -1524,7 +1527,7 @@ def _run_sentence_pipeline(
             provider,
             voice,
             speed,
-            on_status if index == 0 else None,
+            on_status,
             utt,
             py_exe=py_exe,
         )

@@ -145,6 +145,28 @@ def test_signal_recording_stop_einval_while_poll_still_running():
     _recording_child(proc).signal_stop()
 
 
+def test_signal_stop_and_terminate_ignore_closed_stdin():
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.stdin = _ClosingStringIO()
+    proc.stdin.close()
+    child = _recording_child(proc)
+
+    child.signal_stop()
+    child.terminate()
+
+
+def test_signal_stop_reraises_value_error_when_stdin_open():
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.stdin = MagicMock()
+    proc.stdin.closed = False
+    proc.stdin.write.side_effect = ValueError("bad json value")
+
+    with pytest.raises(RuntimeError, match="Failed to signal recording subprocess"):
+        _recording_child(proc).signal_stop()
+
+
 def test_signal_stop_broken_pipe_leaves_crash_to_monitor_and_finish():
     """A stop write that loses the exit race must not replace crash reporting."""
     stdin_r, stdin_w = os.pipe()
