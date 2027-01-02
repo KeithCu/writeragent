@@ -784,3 +784,46 @@ def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor(
         assert not cell.getText().setString.called
         assert not calc_ctrl.insertTransferable.called
         assert fake_undo.entered == []
+
+
+def test_insert_html_at_measured_anchor_passes_width_once_and_returns_writer_on_error():
+    from plugin.calc import rich_html as rh
+
+    calc_doc, cell, desktop, temp_doc, _calc_ctrl, _writer_ctrl = _cell_and_docs()
+    seen_widths: list[int] = []
+
+    def _resolve(width: int) -> str:
+        seen_widths.append(width)
+        return "B13"
+
+    with (
+        patch("plugin.calc.rich_html.get_desktop", return_value=desktop),
+        patch("plugin.calc.rich_html.CalcBridge") as mock_bridge_cls,
+        patch("plugin.calc.rich_html.html_import") as mock_fmt,
+        patch("plugin.calc.rich_html._top_level_elements", return_value=[MagicMock()]),
+        patch("plugin.calc.rich_html._paste_footprint", return_value=(3, 4)) as mock_footprint,
+    ):
+        mock_bridge_cls.return_value.get_cell_by_address.return_value = cell
+        mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html
+        rh.insert_html_at_measured_anchor(calc_doc, MagicMock(), "<table><tr><td>a</td><td>b</td><td>c</td></tr></table>", _resolve)
+
+    assert seen_widths == [3]
+    mock_footprint.assert_called_once()
+    mock_bridge_cls.return_value.get_cell_by_address.assert_called_once_with("B13")
+
+    def _refuse(_width: int) -> str:
+        raise ToolExecutionError("There are no free rows below the image.")
+
+    with (
+        patch("plugin.calc.rich_html.get_desktop", return_value=desktop),
+        patch("plugin.calc.rich_html.CalcBridge") as mock_bridge_cls,
+        patch("plugin.calc.rich_html.html_import") as mock_fmt,
+        patch("plugin.calc.rich_html._top_level_elements", return_value=[MagicMock()]),
+        patch("plugin.calc.rich_html._paste_footprint", return_value=(3, 4)),
+    ):
+        mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html
+        with pytest.raises(ToolExecutionError, match="no free rows"):
+            rh.insert_html_at_measured_anchor(calc_doc, MagicMock(), "<table></table>", _refuse)
+
+    assert rh._idle_writers == [temp_doc]
+    mock_bridge_cls.return_value.get_cell_by_address.assert_not_called()

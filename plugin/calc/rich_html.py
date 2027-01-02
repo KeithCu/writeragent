@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any
+from typing import Any, Callable
 
 import uno
 import unohelper
@@ -650,31 +650,37 @@ def _release_clipboard_if_holds(uno_ctx: Any, transferable: Any) -> None:
     best_effort(_release, "release clipboard after rich HTML paste")
 
 
-def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) -> str:
-    """Replace one cell's content with rich text parsed from *html*.
-
-    *cell_address* may include a sheet prefix (resolved via CalcBridge).
-
-    *uno_ctx* is the UNO component context (e.g. ``ToolContext.ctx``).
-
-    Imports HTML using the same StarWriter HTML filter as Writer, then writes
-    paragraphs into the target cells or pastes a table. Images and embedded
-    objects are not supported.
-
-    Returns the cell's prior content (formula text when it held a formula,
-    otherwise its display string; ``""`` when empty).
-    """
+def _insert_html_rich(
+    doc: Any,
+    uno_ctx: Any,
+    html: str,
+    *,
+    cell_address: str = "",
+    resolve_anchor: Callable[[int], str] | None = None,
+) -> str:
+    """Import *html* into a hidden Writer, then write paragraphs or paste at the target cell."""
     if not (html or "").strip():
         raise ToolExecutionError("HTML content is empty")
 
-    # Cell addresses use the bridge so sheet prefixes resolve (same as other cell tools).
-    cell = CalcBridge(doc).get_cell_by_address(cell_address.strip())
-    # Check the anchor before importing HTML; protected sheets also check the paste footprint below.
-    check_editable(doc, cell_range=cell)
-    replaced = cell.getFormula() if cell.getType() == FORMULA else cell.getString()
-    look = _look_of(cell)
-    kept = direct_para_values(cell, _CELL_PROPS)
-    other_cells_look = _look_of(doc.getStyleFamilies().getByName("CellStyles").getByName("Default"))
+    cell: Any = None
+    replaced = ""
+    look: dict[str, Any] = {}
+    kept: dict[str, Any] = {}
+    other_cells_look: dict[str, Any] = {}
+
+    def _bind_cell(address: str) -> None:
+        nonlocal cell, replaced, look, kept, other_cells_look
+        # Cell addresses use the bridge so sheet prefixes resolve (same as other cell tools).
+        cell = CalcBridge(doc).get_cell_by_address(address.strip())
+        # Check the anchor before editing; protected sheets also check the paste footprint below.
+        check_editable(doc, cell_range=cell)
+        replaced = cell.getFormula() if cell.getType() == FORMULA else cell.getString()
+        look = _look_of(cell)
+        kept = direct_para_values(cell, _CELL_PROPS)
+        other_cells_look = _look_of(doc.getStyleFamilies().getByName("CellStyles").getByName("Default"))
+
+    if resolve_anchor is None:
+        _bind_cell(cell_address)
 
     content = normalize_character_references(html)
     prepared = html_import.ensure_html_linebreaks(content)
@@ -692,10 +698,15 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         text.insertControlCharacter(cursor, _PARAGRAPH_BREAK, False)
         step = "insert HTML into hidden Writer"
         html_import.insert_html_fragment_at_cursor(cursor, prepared, wrap=False, advance=True)
-        step = "apply cell look"
-        _apply_cell_look(temp_doc, look, other_cells_look)
         step = "measure paste footprint"
         elements = _top_level_elements(temp_doc)
+        measured: tuple[int, int] | None = None
+        if resolve_anchor is not None:
+            measured = _paste_footprint(elements)
+            step = "resolve anchor"
+            _bind_cell(resolve_anchor(measured[0]))
+        step = "apply cell look"
+        _apply_cell_look(temp_doc, look, other_cells_look)
         sheet = cell.getSpreadsheet()
         addr = cell.getCellAddress()
         max_col = int(sheet.getColumns().getCount()) - 1
@@ -727,7 +738,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                     _write_paragraph_into_cell(doc, uno_ctx, target_cell, para, wanted)
             return replaced
 
-        cols, rows = _paste_footprint(elements)
+        cols, rows = measured if measured is not None else _paste_footprint(elements)
         end_col = min(addr.Column + cols - 1, max_col)
         end_row = min(addr.Row + rows - 1, max_row)
         # Refuse before clearing the anchor or calling insertTransferable.
@@ -829,3 +840,27 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         if temp_doc is not None:
             _idle_writers.append(temp_doc)
     return replaced
+
+
+def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) -> str:
+    """Replace one cell's content with rich text parsed from *html*.
+
+    *cell_address* may include a sheet prefix (resolved via CalcBridge).
+
+    *uno_ctx* is the UNO component context (e.g. ``ToolContext.ctx``).
+
+    Imports HTML using the same StarWriter HTML filter as Writer, then writes
+    paragraphs into the target cells or pastes a table. Images and embedded
+    objects are not supported.
+
+    Returns the cell's prior content (formula text when it held a formula,
+    otherwise its display string; ``""`` when empty).
+    """
+    return _insert_html_rich(doc, uno_ctx, html, cell_address=cell_address)
+
+
+def insert_html_at_measured_anchor(
+    doc: Any, uno_ctx: Any, html: str, resolve_anchor: Callable[[int], str]
+) -> str:
+    """Import *html*, pass its measured column width to *resolve_anchor*, and insert at the returned cell."""
+    return _insert_html_rich(doc, uno_ctx, html, resolve_anchor=resolve_anchor)

@@ -345,3 +345,52 @@ def test_calc_ocr_insert_keeps_leading_equals_as_text_uno(ctx, doc):
         cells = [cell for cell in (sheet.getCellByPosition(col, row) for row in range(5)) if cell.getType() != EMPTY]
         assert [cell.getType() for cell in cells] == [TEXT], [cell.getFormula() for cell in cells]
         assert cells[0].getString().strip() == text, cells[0].getString()
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_ocr_table_without_or_empty_or_narrow_tables_clears_filled_cell_uno(ctx, doc):
+    """Table HTML clears nearby filled cells even when result['tables'] is missing, empty, or narrower."""
+    sheet = doc.getSheets().getByIndex(0)
+    html = "<table><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr></table>"
+    cases = (
+        (0, {"status": "ok", "helper": "extract_structure", "html": html}),
+        (4, {"status": "ok", "helper": "extract_structure", "full_text": "a b c\nd e f", "tables": [], "html": html}),
+        (8, {"status": "ok", "helper": "extract_structure", "full_text": "a b c\nd e f", "tables": [{"columns": ["a"], "rows": [["d"]]}], "html": html}),
+        (12, {"status": "ok", "helper": "extract_structure", "html": '<table align="left"><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr></table>'}),
+    )
+    for base_col, result in cases:
+        shape = _add_calc_image(ctx, doc, sheet, base_col, 0, (10 + base_col, 20, 30), name=f"TblWidth{base_col}")
+        # A leading table anchored at row 1 lands at rows 2-3, hitting column base_col + 2 at row 3.
+        blocker = sheet.getCellByPosition(base_col + 2, 3)
+        blocker.setString("KEEP")
+
+        outcome, _recorded = insert_vision_result(ctx, doc, result, params={"delete_image_after_insert": False}, graphic=shape)
+
+        assert outcome == "inserted", (base_col, outcome)
+        assert blocker.getString() == "KEEP", (base_col, blocker.getString())
+        placed = {
+            (col, row): sheet.getCellByPosition(col, row).getString()
+            for col in range(base_col, base_col + 3)
+            for row in range(1, 12)
+            if sheet.getCellByPosition(col, row).getString() and (col, row) != (base_col + 2, 3)
+        }
+        assert set(placed.values()) == {"a", "b", "c", "d", "e", "f"}, (base_col, placed)
+        assert all(row >= 5 for _col, row in placed), (base_col, placed)
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_ocr_plain_paragraph_ignores_filled_cell_in_adjacent_column_uno(ctx, doc):
+    """Plain paragraph HTML stays one column wide and does not move below a filled neighbor cell."""
+    sheet = doc.getSheets().getByIndex(0)
+    shape = _add_calc_image(ctx, doc, sheet, 0, 0, (10, 20, 30), name="ParaWidth")
+    sheet.getCellRangeByName("C4").setString("KEEP")
+    result = {"status": "ok", "helper": "extract_text", "full_text": "one\ntwo", "tables": [], "html": "<p>one</p><p>two</p>"}
+
+    outcome, _recorded = insert_vision_result(ctx, doc, result, params={"delete_image_after_insert": False}, graphic=shape)
+
+    assert outcome == "inserted", outcome
+    assert sheet.getCellRangeByName("A2").getString() == "one"
+    assert sheet.getCellRangeByName("A3").getString() == "two"
+    assert sheet.getCellRangeByName("C4").getString() == "KEEP"
