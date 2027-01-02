@@ -990,6 +990,16 @@ def test_insert_html_aligned_table_keeps_content_and_refuses_array_uno(ctx, doc)
         assert [sheet.getCellByPosition(0, r).getString() for r in range(3)] == [cells[0], cells[1], "z"]
 
     sheet.getCellRangeByName("A1:D10").clearContents(1023)
+    res_last = _execute_calc_tool(
+        doc,
+        ctx,
+        "insert_html",
+        {"cell": "A1", "html": '<p>a</p><table align="left"><tr><td>L1</td></tr><tr><td>L2</td></tr></table>'},
+    )
+    assert res_last.get("status") == "ok", res_last
+    assert [sheet.getCellByPosition(0, r).getString() for r in range(3)] == ["a", "L1", "L2"]
+
+    sheet.getCellRangeByName("A1:D10").clearContents(1023)
     sheet.getCellRangeByName("A1").setString("keep")
     sheet.getCellRangeByName("A2:A3").setArrayFormula("=1+1")
     doc.calculateAll()
@@ -1020,18 +1030,41 @@ def test_insert_html_aligned_table_keeps_content_and_refuses_array_uno(ctx, doc)
 
 @native_test
 @with_native_doc("calc")
+def test_insert_html_lone_aligned_table_keeps_content_uno(ctx, doc):
+    """A lone aligned table is not dropped by Writer's Backspace copy heuristic."""
+    sheet = doc.getSheets().getByIndex(0)
+    left = '<table align="left"><tr><td>L1</td></tr><tr><td>L2</td></tr></table>'
+    right = '<table align="right"><tr><td>R1</td></tr><tr><td>R2</td></tr></table>'
+    for html, expected in (
+        (left, ["L1", "L2"]),
+        (right, ["R1", "R2"]),
+        (left + right, ["L1", "L2", "R1", "R2"]),
+    ):
+        sheet.getCellRangeByName("A1:D10").clearContents(1023)
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+        note_windows_html_paste_leftover()
+        assert res.get("status") == "ok", (html, res)
+        assert [sheet.getCellByPosition(0, r).getString() for r in range(len(expected))] == expected
+
+
+@native_test
+@with_native_doc("calc")
 def test_insert_html_aligned_nested_table_refuses_array_below_uno(ctx, doc):
     """Aligned nested tables inside cells are counted in the paste footprint."""
     sheet = doc.getSheets().getByIndex(0)
     left_nested = '<table align="left"><tr><td>n1</td></tr><tr><td>n2</td></tr><tr><td>n3</td></tr></table>'
     right_nested = '<table align="right"><tr><td>n1</td></tr><tr><td>n2</td></tr><tr><td>n3</td></tr></table>'
     wide_nested = '<table align="left"><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr></table>'
+    caption_aligned = '<table align="left"><caption>cap</caption><tr><td>L1</td></tr><tr><td>L2</td></tr></table><p>z</p>'
+    float_inline_nested = '<table align="left"><tr><td><table><tr><td>n1</td></tr><tr><td>n2</td></tr></table></td></tr></table><p>z</p>'
     cases = (
         (f"<table><tr><td>{left_nested}</td></tr></table>", "A4:A5"),
         (f"<table><tr><td>{right_nested}</td></tr></table>", "A4:A5"),
         (f"<table><tr><td>host{left_nested}</td></tr></table>", "A4:A5"),
         (f"<table><tr><td>t1</td></tr></table><table><tr><td>{left_nested}</td></tr></table>", "A5:A6"),
         (f"<table><tr><td>{wide_nested}</td></tr></table>", "C2:C3"),
+        (caption_aligned, "A4"),
+        (float_inline_nested, "A3"),
     )
     for html, array_range in cases:
         sheet.getCellRangeByName("A1:D10").clearContents(1023)

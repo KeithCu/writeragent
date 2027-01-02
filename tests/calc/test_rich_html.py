@@ -657,6 +657,19 @@ def test_paste_footprint_and_top_level_elements_count_floating_tables():
         [[_FakeCell([_FakePara("", frames=[_FakeFrame([frame_tbl])])])]]
     )
     outer_with_inline = _FakeTable([[_FakeCell([nested_in_frame, _FakePara("")])]])
+    caption_in_frame = _FakePara("z", frames=[_FakeFrame([_FakePara("cap"), frame_tbl])])
+    inline_in_frame = _FakePara(
+        "z",
+        frames=[_FakeFrame([_FakeTable([[_FakeCell([nested_3, _FakePara("")])]])])],
+    )
+    frame_in_floating_cell = _FakePara(
+        "z",
+        frames=[
+            _FakeFrame(
+                [_FakeTable([[_FakeCell([_FakePara("", frames=[_FakeFrame([frame_tbl])])])]])]
+            )
+        ],
+    )
 
     fake_doc = MagicMock()
     fake_doc.getText.return_value.createEnumeration.return_value = _FakeEnum(
@@ -670,11 +683,15 @@ def test_paste_footprint_and_top_level_elements_count_floating_tables():
         els = _top_level_elements(fake_doc)
         assert els[-1] is empty_with_frame
         assert _paste_footprint([top_aligned]) == (3, 3)
+        assert _paste_footprint([empty_with_frame]) == (3, 4)
         assert _paste_footprint([two_frames]) == (3, 5)
         assert _paste_footprint([at_char_nested]) == (1, 5)
         assert _paste_footprint([plain_table, after_table]) == (1, 6)
         assert _paste_footprint([in_col2]) == (2, 5)
         assert _paste_footprint([outer_with_inline]) == (3, 5)
+        assert _paste_footprint([caption_in_frame]) == (3, 4)
+        assert _paste_footprint([inline_in_frame]) == (1, 5)
+        assert _paste_footprint([frame_in_floating_cell]) == (3, 4)
 
 
 def test_top_level_floating_table_skips_direct_write_and_checks_locked_footprint():
@@ -686,13 +703,19 @@ def test_top_level_floating_table_skips_direct_write_and_checks_locked_footprint
     sheet = cell.getSpreadsheet()
     sheet.isProtected.return_value = True
     sheet.getName.return_value = "Sheet1"
+    empty_formulas = MagicMock()
+    empty_formulas.getRangeAddresses.return_value = ()
+    direct_range = MagicMock()
+    direct_range.getSpreadsheet.return_value = sheet
+    direct_range.AbsoluteName = "$Sheet1.$A$1"
+    direct_range.queryContentCells.return_value = empty_formulas
     footprint_range = MagicMock()
     footprint_range.getSpreadsheet.return_value = sheet
     footprint_range.AbsoluteName = "$Sheet1.$A$1:$A$3"
-    empty_formulas = MagicMock()
-    empty_formulas.getRangeAddresses.return_value = ()
     footprint_range.queryContentCells.return_value = empty_formulas
-    sheet.getCellRangeByPosition.return_value = footprint_range
+    sheet.getCellRangeByPosition.side_effect = (
+        lambda c1, r1, c2, r2: footprint_range if (c1, r1, c2, r2) == (0, 0, 0, 2) else direct_range
+    )
     fake_undo = FakeUndoManager()
     calc_doc.getUndoManager.return_value = fake_undo
 
