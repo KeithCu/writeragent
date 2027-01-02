@@ -77,6 +77,86 @@ def test_apply_latex_replace_failure_reports_exception_type() -> None:
     assert message == "_EmptyMessageError"
 
 
+def test_apply_latex_insert_failure_returns_exception_message() -> None:
+    from plugin.writer.math.latex_dialog import _apply_latex_to_writer
+    from plugin.writer.math.math_mml_convert import MathConversionResult
+
+    with patch(
+        "plugin.writer.math.latex_dialog.convert_latex_to_starmath",
+        return_value=MathConversionResult(True, "x", None),
+    ), patch(
+        "plugin.writer.math.latex_dialog.run_writer_mutation_with_optional_review",
+        side_effect=_EmptyMessageError(),
+    ):
+        ok, message = _apply_latex_to_writer(object(), MagicMock(), "x", False, None)
+
+    assert ok is False
+    assert message == "_EmptyMessageError"
+
+
+def test_native_dialog_reopens_with_typed_formula_after_apply_failure() -> None:
+    base = "plugin.writer.math.latex_dialog."
+    doc = MagicMock(RuntimeUID="1")
+    typed = r"\frac{"
+    with patch(base + "get_active_document", return_value=doc), \
+         patch(base + "is_writer", return_value=True), \
+         patch(base + "get_config", return_value=""), \
+         patch(base + "_selection_latex_prefill", return_value=(None, "old_saved")), \
+         patch(base + "monaco_editor_available", return_value=(None, False)), \
+         patch(base + "show_latex_input_dialog", side_effect=[(typed, True), None]) as native, \
+         patch(base + "_apply_latex_to_writer", return_value=(False, "bad convert")) as apply, \
+         patch(base + "msgbox") as mock_msgbox:
+        insert_latex_math_dialog(MagicMock())
+
+    assert native.call_count == 2
+    reopen = native.call_args_list[1]
+    assert reopen.kwargs["initial_text"] == typed
+    assert reopen.kwargs["initial_display"] is True
+    apply.assert_called_once()
+    mock_msgbox.assert_called_once()
+
+
+def test_native_dialog_retry_after_failure_can_insert() -> None:
+    base = "plugin.writer.math.latex_dialog."
+    doc = MagicMock(RuntimeUID="1")
+    typed = r"\frac{"
+    with patch(base + "get_active_document", return_value=doc), \
+         patch(base + "is_writer", return_value=True), \
+         patch(base + "get_config", return_value=""), \
+         patch(base + "_selection_latex_prefill", return_value=(None, "old_saved")), \
+         patch(base + "monaco_editor_available", return_value=(None, False)), \
+         patch(base + "show_latex_input_dialog", side_effect=[(typed, True), (r"x^2", False)]) as native, \
+         patch(base + "_apply_latex_to_writer", side_effect=[(False, "bad convert"), (True, "inserted")]) as apply, \
+         patch(base + "msgbox"):
+        insert_latex_math_dialog(MagicMock())
+
+    assert native.call_count == 2
+    assert native.call_args_list[1].kwargs["initial_text"] == typed
+    assert native.call_args_list[1].kwargs["initial_display"] is True
+    assert apply.call_count == 2
+    assert apply.call_args_list[1].args[2] == r"x^2"
+    assert apply.call_args_list[1].args[3] is False
+
+
+def test_monaco_apply_failure_does_not_open_native_dialog() -> None:
+    base = "plugin.writer.math.latex_dialog."
+    doc = MagicMock(RuntimeUID="1")
+    with patch(base + "get_active_document", return_value=doc), \
+         patch(base + "is_writer", return_value=True), \
+         patch(base + "get_config", return_value=""), \
+         patch(base + "_selection_latex_prefill", return_value=(None, "old_saved")), \
+         patch(base + "monaco_editor_available", return_value=("/bin/python", True)), \
+         patch(base + "launch_monaco_editor", return_value=True) as launch, \
+         patch(base + "show_latex_input_dialog") as native, \
+         patch(base + "_apply_latex_to_writer", return_value=(False, "bad convert")):
+        insert_latex_math_dialog(MagicMock())
+        on_save = launch.call_args.kwargs["on_save"]
+        result = on_save(r"\frac{", True)
+
+    assert result == {"type": "error", "message": "bad convert"}
+    native.assert_not_called()
+
+
 def test_apply_latex_insert_undo_unavailable_returns_user_message() -> None:
     from plugin.doc.compound_undo import undo_unavailable_error
     from plugin.writer.math.latex_dialog import _apply_latex_to_writer
