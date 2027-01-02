@@ -419,7 +419,27 @@ def test_fork_doc_chat_history_ignores_system_only_destination(tmp_path, monkeyp
     # Clear seeds a system prompt; that alone is not a conversation to preserve.
     get_chat_history("test-new").add_message("system", "seeded prompt")
 
-    fork_doc_chat_history("test-old", "test-new")
+    fork_doc_chat_history("test-old", "test-new", reopening=False)
 
     msgs = get_chat_history("test-new").get_messages()
     assert [m["content"] for m in msgs] == ["this should copy"]
+
+
+def test_fork_doc_chat_history_reopen_does_not_recopy_cleared_destination(tmp_path, monkeypatch):
+    """Reopening must not copy a source onto a destination that was already copied from it."""
+    import plugin.chatbot.history_db
+    from plugin.chatbot.history_db import fork_doc_chat_history, get_chat_history
+
+    db_path = str(tmp_path / "writeragent_history.db")
+    monkeypatch.setattr(plugin.chatbot.history_db, "_get_db_path", lambda: db_path)
+
+    get_chat_history("test-old").add_message("user", "cleared later")
+    assert fork_doc_chat_history("test-old", "test-new", reopening=False) is True
+    get_chat_history("test-new").replace_messages([{"role": "system", "content": "seeded prompt"}])
+
+    assert fork_doc_chat_history("test-old", "test-new", reopening=True) is False
+    assert [m.get("content") for m in get_chat_history("test-new").get_messages()] == ["seeded prompt"]
+
+    # Save As still copies onto a cleared destination that was copied from this source.
+    assert fork_doc_chat_history("test-old", "test-new", reopening=False) is True
+    assert [m.get("content") for m in get_chat_history("test-new").get_messages()] == ["cleared later"]

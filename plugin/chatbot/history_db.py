@@ -345,12 +345,16 @@ def get_chat_history(session_id: str, db_path: str | None = None) -> SQLite3Hist
         return JSONHistory(session_id, db_path)
 
 
-def fork_doc_chat_history(old_session_id: str, new_session_id: str) -> None:
+def fork_doc_chat_history(old_session_id: str, new_session_id: str, *, reopening: bool) -> bool:
     """Copy document-chat rows onto *new_session_id*.
 
     Snapshot the source first and replace the destination in one write, so a
-    failed copy cannot leave a half-written destination. The caller skips this
-    when the two ids are equal.
+    failed copy cannot leave a half-written destination. After a successful
+    copy, record the source id so a later reopen of a file whose on-disk
+    session id is still the source does not copy again. The caller skips this
+    when the two ids are equal. Returns True when the destination was written
+    and False when it already had a conversation, or when *reopening* finds
+    that this destination was already copied from the same source.
     """
     # If the destination already has a conversation, leave it intact.
     # We do not overwrite the destination's chat when "Save As" targets
@@ -358,7 +362,20 @@ def fork_doc_chat_history(old_session_id: str, new_session_id: str) -> None:
     # system prompt alone (Clear writes one) is not a conversation.
     dest_history = get_chat_history(new_session_id)
     if any(msg.get("role") != "system" for msg in dest_history.get_messages()):
-        return
+        return False
 
-    messages = get_chat_history(old_session_id).get_messages()
-    dest_history.replace_messages(messages)
+    # Save As stamps the new id in memory and leaves the file unmodified, so
+    # the on-disk id is still the source. Reopening would otherwise copy that
+    # source onto a destination the user already cleared, or onto a copy that
+    # was made before the source had any chat. Save As itself still copies,
+    # so saving A over a cleared B carries A's chat.
+    source_record = get_chat_history(new_session_id + "_fork_source")
+    if reopening and source_record.get_messages() == [{"source": old_session_id}]:
+        return False
+
+    dest_history.replace_messages(get_chat_history(old_session_id).get_messages())
+    # Write the record after the copy so a failed copy is retried. Write it
+    # even when the source has no conversation, so later messages on the
+    # source do not appear when the copy is reopened.
+    source_record.replace_messages([{"source": old_session_id}])
+    return True

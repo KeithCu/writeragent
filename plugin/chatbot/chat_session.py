@@ -104,9 +104,13 @@ class ChatSession:
                     # sidebar shows history_notice so the user knows nothing is saved.
                     self.history_notice = history_open_failed_text()
                 else:
-                    # Backend opened, then get_messages raised: must not insert
-                    # a system row, which would replace a corrupt history with a
-                    # one-message session.
+                    # Backend opened, then get_messages raised: drop the handle
+                    # so later writes cannot append onto an unreadable file, and
+                    # do not insert a system row that would replace that file
+                    # with a one-message session. The first write sets
+                    # history_notice; open itself stays silent.
+                    self._dropped_db = self.db
+                    self.db = None
                     return
 
         # Empty new session still seeds and is written. If the backend never
@@ -115,9 +119,29 @@ class ChatSession:
         if not self.messages and self.base_system_prompt:
             self._seed_system_message()
 
+    def retarget_session(self, session_id: str) -> None:
+        """Point this session at *session_id*'s history and keep the in-memory transcript.
+
+        Save As copies the old rows onto the new id, then the open sidebar
+        keeps ``messages``, compaction, and any save-failed notice. Later
+        writes go to the new id. When writes are already stopped, Clear
+        retries ``_dropped_db``, so that handle moves too.
+        """
+        self.session_id = session_id
+        if self.db is not None:
+            self.db = get_chat_history(session_id)
+        elif self._dropped_db is not None:
+            self._dropped_db = get_chat_history(session_id)
+
     def _save(self, write: Callable[[Any], None]) -> None:
         """Run one history write, or stop saving until Clear if it fails."""
         if self.db is None:
+            # Load parked an unreadable backend in _dropped_db. The first write
+            # tells the user the chat is not being saved; later writes stay in
+            # memory until Clear retries the backend.
+            if self._dropped_db is not None and not self.history_notice:
+                self.history_notice = history_save_failed_text()
+                self.history_notice_at = len(self.messages)
             return
         try:
             write(self.db)

@@ -146,6 +146,138 @@ def test_modified_writer_stays_modified_after_sidebar_open(ctx: Any) -> None:
         TestingFactory.close_doc(doc)
 
 
+def _save_untitled_with_sidebar(ctx: Any, doc: Any, url: str, args: tuple[Any, ...]) -> str:
+    _hide_sidebar(doc)
+    _open_sidebar_and_wait(ctx, doc)
+    doc.storeAsURL(url, args)
+    assert get_document_property(doc, "WriterAgentSessionURL") == url
+    assert doc.isModified() is False
+    return str(get_document_property(doc, "WriterAgentSessionID", "") or "")
+
+
+@native_test
+def test_untitled_save_persists_session_url_uno(ctx: Any) -> None:
+    """A copy made right after the first save gets its own id; the next save writes the URL."""
+    import shutil
+
+    doc = _load_visible(ctx, "private:factory/swriter")
+    reloaded = None
+    copied = None
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            odt = uno.systemPathToFileUrl(os.path.join(tmp, "original.odt"))
+            sid = _save_untitled_with_sidebar(ctx, doc, odt, ())
+            copy_path = os.path.join(tmp, "copy.odt")
+            shutil.copy(uno.fileUrlToSystemPath(odt), copy_path)
+            copy_url = uno.systemPathToFileUrl(copy_path)
+            copied = get_desktop(ctx).loadComponentFromURL(
+                copy_url,
+                "_blank",
+                0,
+                (create_property_value("Hidden", False),),
+            )
+            _hide_sidebar(copied)
+            copy_sid = _open_sidebar_and_wait(ctx, copied)
+            assert copy_sid != sid
+            _switch_to_property_deck(ctx, copied)
+            text = doc.getText()
+            text.insertString(text.getEnd(), "more", False)
+            doc.storeSelf(())
+            _switch_to_property_deck(ctx, doc)
+            TestingFactory.close_doc(doc)
+            doc = None
+            reloaded = get_desktop(ctx).loadComponentFromURL(
+                odt,
+                "_blank",
+                0,
+                (create_property_value("Hidden", False),),
+            )
+            assert get_document_property(reloaded, "WriterAgentSessionURL") == odt
+    finally:
+        if doc is not None:
+            TestingFactory.close_doc(doc)
+        if reloaded is not None:
+            TestingFactory.close_doc(reloaded)
+        if copied is not None:
+            TestingFactory.close_doc(copied)
+
+
+@native_test
+def test_save_as_with_sidebar_updates_session_identity_uno(ctx: Any) -> None:
+    """File Save As with the sidebar open restamps session id and URL for the new file."""
+    import hashlib
+
+    doc = _load_visible(ctx, "private:factory/swriter")
+    reloaded = None
+    try:
+        _hide_sidebar(doc)
+        with tempfile.TemporaryDirectory() as tmp:
+            first = uno.systemPathToFileUrl(os.path.join(tmp, "contract_a.odt"))
+            second = uno.systemPathToFileUrl(os.path.join(tmp, "contract_b.odt"))
+            doc.storeAsURL(first, ())
+            first_sid = _open_sidebar_and_wait(ctx, doc)
+            doc.storeAsURL(second, ())
+            expect = hashlib.sha256(second.encode("utf-8")).hexdigest()
+            assert get_document_property(doc, "WriterAgentSessionID") == expect
+            assert get_document_property(doc, "WriterAgentSessionURL") == second
+            assert get_document_property(doc, "WriterAgentSessionID") != first_sid
+            assert doc.isModified() is False
+            _switch_to_property_deck(ctx, doc)
+            TestingFactory.close_doc(doc)
+            doc = None
+            reloaded = get_desktop(ctx).loadComponentFromURL(
+                second,
+                "_blank",
+                0,
+                (create_property_value("Hidden", False),),
+            )
+            _hide_sidebar(reloaded)
+            reopened_sid = _open_sidebar_and_wait(ctx, reloaded)
+            assert reopened_sid == expect
+    finally:
+        if doc is not None:
+            TestingFactory.close_doc(doc)
+        if reloaded is not None:
+            TestingFactory.close_doc(reloaded)
+
+
+@native_test
+def test_untitled_docx_save_persists_session_url_uno(ctx: Any) -> None:
+    """A .docx copy made right after the first save gets its own id."""
+    import shutil
+
+    doc = _load_visible(ctx, "private:factory/swriter")
+    copied = None
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = uno.systemPathToFileUrl(os.path.join(tmp, "original.docx"))
+            sid = _save_untitled_with_sidebar(
+                ctx,
+                doc,
+                docx,
+                (create_property_value("FilterName", "MS Word 2007 XML"),),
+            )
+            copy_path = os.path.join(tmp, "copy.docx")
+            shutil.copy(uno.fileUrlToSystemPath(docx), copy_path)
+            copy_url = uno.systemPathToFileUrl(copy_path)
+            copied = get_desktop(ctx).loadComponentFromURL(
+                copy_url,
+                "_blank",
+                0,
+                (create_property_value("Hidden", False),),
+            )
+            _hide_sidebar(copied)
+            copy_sid = _open_sidebar_and_wait(ctx, copied)
+            assert copy_sid != sid
+            _switch_to_property_deck(ctx, copied)
+            _switch_to_property_deck(ctx, doc)
+    finally:
+        if doc is not None:
+            TestingFactory.close_doc(doc)
+        if copied is not None:
+            TestingFactory.close_doc(copied)
+
+
 @native_test
 def test_new_calc_is_unmodified_after_sidebar_open(ctx: Any) -> None:
     """Opening the chat sidebar must not ask to save an untouched spreadsheet."""
