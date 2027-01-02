@@ -12,6 +12,7 @@ import tempfile
 
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import linked_logo_for_test, logo_32_path, TestingFactory, with_native_doc
 from plugin.doc.visual_helpers import GENERATED_IMAGE_MAX_DISPLAY_MM, px_to_units
@@ -126,6 +127,30 @@ def test_insert_image_header_first_refused_when_header_off(ctx, doc):
     else:
         raise AssertionError("expected ToolExecutionError when header is off")
     assert style.getPropertyValue("HeaderIsOn") is False
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_image_header_refuses_unloadable_file_without_enabling(ctx, doc):
+    """A missing or undecodable picture must not turn the header on or wipe undo."""
+    style = _standard_style(doc)
+    style.setPropertyValue("HeaderIsOn", False)
+    text = doc.getText()
+    text.insertString(text.getEnd(), "seed", False)
+    before = undo_titles(doc)
+    fd, corrupt = tempfile.mkstemp(suffix=".png")
+    os.write(fd, b"not a png")
+    os.close(fd)
+    try:
+        insert_image_into_header_footer(doc, corrupt, "header", ctx=ctx)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("expected unloadable header image to raise")
+    finally:
+        os.unlink(corrupt)
+    assert style.getPropertyValue("HeaderIsOn") is False
+    assert undo_titles(doc) == before
 
 
 @native_test

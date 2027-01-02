@@ -261,6 +261,46 @@ def test_tool_call_missing_id_or_name_is_omitted_and_tool_result_omitted() -> No
     assert items[2]["call_id"] == "call_good"
 
 
+def test_reused_call_id_keeps_later_valid_output() -> None:
+    """A dropped call_0 must not hide a later valid call_0 and its output."""
+    client = DummyClient()
+    shim = OpenAIShim(client)
+    tools = [{"type": "function", "function": {"name": "fn", "parameters": {}}}]
+    messages = [
+        {"role": "user", "content": "first"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "call_0", "function": {"name": "", "arguments": "{}"}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_0", "content": "dropped"},
+        {"role": "user", "content": "second"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "call_0", "function": {"name": "fn", "arguments": "{}"}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_0", "content": "kept"},
+    ]
+    _method, _path, body, _headers = shim.build_chat_request(
+        messages, 100, None, tools, False, "gpt-6-astra", None
+    )
+    data = json.loads(body)
+    items = data["input"]
+    function_calls = [item["call_id"] for item in items if item.get("type") == "function_call"]
+    outputs = [
+        (item["call_id"], item["output"])
+        for item in items
+        if item.get("type") == "function_call_output"
+    ]
+    assert function_calls == ["call_0"]
+    assert outputs == [("call_0", "kept")]
+
+
 def test_payload_structure_and_format() -> None:
     client = DummyClient()
     shim = OpenAIShim(client)

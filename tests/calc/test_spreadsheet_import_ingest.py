@@ -91,6 +91,32 @@ def test_classify_error_display():
     assert formula == "=A1"
 
 
+def test_classify_and_ingest_resolve_none_formula_error_display():
+    # Calc's getDataArray() returns None for every formula error; error_display supplies the token.
+    assert classify_cell(None, "=NA()", error_display=lambda: "#N/A") == ("error", "#N/A", "=NA()")
+    assert classify_cell(None, "=A1", error_display=lambda: None) == ("formula", None, "=A1")
+
+    def _boom():
+        raise AssertionError("error_display must not run for non-None values")
+
+    assert classify_cell(1.0, "=ABS(-1)", error_display=_boom) == ("formula", 1.0, "=ABS(-1)")
+
+    errors = {(0, 0): "#DIV/0!", (1, 0): "#VALUE!", (2, 0): "#N/A"}
+    model = ingest_from_arrays(
+        sheet_name="S",
+        start_col=0,
+        start_row=0,
+        data_array=[[None, None, None]],
+        formula_array=[["=1/0", '=1+"abc"', "=NA()"]],
+        error_at=lambda c, r: errors.get((c, r)),
+    )
+    assert [(model.cells[a].type, model.cells[a].value) for a in ("A1", "B1", "C1")] == [
+        ("error", "#DIV/0!"),
+        ("error", "#VALUE!"),
+        ("error", "#N/A"),
+    ]
+
+
 def test_ingest_precedents_extraction_and_scope():
     model = ingest_from_arrays(
         sheet_name="S",

@@ -1903,7 +1903,7 @@ def _week_of_year(ordinal: int, year: int, day_of_year: int, loc: FormatLocale) 
     return week
 
 
-def _clock(days: float, places: int) -> tuple[int, int, int, float]:
+def clock(days: float, places: int) -> tuple[int, int, int, float]:
     """Hour, minute, second and fraction of a second (tools::Time::GetClock)."""
     part = days - _approx_floor(days)
     if part <= 0.0 or part >= 1.0:
@@ -1954,7 +1954,7 @@ def _write_datetime(section: _Section, x: float, loc: FormatLocale, null_day: in
             x = float(math.floor(x + 0.5))
     if info.kind != "date":
         if not info.grouped:
-            hour, minute, second, rest = _clock(x, info.after)
+            hour, minute, second, rest = clock(x, info.after)
             fraction = _fraction_digits(rest, info.after, one_more=True)
         else:  # [H], [M] or [S]: hours, minutes or seconds that do not start again
             seconds = _round(abs(x) * 86400.0, info.after)

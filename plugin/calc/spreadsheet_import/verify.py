@@ -20,8 +20,10 @@ if TYPE_CHECKING:
 def _values_equal(expected: Any, actual: Any) -> tuple[bool, str]:
     if expected is None and actual is None:
         return True, ""
-    if is_calc_error_display(expected) or is_calc_error_display(actual):
-        return str(expected) == str(actual), f"error display {expected!r} vs {actual!r}"
+    exp_err = is_calc_error_display(expected)
+    act_err = is_calc_error_display(actual)
+    if exp_err is not None or act_err is not None:
+        return exp_err == act_err, f"error display {expected!r} vs {actual!r}"
     if isinstance(expected, str) or isinstance(actual, str):
         return str(expected) == str(actual), f"string {expected!r} vs {actual!r}"
     if isinstance(expected, bool) or isinstance(actual, bool):

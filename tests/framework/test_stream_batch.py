@@ -70,6 +70,25 @@ def test_discard_then_control_put_leaves_queue_empty():
     assert raw.empty()
 
 
+def test_seal_keeps_pending_runs_for_one_flush():
+    """Stop seals first; flush_pending still emits the buffered tail once."""
+    raw = queue.Queue()
+    bq = BatchingStreamQueue(raw, batch_interval=10.0)
+    bq.put((StreamQueueKind.CHUNK, "Hello "))
+    bq.flush()
+    assert raw.get_nowait() == (StreamQueueKind.CHUNK, "Hello ")
+    bq.put((StreamQueueKind.CHUNK, "world!"))
+    bq.seal()
+    bq.put((StreamQueueKind.CHUNK, " late"))
+    bq.put((StreamQueueKind.STREAM_DONE, None))
+    assert raw.empty()
+    bq.flush()
+    assert raw.get_nowait() == (StreamQueueKind.CHUNK, "world!")
+    assert raw.empty()
+    bq.flush()
+    assert raw.empty()
+
+
 def test_batching_stream_queue_callbacks():
     """The content_cb / thinking_cb helpers feed the batcher."""
     raw = queue.Queue()
