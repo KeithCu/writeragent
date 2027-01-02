@@ -1005,26 +1005,41 @@ def test_cell_list_subitems_keep_level_on_write_back_uno(ctx: Any, doc: Any) -> 
     assert _cell_list_rows(doc) == [("A", 0, "1."), ("B", 0, "2.")], _cell_list_rows(doc)
 
 
-@native_test(nightly=True)
+@native_test
 @with_native_doc("writer")
 def test_list_item_spacing_kept_when_item_count_changes_uno(ctx: Any, doc: Any) -> None:
-    """Rewriting a spaced list with a different length keeps top margin on every item when untracked."""
+    """Rewriting a spaced list with a different length keeps top and end bottom margins when untracked."""
     tool_ctx = native_writer_tool_context(doc, ctx)
 
-    def _seed(items: tuple[str, ...], *, tc: bool = False) -> str:
+    def _seed(items: tuple[str, ...], *, tc: bool = False) -> tuple[str, list[int]]:
         reset_body(doc, ctx)
         ApplyDocumentContent().execute(
             tool_ctx,
             target="full_document",
             content="<ol>" + "".join(f"<li>{item}</li>" for item in items) + "</ol>",
         )
-        for para in body_paragraphs(doc.getText()):
+        paras = body_paragraphs(doc.getText())
+        for para in paras:
             para.setPropertyValue("ParaTopMargin", 300)
+        bottoms = [para.getPropertyValue("ParaBottomMargin") for para in paras]
         doc.setPropertyValue("RecordChanges", tc)
         html = GetDocumentContent().execute(tool_ctx, scope="full").get("content") or ""
-        return html[html.find("<ol>") : html.rfind("</ol>") + 5]
+        return html[html.find("<ol>") : html.rfind("</ol>") + 5], bottoms
 
-    old_ol = _seed(("First", "Second", "Third"))
+    def _margins() -> list[tuple[str, int, int]]:
+        return [
+            (
+                p.getString(),
+                p.getPropertyValue("ParaTopMargin"),
+                p.getPropertyValue("ParaBottomMargin"),
+            )
+            for p in body_paragraphs(doc.getText())
+        ]
+
+    old_ol, bottoms = _seed(("First", "Second", "Third"))
+    interior_bot, last_bot = bottoms[0], bottoms[-1]
+    assert last_bot > interior_bot, bottoms
+
     res = ApplyDocumentContent().execute(
         tool_ctx,
         target="search",
@@ -1032,9 +1047,27 @@ def test_list_item_spacing_kept_when_item_count_changes_uno(ctx: Any, doc: Any) 
         content="<ol><li>First</li><li>Second</li><li>Third</li><li>Fourth</li></ol>",
     )
     assert res["status"] == "ok", res
-    assert [
-        (p.getString(), p.getPropertyValue("ParaTopMargin")) for p in body_paragraphs(doc.getText())
-    ] == [("First", 300), ("Second", 300), ("Third", 300), ("Fourth", 300)]
+    assert _margins() == [
+        ("First", 300, interior_bot),
+        ("Second", 300, interior_bot),
+        ("Third", 300, interior_bot),
+        ("Fourth", 300, last_bot),
+    ]
+    doc.getUndoManager().undo()
+    assert len(body_paragraphs(doc.getText())) == 3
+
+    # Deleting the last item keeps the list's end bottom margin on the new last item.
+    res_del = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="search",
+        old_content=old_ol,
+        content="<ol><li>First</li><li>Second</li></ol>",
+    )
+    assert res_del["status"] == "ok", res_del
+    assert _margins() == [
+        ("First", 300, interior_bot),
+        ("Second", 300, last_bot),
+    ]
     doc.getUndoManager().undo()
     assert len(body_paragraphs(doc.getText())) == 3
 
@@ -1046,12 +1079,16 @@ def test_list_item_spacing_kept_when_item_count_changes_uno(ctx: Any, doc: Any) 
         content="<ol><li>First</li><li>Second</li><li>Third</li><li>Fourth</li></ol><p>Plain</p>",
     )
     assert res["status"] == "ok", res
-    assert [
-        (p.getString(), p.getPropertyValue("ParaTopMargin")) for p in body_paragraphs(doc.getText())
-    ] == [("First", 300), ("Second", 300), ("Third", 300), ("Fourth", 300), ("Plain", 0)]
+    assert _margins()[:4] == [
+        ("First", 300, interior_bot),
+        ("Second", 300, interior_bot),
+        ("Third", 300, interior_bot),
+        ("Fourth", 300, last_bot),
+    ]
+    assert _margins()[4][:2] == ("Plain", 0)
 
     # Track Changes on keeps existing behavior (only item 0 restores its margin on count change).
-    old_ol_tc = _seed(("First", "Second", "Third"), tc=True)
+    old_ol_tc, _tc_bottoms = _seed(("First", "Second", "Third"), tc=True)
     res_tc = ApplyDocumentContent().execute(
         tool_ctx,
         target="search",
@@ -1065,7 +1102,7 @@ def test_list_item_spacing_kept_when_item_count_changes_uno(ctx: Any, doc: Any) 
     ] == [("First", 300), ("Second", 0), ("Third", 0), ("Fourth", 0)]
 
     # A page break on the first item stays on item 0 and is not copied onto the added item.
-    old_one = _seed(("Only",))
+    old_one, _one_bottoms = _seed(("Only",))
     body_paragraphs(doc.getText())[0].setPropertyValue("BreakType", PAGE_BEFORE)
     res_brk = ApplyDocumentContent().execute(
         tool_ctx,

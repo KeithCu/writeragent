@@ -12,7 +12,9 @@ turned off). ``restore_host_para_props`` gives them back to the imported
 paragraphs and clears values ``SwHTMLParser`` stamped from the import target.
 ``raise_if_direct_breaks_lost`` refuses an untracked write that dropped a
 direct break or page style on paragraph 2 or later, using the same paragraph
-pairing as restore. ``pair_hosts_by_text`` is that text matcher, including
+pairing as restore except that items after the first in a count-changed list
+are restored without their break and treated as unpaired. ``pair_hosts_by_text``
+is that text matcher, including
 when the element counts are equal. The direct paragraph property tables and the shared-item
 reset helper here are also used by the StarWriter import engine in
 ``html_import``. This module does not import ``html_import``. LibrePy ships
@@ -274,9 +276,12 @@ def restore_host_para_props(
     no old paragraph's properties come back to it, and any *stamped* values it did not ask
     for are cleared so it shows its paragraph style's own values. When *first_host_kept* is
     true and *list_records* is provided (an untracked rewrite of a single same-kind list),
-    leading list-item paragraphs pair by position, extra list-item paragraphs take the last
-    paired host without its break or page-style properties, and elements after that list
-    stay unmapped. When *first_host_kept* is false (such as ``full_document``
+    leading list-item paragraphs pair the first item with ``hosts[0]``, the last leading
+    list item with ``hosts[-1]``, and items between them by position up to
+    ``hosts[max(len(hosts) - 2, 0)]``, stripping break and page-style properties after
+    element 0, while elements after that list stay unmapped. When supplied, *list_records*
+    is also reused as the block records instead of re-parsing *content*. When
+    *first_host_kept* is false (such as ``full_document``
     or header/footer rewrites, which clear the region first) and the counts differ, old and
     new paragraphs are paired by text so a surviving line keeps its direct layout. Exact
     text matches first; a changed block then matches without digits so a page-number field
@@ -418,6 +423,7 @@ def _match_para_text(text: str) -> str:
 
 
 def _without_breaks(host: HostPara) -> HostPara:
+    """Copy *host* without break or page-style properties so an added or moved paragraph does not repeat them."""
     return host._replace(
         props={name: value for name, value in host.props.items() if name not in BREAK_CHECK_PROPS}
     )
@@ -434,11 +440,13 @@ def _host_pairs(
 
     Equal counts pair by position. When the counts differ and *first_host_kept* is
     true, only element 0 takes ``hosts[0]`` and later elements stay unmapped unless
-    *list_records* marks a rewritten list, in which case leading list-item paragraphs
-    pair by position and extra list items take the last paired host without break or
-    page-style properties. When *first_host_kept* is false, surviving lines pair by
-    text. After a text pair, the first new paragraph keeps the old first paragraph's
-    break and page style.
+    *list_records* marks a rewritten list. In that case, leading list-item paragraphs
+    pair the first item with ``hosts[0]``, the last leading list item with ``hosts[-1]``,
+    and items between them by position up to the last interior old item
+    (``hosts[max(len(hosts) - 2, 0)]``), stripping break and page-style properties
+    after element 0; elements after that list stay unmapped. When *first_host_kept* is
+    false, surviving lines pair by text. After a text pair, the first new paragraph
+    keeps the old first paragraph's break and page style.
     """
     if len(elems) == len(hosts):
         return list(zip(elems, hosts))
@@ -447,23 +455,26 @@ def _host_pairs(
         unmapped = HostPara("", {})
         if list_records is None:
             return [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
-        pairs: list[tuple[Any, HostPara | None]] = []
-        para_idx = -1
-        in_list = True
-        prev_host: HostPara | None = None
+        n = 0
         for el in elems:
-            if in_list and supports_service(el, "com.sun.star.text.Paragraph"):
-                para_idx += 1
-                if para_idx < len(list_records) and list_records[para_idx].in_list:
-                    if para_idx < len(hosts):
-                        host = hosts[para_idx]
-                        prev_host = host
-                    else:
-                        host = _without_breaks(prev_host) if prev_host is not None else unmapped
-                    pairs.append((el, host))
-                    continue
-            in_list = False
-            pairs.append((el, unmapped))
+            if (
+                not supports_service(el, "com.sun.star.text.Paragraph")
+                or n >= len(list_records)
+                or not list_records[n].in_list
+            ):
+                break
+            n += 1
+        last_interior = max(len(hosts) - 2, 0)
+        pairs: list[tuple[Any, HostPara | None]] = []
+        for idx, el in enumerate(elems):
+            if idx >= n:
+                host = unmapped
+            elif idx == 0:
+                host = hosts[0]
+            else:
+                src = hosts[-1] if idx == n - 1 else hosts[min(idx, last_interior)]
+                host = _without_breaks(src) if src is not None else None
+            pairs.append((el, host))
         return pairs
     pairs = pair_hosts_by_text(elems, hosts)
     # The first new paragraph keeps the old first paragraph's break and page style.
@@ -591,8 +602,10 @@ def raise_if_direct_breaks_lost(
     *hosts* is the pre-clear element snapshot; index 0 keeps its host paragraph's break and
     page style, so indices ``1..len(hosts)-1`` are checked against *new_elems*. Pairing is
     the same as ``restore_host_para_props``: equal counts by position, *first_host_kept*
-    leaving later hosts unmapped when the counts differ, and a full-region rewrite pairing
-    surviving lines by text. When *partial_last* is true and the counts differ, the last
+    leaving later hosts unmapped when the counts differ (items after the first in a
+    count-changed list are restored without their break, so this check treats them as
+    unpaired), and a full-region rewrite pairing surviving lines by text. When
+    *partial_last* is true and the counts differ, the last
     replaced paragraph's surviving tail is rejoined onto ``new_elems[-1]`` whenever at
     least two elements remain, so ``hosts[-1]`` maps to ``new_elems[-1]``. Callers run this
     inside the write's undo group so raising rolls the edit back cleanly.

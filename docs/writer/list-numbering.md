@@ -92,11 +92,12 @@ project does not turn it on for these tests.
     item's kept level minus the nesting the parsed record already gives that first
     item when the written list is the only same-kind list (`first_block_layout`),
     including when the item count changes. With Track Changes off, an untracked
-    rewrite of a pure same-kind list whose item count changes also pairs leading
-    list-item paragraphs by position in `restore_host_para_props` and copies the
-    last paired item's non-break direct paragraph properties onto added list
-    items (so spacing stays uniform without copying page breaks or page styles,
-    and without affecting non-list paragraphs after the list or tracked edits).
+    rewrite of a pure same-kind list whose item count changes pairs the first
+    leading list item with the first old item, the last leading list item with
+    the last old item, and items between them by position up to the last
+    interior old item, stripping break and page-style properties after the first
+    (so spacing at the ends and inside the list stays intact without affecting
+    non-list paragraphs after the list or tracked edits).
     A level token on the first written
     item means the content states its levels, so a later item no deeper than
     that first item without a token is level 0 and is not shifted; deeper items
