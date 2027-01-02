@@ -445,19 +445,21 @@ def test_search_nearby_files_passes_cancel_to_grep_candidates():
     env.rpc.assert_called_once()
 
 
-def test_search_nearby_files_subset_over_max_files_reports_truncated():
-    candidates = [
-        {"url": f"file:///tmp/folder/doc_{idx}.odt", "path": f"/tmp/folder/doc_{idx}.odt"}
-        for idx in range(DEFAULT_GREP_MAX_FILES + 10)
-    ]
-    result, rpc_mock, _scope = _run_search_with_subset(
-        grep_return=(candidates, False, None),
-        file_subset="doc_",
-    )
+def test_search_nearby_files_subset_over_max_files_reports_truncated(tmp_path):
+    listing_root = str(tmp_path)
+    for idx in range(DEFAULT_GREP_MAX_FILES + 1):
+        (tmp_path / f"doc_{idx}.odt").write_bytes(b"")
+    tool = SearchNearbyFiles()
+    with _patched_fts_env(
+        listing_dir=listing_root,
+        index_context=("key", "db_path", MagicMock(), listing_root),
+        hybrid_kwargs={"return_value": {"hits": []}},
+    ) as env:
+        result = tool.execute(_ctx(), query="test", file_subset="doc_")
     assert result["status"] == "ok"
     assert result["truncated_files"] is True
     assert result.get("hint")
-    assert rpc_mock.call_count == DEFAULT_GREP_MAX_FILES
+    assert env.rpc.call_count == DEFAULT_GREP_MAX_FILES
 
 
 def test_search_nearby_files_grep_truncated_flag_is_preserved():

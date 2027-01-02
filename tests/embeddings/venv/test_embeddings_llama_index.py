@@ -5,7 +5,8 @@
 """Tests for plugin.embeddings.venv.embeddings_llama_index."""
 from __future__ import annotations
 
-import importlib
+import copy
+import importlib.util
 import sys
 import types
 from collections.abc import Iterator
@@ -267,10 +268,11 @@ def test_llama_index_ingest_passes_model_to_ensure_schema(tmp_path):
 
 @contextmanager
 def _llama_index_adapters() -> Iterator[types.ModuleType]:
-    """Yield embeddings_llama_index with adapter classes defined.
+    """Yield a private copy of embeddings_llama_index with adapter classes defined.
 
     Host pytest often lacks llama-index-core, so the production module skips
-    class definitions at import. Stub the LlamaIndex bases, reload, then restore.
+    class definitions at import. Stub the LlamaIndex bases, load a second copy
+    under a private name, then restore the stubs. The shared module is left alone.
     """
     if llama_index_installed():
         yield embeddings_llama_index
@@ -337,15 +339,21 @@ def _llama_index_adapters() -> Iterator[types.ModuleType]:
     sys.modules["llama_index.core.embeddings"] = embeddings_mod
     sys.modules["llama_index.core.vector_stores"] = types.ModuleType("llama_index.core.vector_stores")
     sys.modules["llama_index.core.vector_stores.types"] = stores_mod
+    copy_name = "embeddings_llama_index_stub_copy"
     try:
-        yield importlib.reload(embeddings_llama_index)
+        spec = importlib.util.spec_from_file_location(copy_name, embeddings_llama_index.__file__)
+        assert spec is not None and spec.loader is not None
+        copy_mod = importlib.util.module_from_spec(spec)
+        sys.modules[copy_name] = copy_mod
+        spec.loader.exec_module(copy_mod)
+        yield copy_mod
     finally:
+        sys.modules.pop(copy_name, None)
         for name, module in saved.items():
             if module is None:
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = module
-        importlib.reload(embeddings_llama_index)
 
 
 def test_hybrid_retriever_passes_doc_url_filter_to_fts():
@@ -417,6 +425,7 @@ def test_vector_store_add_empty_nodes_does_not_require_dim(tmp_path):
 
 
 def test_llama_index_ingest_missing_char_end_deletes_full_span(tmp_path):
+    pytest.importorskip("sqlite_vec")
     db_path = tmp_path / "corpus.db"
     meta_path = tmp_path / "corpus_meta.json"
     text = "hello world"
@@ -483,29 +492,72 @@ def test_llama_index_ingest_missing_char_end_deletes_full_span(tmp_path):
 
 
 def test_llama_index_ingest_delete_only_preserves_stored_dim(tmp_path):
+    pytest.importorskip("sqlite_vec")
     db_path = tmp_path / "corpus.db"
     meta_path = tmp_path / "corpus_meta.json"
-    conn = connect_corpus_db(db_path)
-    try:
-        ensure_schema(conn, dim=4, with_fts=True, with_vec=True, model="mock-model")
-        conn.execute(
-            "INSERT INTO model_metadata (embedding_model, dim, updated_at) VALUES (?, ?, ?)",
-            ("mock-model", 4, 1.0),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+
+    def _row(url: str, text: str = "hello") -> dict[str, object]:
+        return {
+            "doc_url": url,
+            "para_index": 0,
+            "char_start": 0,
+            "char_end": len(text),
+            "content_hash": url,
+            "text": text,
+            "file_mtime": 1.0,
+        }
 
     with _llama_index_adapters() as li:
-        result = li.llama_index_ingest(
-            str(db_path),
-            str(meta_path),
-            "mock-model",
-            [],
-            delete_keys=[{"doc_url": "file:///gone.odt", "para_index": 0}],
-            build_fts=True,
-            build_vectors=True,
-        )
 
-    assert result["dim"] == 4
+        class _CopyEmbedIndex:
+            def __init__(self, vector_store: object) -> None:
+                self._vector_store = vector_store
+
+            def insert_nodes(self, nodes: list) -> None:
+                copies = []
+                for node in nodes:
+                    copied = copy.copy(node)
+                    copied.embedding = [1.0, 0.0, 0.0, 0.0]
+                    copies.append(copied)
+                self._vector_store.add(copies)
+
+        def _from_vector_store(vector_store: object, embed_model: object = None, **kwargs: object) -> _CopyEmbedIndex:
+            del embed_model, kwargs
+            return _CopyEmbedIndex(vector_store)
+
+        with patch.object(li, "WriterAgentEmbedding", MagicMock), patch.dict(
+            sys.modules,
+            {
+                "llama_index.core": types.SimpleNamespace(
+                    VectorStoreIndex=types.SimpleNamespace(from_vector_store=_from_vector_store)
+                ),
+                "llama_index.core.schema": types.SimpleNamespace(
+                    TextNode=lambda text, metadata: SimpleNamespace(
+                        text=text, metadata=metadata, embedding=None, node_id=""
+                    )
+                ),
+            },
+        ):
+            result = li.llama_index_ingest(
+                str(db_path),
+                str(meta_path),
+                "mock-model",
+                [_row("file:///a"), _row("file:///b")],
+                build_fts=True,
+                build_vectors=True,
+            )
+            assert result["dim"] == 4
+            assert CorpusMeta.load(meta_path).dim == 4
+
+            deleted = li.llama_index_ingest(
+                str(db_path),
+                str(meta_path),
+                "mock-model",
+                [],
+                delete_keys=[{"doc_url": "file:///b", "para_index": 0}],
+                build_fts=True,
+                build_vectors=True,
+            )
+
+    assert deleted["dim"] == 4
     assert CorpusMeta.load(meta_path).dim == 4

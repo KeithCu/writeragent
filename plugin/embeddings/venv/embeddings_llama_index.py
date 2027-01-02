@@ -237,6 +237,7 @@ if llama_index_installed():
             from plugin.embeddings.venv.embeddings_sqlite import (
                 connect_corpus_db,
                 ensure_schema,
+                record_model_dim,
                 upsert_chunk_with_vector,
             )
 
@@ -269,6 +270,11 @@ if llama_index_installed():
                         with_fts=self._build_fts,
                         with_vec=self._build_vectors and bool(node.embedding),
                     )
+                # LlamaIndex VectorStoreIndex._get_node_with_embedding embeds a
+                # copy (llama_index/core/indices/vector_store/base.py:143-147),
+                # so the dimension is known here and not on the caller's nodes.
+                if self._build_vectors and dim is not None:
+                    record_model_dim(conn, self._embedding_model, dim)
                 conn.commit()
             finally:
                 conn.close()
@@ -391,16 +397,24 @@ def _vector_retriever(
     return index.as_retriever(similarity_top_k=fetch_k, filters=filters)
 
 
-def _write_meta(db_path: str, meta_path: str, model_name: str, dim: int) -> None:
+def _write_meta(db_path: str, meta_path: str, model_name: str) -> int:
+    """Write corpus meta, taking dim from model_metadata or the existing file."""
     from plugin.embeddings.embeddings_cache import CorpusMeta
-    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, corpus_chunk_count
+    from plugin.embeddings.venv.embeddings_sqlite import (
+        connect_corpus_db,
+        corpus_chunk_count,
+        stored_model_dim,
+    )
 
     conn = connect_corpus_db(db_path)
     try:
         count = corpus_chunk_count(conn)
+        stored = stored_model_dim(conn, model_name)
     finally:
         conn.close()
-    CorpusMeta.load(meta_path).update(
+    meta = CorpusMeta.load(meta_path)
+    dim = stored if stored is not None else meta.dim
+    meta.update(
         schema_version=SCHEMA_VERSION,
         storage_backend="llama_index",
         embedding_model=model_name,
@@ -408,6 +422,7 @@ def _write_meta(db_path: str, meta_path: str, model_name: str, dim: int) -> None
         chunk_count=count,
         updated_at=str(time.time()),
     ).save(meta_path)
+    return dim
 
 
 def build_writer_agent_hybrid_retriever(
@@ -471,10 +486,6 @@ def run_hybrid_retrieval_pipeline(
     )
     nodes = fusion_retriever.retrieve(query)
 
-    if doc_url_filter:
-        allowed = str(doc_url_filter)
-        nodes = [n for n in nodes if str((n.node.metadata or {}).get("doc_url") or "") == allowed]
-
     from plugin.embeddings.venv.embeddings_parent_hits import expand_nodes_to_parent_paragraphs
 
     nodes = expand_nodes_to_parent_paragraphs(db_path, nodes)
@@ -512,17 +523,12 @@ def llama_index_ingest(
         delete_by_chunk_locator,
         delete_paragraph_keys,
         ensure_schema,
-        stored_model_dim,
     )
 
     conn = connect_corpus_db(db_path)
     try:
         meta = CorpusMeta.load(meta_path)
         dim = meta.dim if (meta.is_valid and meta.dim > 0) else None
-        if dim is None:
-            stored_dim = stored_model_dim(conn, model_name)
-            if stored_dim is not None and stored_dim > 0:
-                dim = stored_dim
         ensure_schema(conn, dim=dim, with_fts=build_fts, with_vec=build_vectors and dim is not None, model=model_name)
 
         if delete_keys:
@@ -545,13 +551,8 @@ def llama_index_ingest(
         conn.close()
 
     if not rows:
-        write_dim = dim or 0
-        if write_dim <= 0:
-            existing = CorpusMeta.load(meta_path)
-            if existing.is_valid and existing.dim > 0:
-                write_dim = existing.dim
-        _write_meta(db_path, meta_path, model_name, write_dim)
-        return {"indexed": 0, "dim": write_dim, "storage_backend": "llama_index"}
+        written_dim = _write_meta(db_path, meta_path, model_name)
+        return {"indexed": 0, "dim": written_dim, "storage_backend": "llama_index"}
 
     nodes = []
     for row in rows:
@@ -592,10 +593,9 @@ def llama_index_ingest(
         if heartbeat_fn:
             heartbeat_fn({"phase": "embed", "progress": min(i + EMBEDDINGS_INGEST_BATCH_SIZE, len(nodes)), "total": len(nodes)})
 
-    final_dim = len(nodes[0].embedding) if nodes and nodes[0].embedding else (dim or 0)
-    _write_meta(db_path, meta_path, model_name, final_dim)
+    written_dim = _write_meta(db_path, meta_path, model_name)
 
-    return {"indexed": len(nodes), "dim": final_dim, "storage_backend": "llama_index"}
+    return {"indexed": len(nodes), "dim": written_dim, "storage_backend": "llama_index"}
 
 
 def llama_index_knn_search(

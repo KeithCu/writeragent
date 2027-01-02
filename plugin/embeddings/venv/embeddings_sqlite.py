@@ -15,6 +15,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -358,6 +359,14 @@ def stored_model_dim(conn: sqlite3.Connection, model: str) -> int | None:
     except conn_operational_error(conn):
         pass
     return None
+
+
+def record_model_dim(conn: sqlite3.Connection, model: str, dim: int) -> None:
+    """Store embedding dimension for *model*. Callers commit."""
+    conn.execute(
+        "INSERT OR REPLACE INTO model_metadata (embedding_model, dim, updated_at) VALUES (?, ?, ?)",
+        (model, dim, time.time()),
+    )
 
 
 def _missing_vector_chunk_row(row: Any) -> dict[str, Any]:
@@ -1057,6 +1066,7 @@ __all__ = [
     "model_slug",
     "paragraph_bodies_for_locators",
     "rebuild_fts_corpus_index",
+    "record_model_dim",
     "remove_file_from_index_in_db",
     "stored_model_dim",
     "upsert_chunk_with_vector",

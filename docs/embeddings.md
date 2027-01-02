@@ -342,7 +342,7 @@ Experimental backends use side-by-side stores: `writeragent_embeddings/zvec/` or
 
 1. **Shared `chunks` table** — paragraph text stored once.
 2. **Per-model `vec_chunks_<model_slug>`** — isolated vector tables.
-3. **`model_metadata`** — dimension and last update per model.
+3. **`model_metadata`** — dimension and last update per model. Hybrid ingest and LlamaIndex `WriterAgentVectorStore.add` both write this row; a delete-only LlamaIndex run reads it back into `corpus_meta.json`.
 4. **Relative expiry** — models more than 7 days older than the active model are dropped + `VACUUM` during ingest.
 
 Changing **Embedding Model** in Settings forces a **cold rebuild** for that folder, including the zvec and LanceDB stores. Auto and explicit incremental maintain both take that path. Search does not query the previous vec table. The old incremental alignment pass is not used for a model change: it called ingest with no rows and left the vec index empty, partial, or sized for the previous dimension.
@@ -736,7 +736,7 @@ This option subclasses LlamaIndex core interfaces to map them directly to the ex
 | Adapter | Role |
 |---------|------|
 | `WriterAgentEmbedding` | Local `SentenceTransformer` via `embed_texts` |
-| `WriterAgentVectorStore` | Read/write `chunks` / `vec_chunks` |
+| `WriterAgentVectorStore` | Read/write `chunks` / `vec_chunks`; records the embedding dimension in `model_metadata` |
 | `WriterAgentFTSRetriever` | FTS5 over `passages`; `doc_url_filter` is applied on this leg before fusion |
 | `build_writer_agent_hybrid_retriever` / `run_hybrid_retrieval_pipeline` | RRF fusion → optional cross-encoder rerank → tool hits |
 

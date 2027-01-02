@@ -16,6 +16,7 @@ from plugin.framework.errors import ToolExecutionError, user_stopped_payload
 from plugin.framework.send_cancellation import SendCancelled, is_cancelled
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework import url_utils
+from plugin.scripting.trusted_rpc import CANCEL_CODES
 
 log = logging.getLogger(__name__)
 
@@ -205,13 +206,10 @@ class SearchNearbyFiles(ToolBase):
                     cancel=scope,
                     doc_url_filter=doc_url_filter,
                 )
-            except ToolExecutionError as exc:
-                # The embeddings worker reports Stop as CANCELLED; trusted RPC keeps that code.
-                if exc.code in ("CANCELLED", "USER_STOPPED"):
-                    raise _FolderHybridSearchCancelled() from exc
-                log.exception("research_search_nearby_files failed")
-                raise _FolderHybridSearchFailed(str(exc)) from exc
             except Exception as exc:
+                # The embeddings worker reports Stop as CANCELLED; trusted RPC keeps that code.
+                if isinstance(exc, ToolExecutionError) and exc.code in CANCEL_CODES:
+                    raise _FolderHybridSearchCancelled() from exc
                 log.exception("research_search_nearby_files failed")
                 raise _FolderHybridSearchFailed(str(exc)) from exc
             if result.get("error"):
@@ -225,13 +223,8 @@ class SearchNearbyFiles(ToolBase):
             elif len(filter_urls) == 1:
                 hits = _hybrid_hits(next(iter(filter_urls)))
             else:
-                from plugin.doc.document_research_grep import DEFAULT_GREP_MAX_FILES
-
-                if len(filter_urls) > DEFAULT_GREP_MAX_FILES:
-                    truncated_files = True
-                subset_urls = sorted(filter_urls)[:DEFAULT_GREP_MAX_FILES]
                 combined: list[dict[str, Any]] = []
-                for doc_url in subset_urls:
+                for doc_url in sorted(filter_urls):
                     combined.extend(_hybrid_hits(doc_url))
                 # Per-file RRF scores are rank-based, not comparable across files; order here is
                 # best-effort until corpus search accepts multiple doc_url filters in one query.
