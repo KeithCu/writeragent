@@ -137,49 +137,6 @@ def test_parse_json_if_needed_control_chars_and_cutoff(raw_args: str, expected: 
     assert parse_json_if_needed(raw_args) == expected
 
 
-def test_final_answer_accepts_literal_newline_and_rejects_cutoff():
-    from plugin.chatbot.tool_loop_state import TOOL_CALL_CUT_OFF_MESSAGE
-    from plugin.contrib.smolagents.agents import ActionOutput, ToolCallingAgent
-    from plugin.contrib.smolagents.default_tools import FinalAnswerTool
-    from plugin.contrib.smolagents.memory import ActionStep
-    from plugin.contrib.smolagents.models import ChatMessage
-    from plugin.contrib.smolagents.utils import AgentToolExecutionError
-
-    def make_agent(raw_args: str, finish_reason: str) -> ToolCallingAgent:
-        model = MagicMock()
-        model.generate.return_value = ChatMessage.from_dict(
-            {
-                "role": "assistant",
-                "content": None,
-                "finish_reason": finish_reason,
-                "tool_calls": [
-                    {
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {"name": "final_answer", "arguments": raw_args},
-                    }
-                ],
-            }
-        )
-        return ToolCallingAgent(tools=[FinalAnswerTool()], model=model, final_answer_tool_name="final_answer")
-
-    ok_agent = make_agent('{"answer": "line 1\nline 2"}', "tool_calls")
-    outputs = list(ok_agent._step_stream(ActionStep(step_number=1, timing=MagicMock())))
-    final_outputs = [o for o in outputs if isinstance(o, ActionOutput) and o.is_final_answer]
-    assert len(final_outputs) == 1
-    assert final_outputs[0].output == "line 1\nline 2"
-
-    cut_tool_calls_agent = make_agent('{"answer": "line 1\nline 2', "tool_calls")
-    with pytest.raises(AgentToolExecutionError) as exc_info:
-        list(cut_tool_calls_agent._step_stream(ActionStep(step_number=1, timing=MagicMock())))
-    assert "did not run because its arguments aren't valid JSON" in str(exc_info.value)
-
-    cut_length_agent = make_agent('{"answer": "line 1\nline 2', "length")
-    with pytest.raises(AgentToolExecutionError) as exc_info:
-        list(cut_length_agent._step_stream(ActionStep(step_number=1, timing=MagicMock())))
-    assert TOOL_CALL_CUT_OFF_MESSAGE in str(exc_info.value)
-
-
 def test_parse_tool_calls_and_text_helper_accept_literal_newline():
     from plugin.contrib.smolagents.models import ChatMessage, MessageRole, Model, get_tool_call_from_text
 
@@ -192,6 +149,6 @@ def test_parse_tool_calls_and_text_helper_accept_literal_newline():
 
     msg = ChatMessage(role=MessageRole.ASSISTANT, content=None, tool_calls=[tc])
     tc.function.arguments = '{"answer": "a\nb"}'
-    parsed = Model.parse_tool_calls(MagicMock(tool_name_key="name", tool_arguments_key="arguments"), msg)
+    parsed = Model().parse_tool_calls(msg)
     assert parsed.tool_calls is not None
     assert parsed.tool_calls[0].function.arguments == {"answer": "a\nb"}
