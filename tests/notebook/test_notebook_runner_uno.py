@@ -20,6 +20,7 @@ from unittest.mock import patch
 import uno
 from com.sun.star.beans import PropertyValue
 
+from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.notebook.cell_registry import cell_id_to_hex, load_registry
 from plugin.notebook.form_lookup import find_control_shape_by_name
@@ -1667,7 +1668,7 @@ def test_rerun_after_docx_reopen_keeps_one_image(ctx, doc):
             assert "NEW_DOCX_STDOUT" in body
     finally:
         if reopened is not None:
-            reopened.close(True)
+            close_scratch_document(reopened)
         try:
             ipynb.unlink()
         except OSError:
