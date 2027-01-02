@@ -367,3 +367,34 @@ def test_insert_content_at_position_caret_block_applies_styles(at_start, at_end,
     else:
         mock_import.assert_called_once()
         assert mock_import.call_args.kwargs["apply_styles"] is True
+
+
+@pytest.mark.parametrize("recording", [False, True])
+def test_insert_at_selection_disposes_rebuilt_frames_only_when_untracked(recording: bool) -> None:
+    """Non-collapsed selection replaces dispose rebuilt frames when untracked and skip while recording."""
+    rng = MagicMock()
+    rng_text = MagicMock()
+    rng_text.compareRegionStarts.return_value = 1
+    rng.getText.return_value = rng_text
+    trimmed = MagicMock()
+    trimmed.getText.return_value = rng_text
+    model = MagicMock()
+    edited_html = '<div id="KeepBox"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Changed</p></div></div>'
+
+    with (
+        patch("plugin.writer.html_insert._resolve_selection_range", return_value=(rng, rng_text, MagicMock())),
+        patch("plugin.writer.html_insert.raise_if_range_hosts_nested_table"),
+        patch("plugin.writer.html_insert.without_trailing_break", return_value=trimmed),
+        patch("plugin.writer.html_insert.image_placeholders.dispose_rebuilt_frames") as dispose_rebuilt,
+        patch("plugin.writer.html_insert.html_block_replace.block_range_replace_flags") as mock_flags,
+        patch("plugin.writer.html_insert.html_block_replace.import_block_range_replace", return_value=WriteReport()),
+    ):
+        mock_flags.return_value = MagicMock(whole_paragraphs=True)
+        html_insert._insert_at_selection(
+            model, MagicMock(), edited_html, rng, recording=recording, trim_boundary_breaks=True
+        )
+
+    if recording:
+        dispose_rebuilt.assert_not_called()
+    else:
+        dispose_rebuilt.assert_called_once_with(trimmed, edited_html)

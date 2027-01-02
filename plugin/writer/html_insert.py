@@ -549,6 +549,8 @@ def _insert_at_selection(
     # an inset start/end past a one-character paragraph counts as whole-paragraph and the write
     # never reaches a break that _edit_selection's checks excluded.
     rng = without_trailing_break(rng, trim_boundary_breaks=is_block or trim_boundary_breaks)
+    if not recording:
+        image_placeholders.dispose_rebuilt_frames(rng, content)
     cursor = rng_text.createTextCursorByRange(rng.getStart())
     # Inline content (plain text or inline tags, no newline)
     # replaces the selection in place, like typing over it. Otherwise

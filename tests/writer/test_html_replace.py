@@ -929,3 +929,36 @@ def test_replace_single_range_passes_unshown_frames_range_only_for_partial_range
 
     expected_unshown = None if covers_whole else text_range
     assert keep_imgs.call_args.kwargs["unshown_frames_range"] is expected_unshown
+
+
+@pytest.mark.parametrize("recording", [False, True])
+def test_replace_single_range_disposes_rebuilt_frames_only_when_untracked(recording: bool) -> None:
+    """Partial single-range replaces dispose rebuilt frames when untracked and leave them while recording."""
+    from plugin.writer import html_import, write_report
+
+    model = MagicMock()
+    text_range = MagicMock()
+    text_obj = MagicMock()
+    text_obj.getString.return_value = ""
+    text_range.getText.return_value = text_obj
+    text_obj.createTextCursorByRange.return_value = MagicMock()
+    edited_html = '<div id="KeepBox"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Changed</p></div></div>'
+
+    with (
+        patch("plugin.writer.record_changes.is_recording_changes", return_value=recording),
+        patch("plugin.writer.html_replace.range_covers_whole_text", return_value=False),
+        patch("plugin.writer.html_replace.raise_if_range_hosts_nested_table"),
+        patch("plugin.writer.html_replace.image_placeholders.keep_placeholder_images") as keep_imgs,
+        patch("plugin.writer.html_replace.image_placeholders.dispose_rebuilt_frames") as dispose_rebuilt,
+        patch.object(html_import, "insert_mixed_or_plain_html", return_value=write_report.WriteReport()),
+        patch.object(html_block_replace, "lo_style_for_replaced_range", return_value=(False, None)),
+        patch.object(html_block_replace, "block_range_replace_flags", return_value=html_block_replace.BlockReplacePlan(False, True, None)),
+        patch.object(html_block_replace, "import_block_range_replace", return_value=write_report.WriteReport()),
+    ):
+        keep_imgs.return_value.__enter__.return_value = edited_html
+        html_replace.replace_single_range_with_content(model, text_range, edited_html, MagicMock())
+
+    if recording:
+        dispose_rebuilt.assert_not_called()
+    else:
+        dispose_rebuilt.assert_called_once_with(text_range, edited_html)
