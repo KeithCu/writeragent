@@ -1553,7 +1553,7 @@ def test_image_generate_rejects_huge_selection_export():
         mock_svc.assert_not_called()
 
 
-def test_image_list_at_page_never_calls_gotorange():
+def test_image_list_at_page_never_moves_selection():
     ctx = TestingFactory.create_context(doc_type="writer")
     ctx.services.document = MagicMock()
     ctx.doc.getGraphicObjects = MagicMock()
@@ -1576,7 +1576,7 @@ def test_image_list_at_page_never_calls_gotorange():
     assert res["status"] == "ok"
     assert len(res["images"]) == 1
     assert res["images"][0]["page"] == 2
-    vc.gotoRange.assert_not_called()
+    controller.select.assert_not_called()
 
 
 def test_image_list_at_page_zero_not_reported_as_page():
@@ -1602,7 +1602,7 @@ def test_image_list_at_page_zero_not_reported_as_page():
     assert res["status"] == "ok"
     assert len(res["images"]) == 1
     assert "page" not in res["images"][0]
-    vc.gotoRange.assert_not_called()
+    controller.select.assert_not_called()
 
 
 class _FakeTextRange:
@@ -1702,7 +1702,38 @@ def test_image_list_selection_save_fails_skips_select_and_page():
     assert len(res["images"]) == 1
     assert "page" not in res["images"][0]
     controller.select.assert_not_called()
-    vc.gotoRange.assert_not_called()
+
+
+def test_image_list_shape_collection_skipped():
+    ctx = TestingFactory.create_context(doc_type="writer")
+    ctx.services.document = MagicMock()
+    ctx.doc.getGraphicObjects = MagicMock()
+    graphic = MagicMock()
+    graphic.getSize.return_value = MagicMock(Width=1000, Height=1000)
+    graphic.getPropertyValue.side_effect = lambda name: MagicMock()
+    anchor = MagicMock()
+    anchor.getStart.return_value = MagicMock()
+    graphic.getAnchor.return_value = anchor
+
+    shape_sel = MagicMock()
+    shape_sel.supportsService.side_effect = lambda name: name == "com.sun.star.drawing.ShapeCollection"
+    vc = MagicMock()
+    vc.getPage.return_value = 2
+    controller = MagicMock()
+    controller.getViewCursor.return_value = vc
+    controller.getSelection.return_value = shape_sel
+    ctx.doc.getCurrentController = MagicMock(return_value=controller)
+
+    with (
+        patch("plugin.doc.visual_helpers.get_visual_doc_type", return_value="writer"),
+        patch("plugin.doc.visual_helpers.list_graphic_objects", return_value=[GraphicEntry(("Pic", graphic))]),
+    ):
+        res = ImageList().execute(ctx)
+
+    assert res["status"] == "ok"
+    assert len(res["images"]) == 1
+    assert "page" not in res["images"][0]
+    controller.select.assert_not_called()
 
 
 def test_image_list_select_false_omits_page():

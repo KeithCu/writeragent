@@ -45,6 +45,7 @@ from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.tool_schema import page_index_param
+from plugin.framework.uno_context import supports_service
 from ..specialized_base import ToolWriterImageBase, enum_param
 
 from .image_utils import (
@@ -703,11 +704,15 @@ class ImageList(ToolWriterImageBase):
                                 try:
                                     ctrl = doc.getCurrentController()
                                     vc = ctrl.getViewCursor() if ctrl is not None else None
-                                    if vc is not None:
-                                        # KeepViewSelection saves the current selection object
-                                        # (text ranges, picture, draw shape, or table cursor)
-                                        # and puts it back through XSelectionSupplier.select,
-                                        # leaving picture or table-cell mode via select().
+                                    selection = ctrl.getSelection() if ctrl is not None and vc is not None else None
+                                    # Skip a shape selection because select() of a shape ends a text
+                                    # edit inside it (SdrEndTextEdit in SwXTextView::select,
+                                    # sw/source/uibase/uno/unotxvw.cxx), and skip None (e.g. a
+                                    # selected media object or a comment being edited) because there
+                                    # is nothing to put back.
+                                    if selection is not None and not supports_service(
+                                        selection, "com.sun.star.drawing.ShapeCollection"
+                                    ):
                                         guard = KeepViewSelection(ctrl)
                                         guard.__enter__()
                                         selection_guard = guard
@@ -715,7 +720,7 @@ class ImageList(ToolWriterImageBase):
                                     reraise_if_disposed(exc)
                                     selection_guard = None
                             try:
-                                if selection_guard is not None and selection_guard.has_saved and anchor is not None:
+                                if selection_guard is not None and anchor is not None:
                                     assert ctrl is not None and vc is not None
                                     start = anchor.getStart()
                                     if start is not None and ctrl.select(start):

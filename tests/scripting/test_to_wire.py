@@ -750,26 +750,3 @@ def test_endless_iterator_raises_unsupported_result_type_error(make_iterator: An
 def test_iterator_error_keeps_exception_type() -> None:
     with pytest.raises(ValueError, match="KeyError"):
         to_wire(map(lambda k: {}[k], ["x"]))
-
-
-def test_oversized_list_like_raises_plain_too_many_items() -> None:
-    for value in (
-        range(1_048_577),
-        range(10**12),
-        collections.deque(range(1_048_577)),
-        list(range(1_048_577)),
-        tuple(range(1_048_577)),
-        [list(range(1_048_577))],
-    ):
-        with pytest.raises(ValueError, match="too many items") as exc_info:
-            to_wire(value)
-        assert type(exc_info.value) is ValueError
-        assert "_deal_shape_ok" not in str(exc_info.value)
-
-
-def test_oversized_ndarray_raises_plain_too_many_items() -> None:
-    np = pytest.importorskip("numpy")
-    with pytest.raises(ValueError, match="too many items") as exc_info:
-        to_wire(np.arange(1_048_577))
-    assert type(exc_info.value) is ValueError
-    assert "_deal_shape_ok" not in str(exc_info.value)

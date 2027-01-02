@@ -891,14 +891,6 @@ def _deal_shape_ok(shape: object) -> bool:
     )
 
 
-def _check_shape_limit(shape: tuple[int, ...]) -> None:
-    """Raise a plain ValueError before @deal.pre on should_use_binary_envelope fires."""
-    if any(d > _SHAPE_DIM_CAP for d in shape):
-        raise ValueError(
-            f"Result has too many items ({max(shape):,}); limit is {_SHAPE_DIM_CAP:,}."
-        )
-
-
 @deal.pre(lambda shape: _deal_shape_ok(shape))
 @deal.post(lambda *a, result=_DEAL_RETURN, **k: isinstance(_deal_return(*a, result=result), int))
 @deal.ensure(lambda shape, *a, result=_DEAL_RETURN, **k: _deal_return(*a, result=result) >= 0)
@@ -2014,10 +2006,12 @@ def _child_pack_result(
             # kinds would let complex (``c``) through, where astype(float64)
             # drops the imaginary part, and void/structured, which raise
             # inside the cast. Same kind rule (is_numeric_wire_kind) as the DataFrame path.
-            if result.ndim in (1, 2) and is_numeric_wire_kind(kind):
-                _check_shape_limit(shape)
-                if should_use_binary_envelope(shape, min_cells=min_cells, force=force):
-                    return child_pack_split_grid(result)
+            if (
+                result.ndim in (1, 2)
+                and is_numeric_wire_kind(kind)
+                and should_use_binary_envelope(shape, min_cells=min_cells, force=force)
+            ):
+                return child_pack_split_grid(result)
             # Recurse on tolist() so the list path (grid_from_nested_list)
             # goes on the wire. Returning the ndarray unchanged would give a
             # DataFrame under 100 cells an ndarray body that
@@ -2073,7 +2067,6 @@ def _child_pack_result(
         else:
             grid = list(result)
             grid_shape = (len(grid),)
-        _check_shape_limit(grid_shape)
         if should_use_binary_envelope(grid_shape, min_cells=min_cells, force=force):
             # host_pack_split_grid is the stdlib grid packer that both the host
             # (host_pack_data) and the venv use.

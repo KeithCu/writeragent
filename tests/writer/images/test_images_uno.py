@@ -30,6 +30,7 @@ from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING, _scan_region_con
 from plugin.draw.shapes import DeleteShape
 from tests.writer.doc_builders import accept_all_changes, list_redline_types, list_redlines, reject_all_changes
 from tests.writer.docx_objects_fixture import build_docx_objects_doc
+from com.sun.star.awt import Size
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.HoriOrientation import CENTER, RIGHT
@@ -861,3 +862,24 @@ def test_image_list_reports_page_with_picture_or_cell_block_selected(ctx, doc):
     sel_after_tbl = ctrl.getSelection()
     assert sel_after_tbl.supportsService("com.sun.star.text.TextTableCursor")
     assert sel_after_tbl.getRangeName() == "A1:B2"
+
+    sd = doc.createSearchDescriptor()
+    sd.setSearchString("text")
+    ctrl.select(doc.findAll(sd))
+    res_multi = ImageList().execute(tctx)
+    assert res_multi["status"] == "ok", res_multi
+    assert res_multi["images"][0]["page"] == 1, res_multi["images"]
+    assert ctrl.getSelection().getCount() == 2
+
+    # Run shape selection last: in headless UNO, select(text) after select(shape)
+    # still leaves getSelection() reporting SvxShapeCollection.
+    shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    shape.setSize(Size(3000, 2000))
+    shape_cur = text.createTextCursor()
+    shape_cur.gotoStart(False)
+    text.insertTextContent(shape_cur, shape, False)
+    ctrl.select(shape)
+    res_shape = ImageList().execute(tctx)
+    assert res_shape["status"] == "ok", res_shape
+    assert "page" not in res_shape["images"][0], res_shape["images"]
+    assert ctrl.getSelection().supportsService("com.sun.star.drawing.ShapeCollection")

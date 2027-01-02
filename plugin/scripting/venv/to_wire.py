@@ -507,10 +507,6 @@ def to_wire(
                         "Use itertools.islice to take part of it."
                     )
                 return _walk(items, depth + 1, is_packing_root)
-            if len(seq) > _MAX_ITERATOR_ITEMS:
-                raise ValueError(
-                    f"Result has too many items ({len(seq):,}); limit is {_MAX_ITERATOR_ITEMS:,}."
-                )
             return _walk(list(seq), depth + 1, is_packing_root)
 
         converted_scalar = _temporal_cell_to_stdlib(val, pd_mod)

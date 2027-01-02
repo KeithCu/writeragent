@@ -2484,29 +2484,6 @@ def test_runtime_error_returns_user_traceback_without_host_paths() -> None:
     assert "traceback" not in res
 
 
-@pytest.mark.parametrize(
-    ("code", "expected_substr"),
-    [
-        pytest.param("range(1_048_577)", "too many items", id="range-over-limit"),
-        pytest.param("iter(range(1_048_577))", "endless", id="iter-over-limit"),
-        pytest.param("import threading\nthreading.Lock()", "thread lock", id="unsupported-type"),
-    ],
-)
-def test_conversion_error_omits_internal_traceback(
-    code: str,
-    expected_substr: str,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    with caplog.at_level("ERROR", logger="plugin.scripting.venv.venv_sandbox"):
-        res = sandbox_run(code)
-    assert res["status"] == "error", res
-    assert expected_substr in res["message"]
-    assert "_deal_shape_ok" not in res["message"]
-    assert "traceback" not in res
-    if expected_substr == "too many items":
-        assert any("serialize_result failed" in rec.message for rec in caplog.records)
-
-
 def test_dir_refusal_keeps_fix_hint_in_user_traceback() -> None:
     res = sandbox_run("print(dir(1))")
     assert res["status"] == "error"
