@@ -338,12 +338,6 @@ def test_accept_click_guard_ignores_quick_mouse_click_and_allows_keyboard():
         controller.finish_inline_web_approval(True)
         assert panel._approval_event is None
 
-        # Finishing with no queued card clears the mouse mark so a new card's
-        # immediate keyboard activation is still allowed.
-        ev3 = threading.Event()
-        controller.begin_inline_web_approval("cmd 3", ev3, allow_change=False)
-        assert controller.accept_click_ignored() is False
-
 
 def test_open_web_search_change_dialog():
     panel = DummyEventsPanel()

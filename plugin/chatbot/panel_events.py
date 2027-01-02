@@ -16,8 +16,8 @@ from plugin.framework.logging import (
 
 log = logging.getLogger(__name__)
 
-# Ignore mouse clicks on Accept briefly after an approval card opens so a
-# double-click cannot approve the next queued ACP request unread.
+# Ignore mouse clicks on Accept briefly after any inline approval card opens
+# so a double-click cannot approve the next queued request unread.
 APPROVAL_CLICK_GUARD_SEC = 0.5
 
 
@@ -53,16 +53,16 @@ class PanelEventsController:
 
     _panel: Any
     _last_mcp_trouble: str
-    _approval_opened_at: float | None
-    _approval_mouse_at: float | None
+    _approval_opened_at: float
+    _approval_mouse_at: float
 
     def __init__(self, panel: Any) -> None:
         self._panel = panel
         # Last MCP trouble line this controller wrote, so recovery can restore
         # Ready only when that line is still showing.
         self._last_mcp_trouble = ""
-        self._approval_opened_at = None
-        self._approval_mouse_at = None
+        self._approval_opened_at = float("-inf")
+        self._approval_mouse_at = float("-inf")
 
     def _torn_down(self) -> bool:
         return bool(self._panel._panel_teardown or self._panel.ctx is None)
@@ -186,13 +186,16 @@ class PanelEventsController:
         self.finish_inline_web_approval(True, query_override=text)
 
     def note_accept_mouse_event(self) -> None:
-        """Record a mouse press or release on Accept so keyboard activation stays immediate."""
+        """Record a mouse press on Accept so keyboard activation stays immediate."""
         self._approval_mouse_at = time.monotonic()
 
     def accept_click_ignored(self) -> bool:
-        """True when a mouse click on Accept lands inside the post-open guard window."""
-        if self._approval_opened_at is None or self._approval_mouse_at is None:
-            return False
+        """True when a mouse click on Accept lands inside the post-open guard window.
+
+        ActionEvent does not say whether a mouse or a key caused it, so a recent
+        mouse press marks a mouse click. Keyboard activation is not part of a
+        double-click and is let through.
+        """
         now = time.monotonic()
         if (
             now - self._approval_opened_at < APPROVAL_CLICK_GUARD_SEC
@@ -214,7 +217,6 @@ class PanelEventsController:
         on_done = self._panel._approval_on_done
         self._panel._approval_event = None
         self._panel._approval_on_done = None
-        self._approval_opened_at = None
         set_waiting_for_user(False)
         self._panel._approval_query_for_engine = None
         b = self._panel._approval_ui_backup
@@ -248,8 +250,6 @@ class PanelEventsController:
         ev.set()
         if on_done is not None:
             on_done(approved)
-        if self._panel._approval_event is None:
-            self._approval_mouse_at = None
 
     def _on_http_server_started(self, url: str = "", **kwargs: Any) -> None:
         from plugin.framework.i18n import _
