@@ -22,7 +22,7 @@ Also: redaction helpers for debug logs that would otherwise embed large base64 (
 
 Concurrency: ``init_logging`` may run from bootstrap while workers already
 log. The debug log path, ``enable_agent_log``, the init lock, the activity dict
-(including ``waiting_for_user``), the activity lock, and the watchdog
+(including per-document ``waiting_for_user`` owner keys), the activity lock, and the watchdog
 hung_shown / stacks_dumped flags live in
 ``sys._writeragent_logging_shared``, accessed via ``process_global``.
 ``_debug_log_flush_lock`` rate-limits ``flush()`` so every log
@@ -78,8 +78,10 @@ def _create_logging_shared() -> _LoggingShared:
             "round_num": -1,
             "tool_name": None,
             "last_activity": 0.0,
-            "waiting_for_user": False,
+            "waiting_for_user": set(),
+            "owner": None,
             "status_control": None,
+            "hung_control": None,
         },
         "activity_lock": threading.Lock(),
         "hung_shown": False,
@@ -634,16 +636,30 @@ def _post_main(fn: Any, *args: Any, fail_msg: str) -> bool:
     return True
 
 
-def set_waiting_for_user(waiting: bool) -> None:
-    """Mark whether the turn is parked on an approval prompt only the user can answer."""
+def set_waiting_for_user(waiting: bool, owner: Any) -> None:
+    """Mark whether *owner* is parked on an approval prompt only the user can answer.
+
+    Callers pass ``id()`` of the panel's ``SendButtonListener``; answering, Stop,
+    dispose, and turn end all discard it so a reused id cannot inherit an old wait.
+    """
     shared = _shared()
     with shared["activity_lock"]:
         act = shared["activity"]
-        act["waiting_for_user"] = bool(waiting)
+        waiting_owners: set[Any] = act["waiting_for_user"]
+        if waiting:
+            waiting_owners.add(owner)
+        else:
+            waiting_owners.discard(owner)
         act["last_activity"] = time.monotonic()
 
 
-def update_activity_state(phase: str, round_num: Any = None, tool_name: str | None = None, status_control: Any = None) -> None:
+def update_activity_state(
+    phase: str,
+    round_num: Any = None,
+    tool_name: str | None = None,
+    status_control: Any = None,
+    owner: Any = None,
+) -> None:
     """Update shared activity state (call from main thread at phase boundaries).
 
     Pass phase='' when returning control to LibreOffice so the watchdog stops checking.
@@ -654,10 +670,11 @@ def update_activity_state(phase: str, round_num: Any = None, tool_name: str | No
     with shared["activity_lock"]:
         act = shared["activity"]
         act["phase"] = phase
+        act["owner"] = owner
         act["last_activity"] = time.monotonic()
-        # A phase boundary or turn end means the turn is no longer parked on an approval card;
-        # the flag must never outlive the turn and hide a later real hang.
-        act["waiting_for_user"] = False
+        # A phase boundary or turn end means this owner is no longer parked on an approval card;
+        # clear only this owner so another document's open card stays protected.
+        act["waiting_for_user"].discard(owner)
         if round_num is not None:
             act["round_num"] = round_num
         # Always assign tool_name so omitting it clears any previous tool.
@@ -665,9 +682,11 @@ def update_activity_state(phase: str, round_num: Any = None, tool_name: str | No
         if status_control is not None:
             act["status_control"] = status_control
 
-        ctrl_to_clear = act.get("status_control")
+        ctrl_to_clear = act.get("hung_control") or act.get("status_control")
         if not phase:
             act["status_control"] = None
+            act["hung_control"] = None
+            act["owner"] = None
 
     if not phase and ctrl_to_clear is not None:
         _post_main(_clear_hung_status, ctrl_to_clear, fail_msg="watchdog: failed to post Hung-status clear")
@@ -716,7 +735,7 @@ def _dump_thread_stacks() -> None:
         log.debug("watchdog: thread stack dump failed", exc_info=True)
 
 
-def _show_hung_status(status_control: Any, text: str) -> None:
+def _show_hung_status(status_control: Any, text: str, owner: Any = None) -> None:
     """Set Hung: status on the UI thread unless the turn ended, activity resumed, or approval is pending."""
     shared = _shared()
     with shared["activity_lock"]:
@@ -724,8 +743,8 @@ def _show_hung_status(status_control: Any, text: str) -> None:
         # Turn ended: update_activity_state("") already posted its clear and later ticks return at `if not phase`, so nothing would remove a late Hung: label.
         if not act["phase"]:
             return
-        # A card opened between the watchdog tick and this post must keep its "Waiting for approval…" line.
-        if act["waiting_for_user"]:
+        # A card opened on this document between the watchdog tick and this post must keep its "Waiting for approval…" line.
+        if owner in act["waiting_for_user"]:
             return
         # Activity resumed after the tick, so the stall decision is stale.
         if (time.monotonic() - act["last_activity"]) < _watchdog_threshold_sec:
@@ -745,17 +764,23 @@ def _watchdog_check(status_control: Any) -> None:
         round_num = act["round_num"]
         tool_name = act["tool_name"]
         last = act["last_activity"]
-        waiting = bool(act["waiting_for_user"])
+        owner = act["owner"]
+        waiting = owner in act["waiting_for_user"]
         active_status_control: Any = act["status_control"] or status_control
+        hung_control: Any = act["hung_control"]
     if not phase:
         return
     # Time spent waiting on the user to answer an approval prompt is not a stall.
     elapsed = 0.0 if waiting else time.monotonic() - last
     if elapsed < _watchdog_threshold_sec:
         shared["stacks_dumped"] = False
-        if shared["hung_shown"] and active_status_control is not None:
-            if _post_main(_clear_hung_status, active_status_control, fail_msg="watchdog: failed to clear Hung status"):
+        ctrl_to_clear = hung_control or active_status_control
+        if shared["hung_shown"] and ctrl_to_clear is not None:
+            if _post_main(_clear_hung_status, ctrl_to_clear, fail_msg="watchdog: failed to clear Hung status"):
                 shared["hung_shown"] = False
+                with shared["activity_lock"]:
+                    if act["hung_control"] is ctrl_to_clear:
+                        act["hung_control"] = None
         return
     msg = "WATCHDOG: no activity for %ds; phase=%s round=%s tool=%s" % (int(elapsed), phase, round_num, tool_name if tool_name else "")
     log.debug(f"[Chat] {msg}")
@@ -769,8 +794,11 @@ def _watchdog_check(status_control: Any) -> None:
         hung_text = "%s %s round %s" % (_HUNG_STATUS_PREFIX, phase, round_num)
         if tool_name:
             hung_text += " %s" % tool_name
-        if _post_main(_show_hung_status, active_status_control, hung_text, fail_msg="watchdog: failed to post Hung status to main thread"):
+        if _post_main(_show_hung_status, active_status_control, hung_text, owner, fail_msg="watchdog: failed to post Hung status to main thread"):
             shared["hung_shown"] = True
+            with shared["activity_lock"]:
+                if act["phase"]:
+                    act["hung_control"] = active_status_control
 
 
 def _watchdog_loop(status_control: Any) -> None:

@@ -31,6 +31,7 @@ from plugin.tests.testing_utils import (
     pinned_writer_tool_context,
     with_native_doc,
 )
+from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import is_text_table, iter_elements, reset_direct_char_formatting
 from plugin.writer import html_insert, image_placeholders as ip, xhtml_style_postprocess as xhtml_post
 from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -48,6 +49,7 @@ from tests.writer.doc_builders import (
     body_shape,
     body_structure,
     body_texts,
+    bookmark_offset,
     find_first,
     insert_named_table,
     list_redline_types,
@@ -1813,3 +1815,155 @@ def test_partial_selection_inline_html_overrides_win_uno(ctx: Any, doc: Any) -> 
     paid = find_first(doc, "$500")
     assert float(paid.getPropertyValue("CharWeight")) == 100.0
     assert int(paid.getPropertyValue("CharColor")) == 0xFF0000
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_inline_at_cursor_keeps_host_font_and_size_uno(ctx: Any, doc: Any) -> None:
+    """Untracked caret inline insert (and trailing space) keeps direct host font and size, including across Undo."""
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+
+    # 1. Paragraph-level direct font/size (as DOCX paragraphs carry) with "<b>bold</b> ".
+    _reset_plain_body(doc, ctx, "Hello world")
+    whole = find_first(doc, "Hello world")
+    whole.setPropertyValue("CharFontName", "Liberation Sans")
+    whole.setPropertyValue("CharHeight", 9.0)
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    undo_mgr.clear()
+
+    html_insert.insert_inline_at_cursor(doc, ctx, caret, "<b>bold</b> ")
+    assert text.getString() == "Hello bold world", text.getString()
+    bold_rng = find_first(doc, "bold")
+    assert bold_rng.getPropertyValue("CharFontName") == "Liberation Sans"
+    assert float(bold_rng.getPropertyValue("CharHeight")) == 9.0
+    assert float(bold_rng.getPropertyValue("CharWeight")) >= 150.0
+    space_rng = text.createTextCursorByRange(find_first(doc, "bold ").getEnd())
+    space_rng.goLeft(1, True)
+    assert space_rng.getString() == " "
+    assert space_rng.getPropertyValue("CharFontName") == "Liberation Sans"
+    assert float(space_rng.getPropertyValue("CharHeight")) == 9.0
+    assert float(space_rng.getPropertyValue("CharWeight")) == 100.0
+    tail_rng = find_first(doc, "world")
+    assert tail_rng.getPropertyValue("CharFontName") == "Liberation Sans"
+    assert float(tail_rng.getPropertyValue("CharHeight")) == 9.0
+
+    # Undo preserves paragraph-level font/size (trailing-space reset did not drop them).
+    _reset_plain_body(doc, ctx, "Hello world")
+    whole = find_first(doc, "Hello world")
+    whole.setPropertyValue("CharFontName", "Liberation Sans")
+    whole.setPropertyValue("CharHeight", 9.0)
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    undo_mgr.clear()
+    with WriterCompoundUndo(doc, "inline insert"):
+        html_insert.insert_inline_at_cursor(doc, ctx, caret, "<b>bold</b> ")
+    undo_mgr.undo()
+    assert text.getString() == "Hello world", text.getString()
+    for word in ("Hello", "world"):
+        rng = find_first(doc, word)
+        assert rng.getPropertyValue("CharFontName") == "Liberation Sans", word
+        assert float(rng.getPropertyValue("CharHeight")) == 9.0, word
+
+    # 2. Inline insert with character-style markup ("<em>hi</em> ") clears Emphasis on trailing space.
+    _reset_plain_body(doc, ctx, "Hello world")
+    whole = find_first(doc, "Hello world")
+    whole.setPropertyValue("CharFontName", "Liberation Sans")
+    whole.setPropertyValue("CharHeight", 9.0)
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+
+    html_insert.insert_inline_at_cursor(doc, ctx, caret, "<em>hi</em> ")
+    assert text.getString() == "Hello hi world", text.getString()
+    hi_rng = find_first(doc, "hi")
+    assert hi_rng.getPropertyValue("CharFontName") == "Liberation Sans"
+    assert float(hi_rng.getPropertyValue("CharHeight")) == 9.0
+    space_rng = text.createTextCursorByRange(find_first(doc, "hi ").getEnd())
+    space_rng.goLeft(1, True)
+    assert space_rng.getPropertyValue("CharFontName") == "Liberation Sans"
+    assert float(space_rng.getPropertyValue("CharHeight")) == 9.0
+    assert space_rng.getPropertyValue("CharStyleName") == ""
+
+    # 3. Inline markup inside a bold run inherits the shared bold look, matching plain text.
+    _reset_plain_body(doc, ctx, "Hello world")
+    find_first(doc, "Hello world").setPropertyValue("CharWeight", 150.0)
+    caret = text.createTextCursorByRange(find_first(doc, "lo w").getStart())
+    html_insert.insert_inline_at_cursor(doc, ctx, caret, "<span>x</span>")
+    assert text.getString() == "Helxlo world", text.getString()
+    assert float(find_first(doc, "x").getPropertyValue("CharWeight")) >= 150.0
+
+
+@native_test
+@with_native_doc("writer")
+def test_whole_para_selection_inline_html_keeps_para_font_and_clears_trail_uno(ctx: Any, doc: Any) -> None:
+    """Whole-paragraph selection inline HTML keeps direct paragraph font and clears trailing emphasis."""
+    text = doc.getText()
+
+    # 1. Trailing space after <u>x</u> is not underlined.
+    _reset_plain_body(doc, ctx, "Hello world")
+    whole = text.createTextCursor()
+    whole.gotoStart(False)
+    whole.gotoEnd(True)
+    reset_direct_char_formatting(whole)
+    insert_content_at_position(doc, ctx, "<u>x</u> ", "selection", selection=find_first(doc, "Hello world"))
+    assert text.getString() == "x ", text.getString()
+    space_rng = text.createTextCursorByRange(text.getEnd())
+    space_rng.goLeft(1, True)
+    assert space_rng.getString() == " "
+    assert int(space_rng.getPropertyValue("CharUnderline")) == 0
+
+    # 2. Direct font/size on the paragraph stays DIRECT_VALUE on the paragraph itself.
+    _reset_plain_body(doc, ctx, "Hello world")
+    para = body_paragraphs(text)[0]
+    para.setPropertyValue("CharFontName", "Liberation Sans")
+    para.setPropertyValue("CharHeight", 9.0)
+    insert_content_at_position(doc, ctx, "<b>x</b> y", "selection", selection=find_first(doc, "Hello world"))
+    assert text.getString() == "x y", text.getString()
+    para_after = body_paragraphs(text)[0]
+    assert para_after.getPropertyState("CharFontName").value == "DIRECT_VALUE"
+    assert para_after.getPropertyValue("CharFontName") == "Liberation Sans"
+    assert float(para_after.getPropertyValue("CharHeight")) == 9.0
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_inline_at_cursor_keeps_point_bookmarks_uno(ctx: Any, doc: Any) -> None:
+    """Caret inline HTML insert keeps an existing point bookmark and a newly anchored bookmark."""
+    text = doc.getText()
+
+    # 1. Point bookmark already at the caret survives at offset 6.
+    _reset_plain_body(doc, ctx, "Hello world")
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("BM")
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    text.insertTextContent(caret, bm, False)
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    html_insert.insert_inline_at_cursor(doc, ctx, caret, "<b>x</b>")
+    assert text.getString() == "Hello xworld", text.getString()
+    assert doc.getBookmarks().hasByName("BM"), list(doc.getBookmarks().getElementNames())
+    assert bookmark_offset(doc, "BM") == 6
+
+    # 2. Bookmark anchor at the end of inserted inline HTML survives at offset 7.
+    _reset_plain_body(doc, ctx, "Hello world")
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    html_insert.insert_inline_at_cursor(doc, ctx, caret, '<b>x</b><a id="foo"></a>')
+    assert text.getString() == "Hello xworld", text.getString()
+    assert doc.getBookmarks().hasByName("foo"), list(doc.getBookmarks().getElementNames())
+    assert bookmark_offset(doc, "foo") == 7
+
+    # 3. Same cases after an emoji (supplementary-plane char shifts clipped enumerations).
+    _reset_plain_body(doc, ctx, "\U0001f600 Hello world")
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("BM")
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    text.insertTextContent(caret, bm, False)
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    html_insert.insert_inline_at_cursor(doc, ctx, caret, "<b>x</b>")
+    assert text.getString() == "\U0001f600 Hello xworld", text.getString()
+    assert doc.getBookmarks().hasByName("BM"), list(doc.getBookmarks().getElementNames())
+    assert bookmark_offset(doc, "BM") == 8
+
+    _reset_plain_body(doc, ctx, "\U0001f600 Hello world")
+    caret = text.createTextCursorByRange(find_first(doc, "world").getStart())
+    html_insert.insert_inline_at_cursor(doc, ctx, caret, '<b>x</b><a id="foo"></a>')
+    assert text.getString() == "\U0001f600 Hello xworld", text.getString()
+    assert doc.getBookmarks().hasByName("foo"), list(doc.getBookmarks().getElementNames())
+    assert bookmark_offset(doc, "foo") == 9

@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+from com.sun.star.awt import Size
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, execute_calc_tool
@@ -61,6 +63,17 @@ def _dirty_writer_doc(doc) -> None:
     para_styles = families.getByName("ParagraphStyles")
     para_styles.insertByName(_USER_STYLE, doc.createInstance("com.sun.star.style.ParagraphStyle"))
     para_styles.getByName("Standard").setPropertyValue("CharWeight", 150.0)
+    # A marked draw shape leaves Writer in the draw shell; wiping the text does not leave it.
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(2000, 2000))
+    doc.getDrawPage().add(shape)
+    shape.setPropertyValue("AnchorType", AT_PAGE)
+    doc.getCurrentController().select(shape)
+    # Reading the selection applies a pending shell change at once, so the wipe
+    # always starts from the draw shell this shape selection is meant to leave.
+    sel = doc.getCurrentController().getSelection()
+    assert sel.supportsService("com.sun.star.drawing.ShapeCollection")
+    assert sel.getCount() == 1
 
 
 @native_test
@@ -81,6 +94,9 @@ def test_pooled_writer_wipe_leaves_next_document_clean(ctx):
         assert not reused.getTextTables().hasElements()
         assert not reused.getRedlines().createEnumeration().hasMoreElements()
         assert reused.getPropertyValue("RecordChanges") is False
+        assert reused.getDrawPage().getCount() == 0
+        # gotoEnd raises "no text selection" if the wipe left the draw shell in place.
+        reused.getCurrentController().getViewCursor().gotoEnd(False)
 
         cur = reused.getText().createTextCursor()
         cur.gotoStart(False)

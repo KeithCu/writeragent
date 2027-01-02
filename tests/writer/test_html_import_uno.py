@@ -9185,29 +9185,34 @@ def test_insert_before_keeps_page_breaks_on_inline_and_empty_import_uno(ctx: Any
         assert after[1].getPropertyValue("BreakType") == PAGE_BEFORE
         assert after[2].getPropertyValue("BreakType") == BREAK_NONE
 
-    # Inline markup that LibreOffice splits into its own paragraph (floated image or anchor)
-    # moves PAGE_BEFORE onto the new paragraph without duplicating it on the target.
+    # Inline markup isolated inside the target paragraph (floated image or anchor) stays in
+    # the target paragraph and keeps PAGE_BEFORE there without adding a split or duplicating it.
     png_b64 = base64.b64encode(Path(logo_32_path()).read_bytes()).decode("ascii")
     for label, html, expected_texts in (
         (
             "floated_img",
             f'<img src="data:image/png;base64,{png_b64}" align="left">',
-            ["Before", "", "Target", "After"],
+            ["Before", "Target", "After"],
         ),
         (
             "anchor_leadin",
             '<a name="x"></a><b>x</b> ',
-            ["Before", "x", " Target", "After"],
+            ["Before", "x Target", "After"],
         ),
     ):
         seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
         body_paragraphs(text)[1].setPropertyValue("BreakType", PAGE_BEFORE)
+        before_graphics = doc.getGraphicObjects().getCount()
         res = tool.execute(tctx, target="search", old_content="Target", position="before", content=html)
         assert res["status"] == "ok", (label, res)
         after = body_paragraphs(text)
         assert [p.getString() for p in after] == expected_texts, label
         assert after[1].getPropertyValue("BreakType") == PAGE_BEFORE, label
         assert after[2].getPropertyValue("BreakType") == BREAK_NONE, label
+        if label == "floated_img":
+            assert doc.getGraphicObjects().getCount() == before_graphics + 1
+        else:
+            assert doc.getBookmarks().hasByName("x")
 
 
 @native_test

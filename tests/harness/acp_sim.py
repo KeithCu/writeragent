@@ -375,7 +375,7 @@ class PretendAgent:
         return True
 
     def _write_msg(self, msg: dict[str, Any]) -> bool:
-        """Write one JSON-RPC line. False when it never fully left, or a half line swallowed it."""
+        """Write one JSON-RPC line. False when it never fully left, or the reader cannot parse it."""
         raw = (json.dumps(msg, ensure_ascii=True) + "\n").encode("utf-8")
         if self.sched.choose(12, "split_msg") == 0 and len(raw) > 4:
             cut = 1 + self.sched.choose(len(raw) - 2, "split_at")
@@ -389,11 +389,22 @@ class PretendAgent:
         elif not self._write_stdout(raw):
             return False
         # Another prompt thread can write between the parts of a line. The
-        # message arrived only if stdout now ends with it as a line of its own.
+        # reader still sees the message when the combined line parses to it.
         if self.raw_out != raw and not self.raw_out.endswith(b"\n" + raw):
-            self.world.note_swallowed(self, msg)
-            return False
+            if not self._combined_line_delivered(msg):
+                self.world.note_swallowed(self, msg)
+                return False
         return True
+
+    def _combined_line_delivered(self, msg: dict[str, Any]) -> bool:
+        """True when the last stdout line still parses to ``msg``."""
+        body = bytes(self.raw_out)
+        if body.endswith(b"\n"):
+            body = body[:-1]
+        prev = body.rfind(b"\n")
+        line = body[prev + 1 :].decode("utf-8", errors="replace").strip()
+        accepted = acp_connection._accept_message(line)
+        return accepted is not None and accepted.get("id") == msg.get("id") and accepted.get("method") == msg.get("method")
 
     def _reply(self, req_id: Any, result: Any = None, error: Any = None) -> bool:
         msg: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id}
@@ -856,8 +867,8 @@ class PretendAgent:
         elif kind == 1:
             self._write_stdout(b"12\n")
         elif kind == 2:
-            # No newline: the next stdout line is glued to this fragment and
-            # WriterAgent drops the combined line as invalid JSON.
+            # No newline: the next stdout line is glued to this fragment.
+            # The reader skips the broken object and can still take a later one.
             self._write_stdout(b'{"jsonrpc":"2.0","method":"session/update"')
         elif kind == 3:
             self._write_stdout(b"\xff\xfe not utf8\n")

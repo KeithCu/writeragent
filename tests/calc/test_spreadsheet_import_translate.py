@@ -2005,6 +2005,8 @@ def test_translate_logical_error_keeps_its_error_code():
     "formula",
     [
         "=ISTEXT(Company_Name)",
+        "=ISNONTEXT(Company_Name)",
+        "=COUNTBLANK(Company_Name)",
         '="x"&Company_Name',
         '=IF(Company_Name="";"Company not specified";Company_Name)&" | CHF m"',
     ],
@@ -2076,7 +2078,7 @@ def test_translate_one_cell_is_passed_as_a_one_cell_range():
     assert res.data_ranges == ["Sheet2.$B$3:$B$3", "C1:C1"]
 
 
-@pytest.mark.parametrize("formula", ["=ISTEXT(A1)", "=ISBLANK(A1)"])
+@pytest.mark.parametrize("formula", ["=ISTEXT(A1)", "=ISNONTEXT(A1)", "=ISBLANK(A1)"])
 def test_translate_one_cell_type_tests_that_stay_native(formula):
     # ISTEXT of a ="" cell is TRUE, but that cell arrives as None like an empty one; =ISBLANK(A1)
     # alone would only pass Calc's own answer through Python.
@@ -2747,3 +2749,46 @@ def test_join_leftmost_div0_is_not_caught_by_ifna():
     locs = {"data": cell_data(res, {"A1": 0}), "np": np, "calc": calc, "math": math, "dt": dt}
     with pytest.raises(ZeroDivisionError):
         exec(f"result = {res.code}", locs)
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected_ranges", "cell_val", "expected"),
+    [
+        ("=COUNTBLANK(A1)", ["A1:A1"], BLANK, 1),
+        ("=COUNTBLANK(A1)", ["A1:A1"], "", 1),
+        ("=COUNTBLANK(A1)", ["A1:A1"], 0, 0),
+        ("=COUNTBLANK(Sheet1.A1)", ["Sheet1.A1:A1"], BLANK, 1),
+    ],
+)
+def test_countblank_single_cell_passes_one_cell_range(formula, expected_ranges, cell_val, expected):
+    res = translate_formula(formula, "B1")
+    assert res.ok and res.code is not None
+    assert res.data_ranges == expected_ranges
+    locs = {"data": cell_data(res, {"A1": cell_val}), "np": np, "calc": calc, "math": math, "dt": dt}
+    exec(f"result = {res.code}", locs)
+    assert locs["result"] == expected
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        ('=HOUR("14:30:00")', 14.0),
+        ('=MINUTE("14:30:45")', 30.0),
+        ('=SECOND("14:30:59")', 59.0),
+    ],
+)
+def test_hour_minute_second_parse_text_times(formula, expected):
+    res = translate_formula(formula, "B1")
+    assert res.ok and res.code is not None
+    assert exec_result(res, []) == expected
+
+
+def test_holds_text_matches_self_sheet_prefix_only():
+    same = translate_formula("=Sheet1.B1+1", "C1", text_cells={"B1"}, sheet_name="Sheet1")
+    assert same.ok and same.code == "(calc.number(data) + 1)"
+    lower = translate_formula("=sheet1.$B$1+1", "C1", text_cells={"B1"}, sheet_name="Sheet1")
+    assert lower.ok and lower.code == "(calc.number(data) + 1)"
+    other = translate_formula("=Sheet2.B1+1", "C1", text_cells={"B1"}, sheet_name="Sheet1")
+    assert other.ok and other.code == "(data + 1)"
+    branch = translate_formula("=IF(A1=1;Sheet1.B1;0)+1", "C1", text_cells={"B1"}, sheet_name="Sheet1")
+    assert branch.ok and "calc.number(" in branch.code

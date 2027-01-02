@@ -864,6 +864,38 @@ def test_search_slides_cap_hint():
     assert out["hint"] == "Showing 2 of 5. Narrow the query. This tool has no offset."
 
 
+def test_search_slides_counts_remaining_hits_in_boundary_shape_and_notes():
+    from plugin.draw.pages import SearchSlides
+
+    units = [(0, "S0", "hit hit hit"), (1, "S1", "hit hit")]
+    with patch("plugin.draw.pages.iter_shape_text_units", return_value=units), patch(
+        "plugin.draw.pages.DrawBridge"
+    ) as bridge_cls, patch("plugin.draw.pages.notes_text", return_value="hit hit"):
+        pages = MagicMock()
+        pages.getCount.return_value = 1
+        pages.getByIndex.return_value = MagicMock()
+        bridge_cls.return_value.get_pages.return_value = pages
+        ctx = MagicMock()
+        ctx.doc = MagicMock()
+        out = SearchSlides().execute(ctx, pattern="hit", regex=False, max_results=2)
+    assert len(out["matches"]) == 2
+    assert out["returned"] == 2
+    assert out["count"] == 7
+    assert out["hint"] == "Showing 2 of 7. Narrow the query. This tool has no offset."
+
+    with patch("plugin.draw.pages.iter_shape_text_units", return_value=[]), patch(
+        "plugin.draw.pages.DrawBridge"
+    ) as bridge_cls, patch("plugin.draw.pages.notes_text", return_value="hit hit hit"):
+        pages = MagicMock()
+        pages.getCount.return_value = 1
+        pages.getByIndex.return_value = MagicMock()
+        bridge_cls.return_value.get_pages.return_value = pages
+        out_notes = SearchSlides().execute(ctx, pattern="hit", regex=False, max_results=1)
+    assert len(out_notes["matches"]) == 1
+    assert out_notes["returned"] == 1
+    assert out_notes["count"] == 3
+
+
 def test_search_slides_rejects_bad_regex_and_empty_pattern():
     from plugin.draw.pages import SearchSlides
 

@@ -49,7 +49,8 @@ from typing import Any, NamedTuple
 
 from plugin.framework.doc_type import IMPRESS_DOCUMENT_SERVICE, is_impress
 from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_undo_action, unlocked_undo_manager
-from plugin.doc.document_research import path_settings_from_ctx, resolve_lo_directory_path, should_skip_filename
+from plugin.doc.document_research import path_settings_from_ctx, resolve_lo_directory_path
+from plugin.embeddings.embeddings_fs import should_skip_filename
 from plugin.draw.bridge import page_size
 from plugin.draw.design_look import derive_otp_look
 from plugin.draw.masters import assign_master_page, find_master, iter_masters

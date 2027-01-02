@@ -35,14 +35,14 @@ import math
 import time
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterator, Literal, NamedTuple, NoReturn, cast
 
-from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_shape_insert_undo, add_undo_action, unlocked_undo_manager
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, WriterCompoundUndo, add_shape_insert_undo, add_undo_action, unlocked_undo_manager
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param, flush_writer_layout
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.calc.address_utils import format_range_address, parse_address
+from plugin.calc.address_utils import format_range_address, parse_address, qualify_a1
 from plugin.calc.base import ToolCalcChartBase
 from plugin.calc.bridge import CalcBridge
 from plugin.framework.doc_type import DOCUMENT_SERVICES, DocumentType, get_document_type
@@ -391,8 +391,8 @@ def _kept_diagram_flags(old_diagram: Any, chart_type: str, kwargs: dict[str, Any
     }
     # Stacked and Percent share one StackMode in LibreOffice (WrappedStackingProperty,
     # chart2/source/controller/chartapiwrapper/DiagramWrapper.cxx), and _apply_chart_styling
-    # writes Percent after Stacked, so an explicit stacked=True must drop kept percent.
-    if kwargs.get("stacked") is True:
+    # writes Percent after Stacked, so any explicit stacked value must drop kept percent.
+    if kwargs.get("stacked") is not None:
         kept.pop("percent", None)
     return kept
 
@@ -591,9 +591,15 @@ def _apply_chart_styling(chart_doc: Any, **kwargs: Any) -> list[str]:
         return warnings
 
     # 1. 3D Mode, Stacking, Percent
+    stacked = kwargs.get("stacked")
+    percent = kwargs.get("percent")
     _set_diagram_flag(diagram, "Dim3D", kwargs.get("is_3d"), warnings)
-    _set_diagram_flag(diagram, "Stacked", kwargs.get("stacked"), warnings)
-    _set_diagram_flag(diagram, "Percent", kwargs.get("percent"), warnings)
+    _set_diagram_flag(diagram, "Stacked", stacked, warnings)
+    # In LibreOffice Stacked and Percent share one StackMode (DiagramWrapper.cxx),
+    # and setting Stacked=False does not clear Percent.
+    if stacked is False and percent is None and diagram.Percent:
+        percent = False
+    _set_diagram_flag(diagram, "Percent", percent, warnings)
 
     # 2. Bar/Column Orientation
     chart_type = kwargs.get("chart_type")
@@ -1042,19 +1048,23 @@ class SheetCharts:
 
         has_header = bool(kwargs.get("has_header", True))
         charts = sheet.getCharts()
-        charts.addNewByName(name, rect, (addr,), has_header, has_header)
-
-        try:
-            chart_obj = charts.getByName(name)
-            chart_doc = _chart_document_from_host(chart_obj)
-            if not chart_doc:
-                raise ToolExecutionError("Cannot access chart content.")
-            chart_doc.setDiagram(chart_doc.createInstance(service))
-            warnings = _apply_chart_styling(chart_doc, **kwargs)
-        except Exception:
-            # Insert already committed. Drop it so the error return is not an orphan chart.
-            _drop_failed_chart_insert(lambda: charts.removeByName(name), name)
-            raise
+        # Wrap addNewByName and setup in a rollback step so a failed create leaves
+        # neither the chart nor an insert/delete undo pair, while a successful create
+        # leaves one named undo entry instead of an unnamed SdrUndoInsertObj.
+        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Insert chart")) as step:
+            charts.addNewByName(name, rect, (addr,), has_header, has_header)
+            try:
+                chart_obj = charts.getByName(name)
+                chart_doc = _chart_document_from_host(chart_obj)
+                if not chart_doc:
+                    raise ToolExecutionError("Cannot access chart content.")
+                chart_doc.setDiagram(chart_doc.createInstance(service))
+                warnings = _apply_chart_styling(chart_doc, **kwargs)
+            except Exception:
+                # When undo is locked or unavailable, UndoStepOrRollback cannot roll back.
+                if not step.entered:
+                    _drop_failed_chart_insert(lambda: charts.removeByName(name), name)
+                raise
         return make_tool_ok(
             message=f"Chart '{name}' created on sheet '{sheet.getName()}'.",
             name=name,
@@ -1529,7 +1539,11 @@ def get_chart_info(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
     # Data ranges (Calc only)
     if ref.kind == "calc_sheet":
         try:
-            info["data_ranges"] = [format_range_address(r) for r in chart_obj.getRanges()]
+            sheets = doc.getSheets()
+            info["data_ranges"] = [
+                qualify_a1(sheets.getByIndex(r.Sheet).getName(), format_range_address(r))
+                for r in chart_obj.getRanges()
+            ]
         except Exception as exc:
             # Re-raise document disposal; other errors yield partial chart info.
             if is_disposal(exc):
@@ -1648,7 +1662,7 @@ def _edit_chart_with_undo(doc: Any, is_calc: bool, ref: ChartRef, chart_name: st
     # redone. A group undoes its entries last to first and redoes them first to last, so one entry
     # before the edit and one after it make our write run last in both directions
     # (ScUndoChartData::Undo and ScUndoChartData::Redo, sc/source/ui/undo/undodat.cxx).
-    with WriterCompoundUndo(doc, title):
+    with UndoStepOrRollback(doc, title):
         result = _edit_chart(doc, is_calc, ref, chart_name, before_change=record_before, **kwargs)
         add_undo_action(um, title, on_redo=partial(write, read()))
     return result

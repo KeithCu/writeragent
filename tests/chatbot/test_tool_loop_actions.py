@@ -67,6 +67,7 @@ class FakeHost:
         self.image_model_selector = None
         self.audio_wav_path = None
         self._orphan_send_outcome = None
+        self.status_control = None
         self.cached_uno_services = None
         self.appended = []
         self.statuses = []
@@ -1629,6 +1630,9 @@ def test_put_flushes_pending_chunks_before_control_item():
     turn.abort()
     assert raw_q.empty()
     assert turn.put((StreamQueueKind.CHUNK, "more")) is False
+    bq.flush()
+    assert raw_q.get_nowait() == (StreamQueueKind.CHUNK, "tail")
+    assert raw_q.empty()
 
 
 def test_new_turn_starts_clean_without_copying_previous_turn_client():
@@ -1755,6 +1759,110 @@ def test_turn_session_or_stop():
 
     abort_turn(host)
     assert turn_session_or_stop(host) is None
+
+
+def test_stop_flush_keeps_sealed_batcher_tail():
+    """Stop abort must not drop the 250 ms buffer before flush_pending runs."""
+    from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
+    from plugin.framework.async_stream import DrainOutcome, run_stream_drain_loop
+    from plugin.framework.send_cancellation import SendCancellation
+    from plugin.framework.stream_batch import BatchingStreamQueue
+
+    class Session:
+        def __init__(self) -> None:
+            self.messages: list[dict[str, str]] = [{"role": "user", "content": "q"}]
+
+    class Host:
+        def __init__(self) -> None:
+            self.session = Session()
+            self._orphan_send_outcome = None
+
+    host = Host()
+    turn = begin_send_turn(host)
+    raw_q: queue.Queue = queue.Queue()
+    batcher = BatchingStreamQueue(raw_q, batch_interval=10.0)
+    turn.queue = raw_q
+    turn.batcher = batcher
+
+    applied: list[str] = []
+    batcher.put((StreamQueueKind.CHUNK, "Hello "))
+    batcher.flush()
+    first = raw_q.get_nowait()
+    applied.append(first[1])
+
+    batcher.put((StreamQueueKind.CHUNK, "world!"))
+    abort_turn(host)
+    batcher.put((StreamQueueKind.CHUNK, " late"))
+
+    scope = SendCancellation()
+    scope.cancel()
+    outcome = DrainOutcome()
+    run_stream_drain_loop(
+        raw_q,
+        None,
+        outcome,
+        lambda text, is_thinking: applied.append(text),
+        on_stream_done=lambda item: True,
+        on_stopped=lambda: None,
+        on_error=lambda err: None,
+        cancel=scope,
+        flush_pending=batcher.flush,
+    )
+    assert applied == ["Hello ", "world!"]
+    assert turn.put((StreamQueueKind.CHUNK, "after")) is False
+    batcher.discard()
+
+
+def test_drop_turn_discards_pending_batcher_tail():
+    """drop_turn must drop a sealed tail so a later flush cannot emit it."""
+    from plugin.chatbot.tool_loop_actions import begin_send_turn, drop_turn
+    from plugin.framework.stream_batch import BatchingStreamQueue
+
+    class Session:
+        def __init__(self) -> None:
+            self.messages: list[dict[str, str]] = [{"role": "user", "content": "q"}]
+
+    class Host:
+        def __init__(self) -> None:
+            self.session = Session()
+            self._orphan_send_outcome = None
+
+    host = Host()
+    turn = begin_send_turn(host)
+    raw_q: queue.Queue = queue.Queue()
+    batcher = BatchingStreamQueue(raw_q, batch_interval=10.0)
+    turn.queue = raw_q
+    turn.batcher = batcher
+    batcher.put((StreamQueueKind.CHUNK, "old tail"))
+    drop_turn(host)
+    batcher.flush()
+    assert raw_q.empty()
+
+
+def test_begin_send_turn_discards_previous_pending_batcher_tail():
+    """A new send must drop the previous turn's sealed tail."""
+    from plugin.chatbot.tool_loop_actions import begin_send_turn
+    from plugin.framework.stream_batch import BatchingStreamQueue
+
+    class Session:
+        def __init__(self) -> None:
+            self.messages: list[dict[str, str]] = [{"role": "user", "content": "q"}]
+
+    class Host:
+        def __init__(self) -> None:
+            self.session = Session()
+            self._orphan_send_outcome = None
+
+    host = Host()
+    first = begin_send_turn(host)
+    raw_q: queue.Queue = queue.Queue()
+    batcher = BatchingStreamQueue(raw_q, batch_interval=10.0)
+    first.queue = raw_q
+    first.batcher = batcher
+    batcher.put((StreamQueueKind.CHUNK, "old tail"))
+    begin_send_turn(host)
+    batcher.flush()
+    assert raw_q.empty()
 
 
 # Discussion #2268: image_get's _mcp_image reached the model as ~300k chars of base64 tool text.
@@ -2434,3 +2542,26 @@ def test_build_tool_execute_fn_wires_web_research_approval_from_config():
 
     assert len(captured_ctx) == 1
     assert captured_ctx[0][1].approval_callback is not None
+
+
+def test_update_activity_state_effect_passes_host_owner_and_control():
+    import plugin.framework.logging as logging_mod
+    from plugin.chatbot.tool_loop_state import UpdateActivityStateEffect
+
+    host_a = FakeHost()
+    host_a.status_control = Mock(name="status_a")
+    host_b = FakeHost()
+    host_b.status_control = Mock(name="status_b")
+    shared = logging_mod._shared()
+    try:
+        logging_mod.set_waiting_for_user(True, owner=id(host_b))
+        ToolLoopEffectInterpreter(host_a).execute(
+            UpdateActivityStateEffect(phase="tool_execute", round_num=1, tool_name="edit")
+        )
+        act = shared["activity"]
+        assert act["owner"] == id(host_a)
+        assert act["status_control"] is host_a.status_control
+        assert id(host_b) in act["waiting_for_user"]
+    finally:
+        logging_mod.set_waiting_for_user(False, owner=id(host_b))
+        logging_mod.update_activity_state("")

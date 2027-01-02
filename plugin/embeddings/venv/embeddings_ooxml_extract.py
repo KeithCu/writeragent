@@ -213,8 +213,8 @@ def extract_pptx_passages(path: str) -> list[str]:
                                 if target.startswith("/"):
                                     target = target[1:]
                                 elif not target.startswith("ppt/"):
-                                    target = "ppt/" + target
-                                rid_to_slide[rel.get("Id")] = target
+                                    target = posixpath.join("ppt", target)
+                                rid_to_slide[rel.get("Id")] = posixpath.normpath(target)
                 except (ET.ParseError, defusedxml.DefusedXmlException, KeyError, zipfile.BadZipFile):
                     pass
 

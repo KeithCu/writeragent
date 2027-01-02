@@ -119,6 +119,34 @@ def test_extract_pptx_passages_order_and_notes(tmp_path: Path):
     ]
 
 
+def test_extract_pptx_passages_normalizes_relative_slide_targets(tmp_path: Path):
+    pptx = tmp_path / "rel_targets.pptx"
+    with zipfile.ZipFile(pptx, "w") as zf:
+        zf.writestr("ppt/presentation.xml", '''<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:sldIdLst>
+<p:sldId id="256" r:id="rId1"/>
+<p:sldId id="257" r:id="rId2"/>
+<p:sldId id="258" r:id="rId3"/>
+</p:sldIdLst>
+</p:presentation>''')
+        zf.writestr("ppt/_rels/presentation.xml.rels", '''<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="./slides/slide2.xml"/>
+<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../ppt/slides/slide3.xml"/>
+</Relationships>''')
+        for idx in (1, 2, 3):
+            zf.writestr(
+                f"ppt/slides/slide{idx}.xml",
+                f'<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+                f'<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Slide{idx}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+            )
+    assert ooxml.extract_pptx_passages(str(pptx)) == [
+        "[Slide: Slide1]\tSlide1",
+        "[Slide: Slide2]\tSlide2",
+        "[Slide: Slide3]\tSlide3",
+    ]
+
+
 def test_extract_docx_paragraphs_uses_python_docx(tmp_path: Path):
     pytest.importorskip("docx")
     from docx import Document

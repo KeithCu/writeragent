@@ -560,14 +560,14 @@ def test_watchdog_waiting_for_user_is_not_hung():
     saved = shared["hung_shown"]
     try:
         shared["hung_shown"] = False
-        update_activity_state("tool_execute", 1, "delegate_to_subagent", status_control=ctrl)
-        logging_mod.set_waiting_for_user(True)
+        update_activity_state("tool_execute", 1, "delegate_to_subagent", status_control=ctrl, owner="doc-a")
+        logging_mod.set_waiting_for_user(True, owner="doc-a")
         with shared["activity_lock"]:
             shared["activity"]["last_activity"] = time.monotonic() - 40
         with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
             logging_mod._watchdog_check(ctrl)
             assert ctrl.text == "Waiting for approval…"
-            logging_mod.set_waiting_for_user(False)
+            logging_mod.set_waiting_for_user(False, owner="doc-a")
             with shared["activity_lock"]:
                 shared["activity"]["last_activity"] = time.monotonic() - 40
             logging_mod._watchdog_check(ctrl)
@@ -597,13 +597,13 @@ def test_hung_post_skipped_when_card_opens_first():
     captured: list[tuple[Any, tuple[Any, ...]]] = []
     try:
         shared["hung_shown"] = False
-        update_activity_state("tool_execute", 1, "delegate_to_subagent", status_control=ctrl)
+        update_activity_state("tool_execute", 1, "delegate_to_subagent", status_control=ctrl, owner="doc-a")
         with shared["activity_lock"]:
             shared["activity"]["last_activity"] = time.monotonic() - 40
         with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a: captured.append((fn, a))):
             logging_mod._watchdog_check(ctrl)
         assert len(captured) == 1
-        logging_mod.set_waiting_for_user(True)
+        logging_mod.set_waiting_for_user(True, owner="doc-a")
         fn, args = captured[0]
         fn(*args)
         assert ctrl.text == "Waiting for approval…"
@@ -681,13 +681,134 @@ def test_phase_change_ends_waiting_for_user():
     saved = shared["hung_shown"]
     try:
         shared["hung_shown"] = False
-        logging_mod.set_waiting_for_user(True)
-        update_activity_state("tool_loop", status_control=ctrl)
+        logging_mod.set_waiting_for_user(True, owner="doc-a")
+        update_activity_state("tool_loop", status_control=ctrl, owner="doc-a")
         with shared["activity_lock"]:
             shared["activity"]["last_activity"] = time.monotonic() - 40
         with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
             logging_mod._watchdog_check(ctrl)
         assert ctrl.text.startswith("Hung:")
+    finally:
+        shared["hung_shown"] = saved
+        update_activity_state("")
+
+
+def test_waiting_for_user_isolated_per_owner():
+    import time
+    import plugin.framework.logging as logging_mod
+
+    class Ctrl:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def getText(self) -> str:
+            return self.text
+
+        def setText(self, value: str) -> None:
+            self.text = value
+
+    ctrl_a = Ctrl("Waiting for approval…")
+    ctrl_b = Ctrl("Waiting for approval…")
+    shared = logging_mod._shared()
+    saved = shared["hung_shown"]
+    captured: list[tuple[Any, tuple[Any, ...]]] = []
+    try:
+        shared["hung_shown"] = False
+        update_activity_state("tool_execute", 1, "web_search", status_control=ctrl_b, owner="doc-b")
+        logging_mod.set_waiting_for_user(True, owner="doc-a")
+        logging_mod.set_waiting_for_user(True, owner="doc-b")
+
+        # Answering doc-a leaves doc-b waiting.
+        logging_mod.set_waiting_for_user(False, owner="doc-a")
+        with shared["activity_lock"]:
+            shared["activity"]["last_activity"] = time.monotonic() - 40
+        with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+            logging_mod._watchdog_check(ctrl_b)
+        assert ctrl_b.text == "Waiting for approval…"
+
+        # Advancing doc-a does not clear doc-b's waiting state.
+        update_activity_state("tool_loop", 2, status_control=ctrl_a, owner="doc-a")
+        assert "doc-b" in shared["activity"]["waiting_for_user"]
+
+        # A queued _show_hung_status for doc-b is skipped if doc-b is waiting even when doc-a is active.
+        logging_mod.set_waiting_for_user(False, owner="doc-b")
+        update_activity_state("tool_execute", 1, "web_search", status_control=ctrl_b, owner="doc-b")
+        with shared["activity_lock"]:
+            shared["activity"]["last_activity"] = time.monotonic() - 40
+        with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a: captured.append((fn, a))):
+            logging_mod._watchdog_check(ctrl_b)
+        assert len(captured) == 1
+        logging_mod.set_waiting_for_user(True, owner="doc-b")
+        update_activity_state("tool_loop", 2, status_control=ctrl_a, owner="doc-a")
+        with shared["activity_lock"]:
+            shared["activity"]["last_activity"] = time.monotonic() - 40
+        fn, args = captured[0]
+        fn(*args)
+        assert ctrl_b.text == "Waiting for approval…"
+    finally:
+        logging_mod.set_waiting_for_user(False, owner="doc-a")
+        logging_mod.set_waiting_for_user(False, owner="doc-b")
+        shared["hung_shown"] = saved
+        update_activity_state("")
+
+
+def test_watchdog_clears_remembered_hung_control():
+    import time
+    import plugin.framework.logging as logging_mod
+
+    class Ctrl:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def getText(self) -> str:
+            return self.text
+
+        def setText(self, value: str) -> None:
+            self.text = value
+
+    shared = logging_mod._shared()
+    saved = shared["hung_shown"]
+    try:
+        with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+            # Case 1: B hung, A advances, one tick -> B is cleared and A is untouched.
+            ctrl_a, ctrl_b = Ctrl("Thinking..."), Ctrl("Working...")
+            shared["hung_shown"] = False
+            update_activity_state("do_send", status_control=ctrl_a, owner="A")
+            update_activity_state("tool_loop", 1, status_control=ctrl_b, owner="B")
+            with shared["activity_lock"]:
+                shared["activity"]["last_activity"] = time.monotonic() - 40
+            logging_mod._watchdog_check(ctrl_a)
+            assert ctrl_b.text.startswith("Hung:")
+            update_activity_state("tool_loop", 1, status_control=ctrl_a, owner="A")
+            logging_mod._watchdog_check(ctrl_a)
+            assert ctrl_b.text == ""
+            assert ctrl_a.text == "Thinking..."
+
+            # Case 2: B hung, A advances, B's turn ends before any tick -> B is cleared.
+            ctrl_a, ctrl_b = Ctrl("Thinking..."), Ctrl("Working...")
+            shared["hung_shown"] = False
+            update_activity_state("do_send", status_control=ctrl_a, owner="A")
+            update_activity_state("tool_loop", 1, status_control=ctrl_b, owner="B")
+            with shared["activity_lock"]:
+                shared["activity"]["last_activity"] = time.monotonic() - 40
+            logging_mod._watchdog_check(ctrl_a)
+            assert ctrl_b.text.startswith("Hung:")
+            update_activity_state("tool_loop", 1, status_control=ctrl_a, owner="A")
+            update_activity_state("", owner="B")
+            assert ctrl_b.text == ""
+            assert ctrl_a.text == "Thinking..."
+
+            # Case 3: A hung and in the slot, B's turn ends -> A is cleared.
+            ctrl_a, ctrl_b = Ctrl("Working..."), Ctrl("Thinking...")
+            shared["hung_shown"] = False
+            update_activity_state("tool_loop", 1, status_control=ctrl_a, owner="A")
+            with shared["activity_lock"]:
+                shared["activity"]["last_activity"] = time.monotonic() - 40
+            logging_mod._watchdog_check(ctrl_a)
+            assert ctrl_a.text.startswith("Hung:")
+            update_activity_state("", owner="B")
+            assert ctrl_a.text == ""
+            assert ctrl_b.text == "Thinking..."
     finally:
         shared["hung_shown"] = saved
         update_activity_state("")

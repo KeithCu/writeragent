@@ -170,6 +170,14 @@ def extract_indexable_passages(path: str) -> list[str] | None:
     return []
 
 
+def should_skip_filename(name: str) -> bool:
+    """Return True for Office lock files and temporary/backup filenames."""
+    if name.startswith("~$"):
+        return True
+    lower = name.lower()
+    return lower.endswith(".tmp") or lower.endswith(".bak")
+
+
 def guess_indexable_paths(directory: str) -> list[WriterFileEntry]:
     """List indexable document siblings in *directory* (stdlib scan, no UNO)."""
     listing_root = _normalize_path(directory)
@@ -180,6 +188,8 @@ def guess_indexable_paths(directory: str) -> list[WriterFileEntry]:
         log.debug("guess_indexable_paths listdir failed for %s", listing_root, exc_info=True)
         return []
     for name in names:
+        if should_skip_filename(name):
+            continue
         full = os.path.join(listing_root, name)
         if not os.path.isfile(full):
             continue
@@ -305,7 +315,7 @@ def paragraph_chunks_from_path(path: str, *, doc_url: str | None = None, file_mt
 
 
 def chunk_to_index_row(chunk: ParagraphChunk, *, chunk_id: int | None = None) -> dict[str, Any]:
-    """Dict shape for venv index_paragraphs / ingest."""
+    """Dict shape for venv corpus ingest."""
     row: dict[str, Any] = {
         "doc_url": chunk.doc_url,
         "para_index": chunk.para_index,

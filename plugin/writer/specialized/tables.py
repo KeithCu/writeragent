@@ -69,7 +69,7 @@ from ..match_location import describe_match_location
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..search_normalize import is_word_char
 from ..specialized_base import ToolWriterTableBase, enum_param
-from ..table_grid import BandDeleteFormulaState, CellValueBackup, TableFormulaRefresh, WordTotalsZeroGuard, band_cell_names, band_insert_formula_notes, bind_other_table_formulas, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, protected_merge_covers_band, row_spanning_cells, text_tables, warnings_after_band_delete, warnings_after_refused_band_delete, wide_box, writer_named_cells, writer_nesting
+from ..table_grid import BandDeleteFormulaState, CellValueBackup, TableFormulaRefresh, WordTotalsZeroGuard, band_cell_names, band_insert_formula_notes, bind_other_table_formulas, column_grid, finish_formulas_after_band_delete, get_table, merge_block_cell_names, nesting_for, not_nested, prepare_formulas_for_band_delete, prepare_formulas_for_table_delete, protected_merge_covers_band, row_spanning_cells, text_tables, warnings_after_band_delete, warnings_after_refused_band_delete, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     TablesKeptApart,
@@ -85,6 +85,7 @@ from ..table_redlines import (
     cells_of_row,
     delete_band_tracked,
     delete_writer_table,
+    require_no_protected_cells,
     nothing_new_struck,
     pending_deleted_rows,
     refuse_edit_over_pending_insertion,
@@ -1170,23 +1171,6 @@ class ManageTableStructure(ToolWriterTableBase):
             return self._tool_error(str(ve))
 
 
-def _block_cell_names(table: Any, first: str, last: str) -> list[str]:
-    """Cell names inside the rectangle defined by *first* and *last* (corners only if non-A1).
-
-    LibreOffice grows the block over merged cells it cuts through, and those extra cells are not checked.
-    """
-    p1 = writer_cell_position(first)
-    p2 = writer_cell_position(last)
-    if p1 is None or p2 is None:
-        return [first, last]
-    c0, r0 = min(p1[0], p2[0]), min(p1[1], p2[1])
-    c1, r1 = max(p1[0], p2[0]), max(p1[1], p2[1])
-    return [
-        n for n in writer_named_cells(table)
-        if (pos := writer_cell_position(n)) is not None and c0 <= pos[0] <= c1 and r0 <= pos[1] <= r1
-    ]
-
-
 class TableMergeCells(ToolWriterTableBase):
     """Merge a rectangular block of Writer table cells into one cell."""
 
@@ -1228,7 +1212,7 @@ class TableMergeCells(ToolWriterTableBase):
             return self._tool_error(str(ve))
         if first == last:
             return self._tool_error("cell_range must cover at least two cells.", code="INVALID_PARAM")
-        if (lock := edit_lock(ctx.doc, table.getCellByName(first), cells=_block_cell_names(table, first, last), table=table)) is not None:
+        if (lock := edit_lock(ctx.doc, table.getCellByName(first), cells=merge_block_cell_names(table, first, last), table=table)) is not None:
             return lock.error()
         # createCursorByCellName raises a bare RuntimeException on a name that is not a real cell
         # (e.g. lower-case 'a1'), so both corners are resolved against getCellNames() first.
@@ -1561,13 +1545,25 @@ class TableDelete(ToolWriterTableBase):
             nesting = nesting_for(ctx.doc, table, name)
             uno_ctx = resolve_uno_context(ctx)
             struck_before = struck_delete_count(ctx.doc, [table.getCellByName(n) for n in writer_named_cells(table)])
-            zero_guard = WordTotalsZeroGuard.capture(ctx.doc, exclude_table=name)
+            formula_state: BandDeleteFormulaState | None = None
+            formula_warnings: list[str] = []
 
             def _apply() -> bool:
+                nonlocal formula_state
+                if not uno_read(lambda: is_recording_changes(ctx.doc), False):
+                    # Refuse before recording the formula undo action so a blocked delete leaves no stray undo step.
+                    require_no_protected_cells(ctx.doc, table)
+                    formula_state = prepare_formulas_for_table_delete(ctx.doc, name)
                 # In review mode the wrapper below has just turned change tracking on; a user
                 # who tracks changes by hand has it on already. Either way the deletion must
                 # be recorded, not silently applied.
-                return delete_writer_table(ctx.doc, uno_ctx, table, name)
+                tracked = delete_writer_table(ctx.doc, uno_ctx, table, name)
+                if not tracked:
+                    # Untracked DelTable calls SetFieldsDirty(true) (sw/source/core/docnode/ndtbl.cxx);
+                    # a tracked delete strikes cells in place without dirtying fields.
+                    finish_formulas_after_band_delete(ctx.doc, formula_state)
+                    formula_warnings.extend(warnings_after_band_delete(formula_state, "table"))
+                return tracked
 
             tracked, _recorded = _mutate_or_rollback(ctx.doc, uno_ctx, _("WriterAgent: Delete table"), _apply)
             result = {
@@ -1584,10 +1580,8 @@ class TableDelete(ToolWriterTableBase):
                     "struck through, until the user accepts the change."
                 )
                 flag_tracked(result)
-            else:
-                # Untracked DelTable calls SetFieldsDirty(true) (sw/source/core/docnode/ndtbl.cxx);
-                # a tracked delete strikes cells in place without dirtying fields.
-                append_warnings(result, zero_guard.warnings())
+            elif formula_warnings:
+                append_warnings(result, formula_warnings)
             return result
         except ValueError as ve:
             return self._tool_error(str(ve))

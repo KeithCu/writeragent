@@ -35,6 +35,7 @@ from .calc_functions_util import (
     cell_text,
     cell_value,
     date_part,
+    time_part,
     collect_nonneg_ints,
     convert_base,
     coupon_schedule,
@@ -151,6 +152,7 @@ __all__ = [
     "hex2dec",
     "hex2oct",
     "hlookup",
+    "hour",
     "hstack",
     "hypgeomdist",
 ]
@@ -1150,6 +1152,12 @@ def hex2dec(number: Any) -> float:
 @propagate_errors
 def hex2oct(number: Any, places: Any = OMITTED) -> str | float:
     return convert_base(number, 16, 8, places)
+
+
+@propagate_errors
+def hour(serial: Any) -> float:
+    """HOUR of a time serial, or of text Calc reads as a time or number."""
+    return time_part(serial, "hour")
 
 
 def hlookup(lookup_val: Any, table: Any, row_index: Any, is_sorted: Any = True) -> Any:

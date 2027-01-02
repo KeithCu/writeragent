@@ -68,6 +68,7 @@ from plugin.scripting.calc_range import CalcRange
 
 from .coerce import EmptyCell, HiddenEmptyCell, is_blank_value, is_error_token, is_missing_value
 from .doc_settings import doc_settings, reset_doc_settings, set_doc_settings
+from .number_format import clock
 
 
 def _formula_error_nan(code: int) -> float:
@@ -607,6 +608,45 @@ def date_part(val: Any, part: str) -> float:
     # approxFloor: arithmetic that lands just below a whole day still means that day.
     d = serial_to_date(approx_floor(f))
     return ILLEGAL_ARGUMENT_NAN if d is None else float(getattr(d, part))
+
+
+def time_part(val: Any, part: str) -> float:
+    """HOUR, MINUTE or SECOND (``part`` is "hour", "minute" or "second") of one time argument.
+
+    Matches ScGetHour/ScGetMin/ScGetSec (sc/source/core/tool/interpr2.cxx) using
+    ``number_format.clock`` (the ``tools::Time::GetClock`` port): SECOND rounds half a second up
+    mod 60. An empty cell a lookup found (``EmptyCell``) is 0; a ``=""`` cell arrives as ``None``
+    and is #VALUE!.
+    """
+    if isinstance(val, EmptyCell):
+        return 0.0
+    v = cell_value(val)
+    if v is None:
+        return VALUE_NAN
+    if isinstance(v, str):
+        if is_calc_error(v) and not isinstance(v, CalcText):
+            return error_nan(v)
+        # Calc reads the text TRUE/FALSE as 1/0 (time 0), and text_to_serial does not parse it.
+        if v.strip().upper() in _LOGICAL_TEXT:
+            return 0.0
+        serial = text_to_serial(v)
+        if serial is None:
+            return VALUE_NAN
+        v = serial
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return VALUE_NAN
+    if math.isnan(f):
+        return f
+    if not math.isfinite(f):
+        return ILLEGAL_ARGUMENT_NAN
+    hour, minute, second, fraction = clock(f, 0)
+    if part == "hour":
+        return float(hour)
+    if part == "minute":
+        return float(minute)
+    return float((second + 1) % 60 if fraction >= 0.5 else second)
 
 
 def parse_time_serial(text: str) -> float | None:

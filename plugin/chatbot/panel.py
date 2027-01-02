@@ -576,7 +576,7 @@ class SendButtonListener(BaseActionListener):
         """
         abort_turn(self)
         self.session = session
-        self.client = None  # Force client recreation if needed, though they usually share same config
+        self.client = None  # Drop the prior session's client reference.
 
     def hide_popup(self) -> None:
         popup = self.slash_popup
@@ -800,12 +800,14 @@ class SendButtonListener(BaseActionListener):
     def _append_response(self, text: str, is_thinking: bool = False, role: str = "assistant", *, literal: bool = False) -> None:
         """Project ``text`` onto the session, then draw that list.
 
-        Chunks land only while this turn is alive. Stop writes its line
+        Chunks land while this turn can still paint. Stop aborts first, then
+        the drain flushes the batcher, so that tail still has to fold here.
+        After close_stopped a later chunk is dropped. Stop writes its line
         through the turn, so a stop string after abort is not a special
-        paint. A message list with no live turn is not written.
+        paint. A message list with no current turn is not written.
         """
-        turn = running_turn(self)
-        if turn is None or turn.session is not self.session:
+        turn = current_turn(self)
+        if turn is None or not turn.can_paint_stream(self) or turn.session is not self.session:
             return
         with suppress_disposed("_append_response", logger=log):
             widget = self.rich_text_widget
@@ -830,7 +832,7 @@ class SendButtonListener(BaseActionListener):
                 def _paint_from_list() -> None:
                     # Captured at send time. A post that runs after Stop or a
                     # new send dropped this turn must not fold into the next one.
-                    if running_turn(self) is not turn:
+                    if current_turn(self) is not turn or not turn.can_paint_stream(self):
                         return
                     assert clean_text is not None
                     if not turn.fold_chunk(self, clean_text, role):
@@ -1068,8 +1070,8 @@ class SendButtonListener(BaseActionListener):
                 if scope is not None:
                     scope.cancel()
 
-                # Clear any pending inline approval card and global
-                # waiting_for_user flag before the following UpdateUIEffect
+                # Clear any pending inline approval card and this panel's
+                # waiting_for_user entry before the following UpdateUIEffect
                 # updates Send/Stop (matches disposing()).
                 self._events.finish_inline_web_approval(False)
 
@@ -1237,7 +1239,7 @@ class SendButtonListener(BaseActionListener):
         from plugin.framework.i18n import _
         from plugin.doc.peer_message import kick_pending_peer_starts
 
-        update_activity_state("")
+        update_activity_state("", owner=id(self))
         try:
             # Dispose runs inside this drain, then sets ctx to None. The
             # completion dispatch writes the status line, and the rest starts
@@ -1438,7 +1440,7 @@ class SendButtonListener(BaseActionListener):
 
         begin_send_turn(self)
         self._set_status(_("Starting..."))
-        update_activity_state("do_send", status_control=self.status_control)
+        update_activity_state("do_send", status_control=self.status_control, owner=id(self))
         if self.ensure_path_fn:
             self.ensure_path_fn(self.ctx)
         doc_info = self._require_send_document()
@@ -1648,7 +1650,7 @@ class SendButtonListener(BaseActionListener):
         # the drain stop checker fires instead of streaming into a dead panel.
         # Match StopSendEffect: cancel the scope and latch the fallback.
         self._panel_teardown = True
-        # Clear the approval card state and the global waiting_for_user flag;
+        # Clear the approval card state and this panel's waiting_for_user entry;
         # scope.cancel below only unblocks the worker.
         self._events.finish_inline_web_approval(False)
         with self._mcp_turn_lock:

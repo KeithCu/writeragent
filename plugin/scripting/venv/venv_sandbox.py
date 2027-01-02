@@ -22,11 +22,11 @@ import copy
 from collections import OrderedDict
 from dataclasses import dataclass
 import decimal
+import functools
 import hashlib
 import logging
 import math
 import os
-import symtable
 import sys
 import threading
 import time
@@ -35,7 +35,7 @@ import warnings
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterator
     from plugin.scripting.venv.sandbox_request import SandboxRequest
 
 from plugin.contrib.compiled_python_executor._gates import (
@@ -43,8 +43,10 @@ from plugin.contrib.compiled_python_executor._gates import (
     InterpreterError,
     USER_CODE_FILE,
     clear_import_warning_filters,
+    decouple_mpl_rcparams_lists,
     import_warning_filters,
     print_outputs_from_state,
+    record_import_warning_filters,
 )
 from plugin.contrib.compiled_python_executor import audit
 from plugin.scripting.session_key import (
@@ -104,6 +106,8 @@ class SessionRecord:
     init_script_hash: str | None = None
     # What the init script left in its state, by name. Its functions can rebind those names later.
     init_state: dict[str, Any] | None = None
+    # Process-global library settings captured right after an isolated init script ran.
+    init_library_snapshot: _IsolatedLibrarySnapshot | None = None
     seeded_digest: str | None = None
 
 
@@ -185,8 +189,24 @@ class SessionStore:
             rec = self._records.setdefault(key, SessionRecord())
             rec.init_script_hash = script_digest
             rec.init_state = dict(rec.executor.state) if rec.executor is not None else None
+            rec.init_library_snapshot = None
             if key.kind is SessionKind.ISOLATED:
                 self._note_isolated_access_unlocked(key)
+
+    def set_init_library_snapshot(
+        self,
+        init_session_id: str,
+        snapshot: _IsolatedLibrarySnapshot | None,
+    ) -> None:
+        with self._lock:
+            rec = self._records.get(SessionKey.parse(init_session_id))
+            if rec is not None:
+                rec.init_library_snapshot = snapshot
+
+    def init_library_snapshot(self, init_session_id: str) -> _IsolatedLibrarySnapshot | None:
+        with self._lock:
+            rec = self._records.get(SessionKey.parse(init_session_id))
+            return rec.init_library_snapshot if rec is not None else None
 
     def restore_init_state(self, init_session_id: str) -> None:
         """Undo what cells rebound with ``global`` in functions of the init script.
@@ -262,6 +282,7 @@ class SessionStore:
             rec.executor = None
             rec.init_script_hash = None
             rec.init_state = None
+            rec.init_library_snapshot = None
             if key.kind is SessionKind.ISOLATED:
                 self._isolated_init_lru.pop(key, None)
             self._maybe_drop_record(key)
@@ -411,7 +432,7 @@ class CellNamespace:
         session_id: str,
         init_session_id: str,
         init_script_hash: str | None,
-    ) -> None:
+    ) -> bool:
         """Copy init bindings into a shared executor once per init digest.
 
         ``send_variables`` is ``state.update``, so seeding on every cell would
@@ -419,12 +440,14 @@ class CellNamespace:
         Init-script edits already drop the cell executor in
         ``SessionStore._clear_init_unlocked``, so a new digest seeds a fresh one.
         Isolated cells have no ``session_id`` and still seed on every run.
+        Returns True when bindings were seeded.
         """
         digest = init_script_hash or ""
         if SESSIONS.seeded_digest(session_id) == digest:
-            return
+            return False
         _seed_executor_from_init(self.executor, init_session_id)
         SESSIONS.set_seeded_digest(session_id, digest)
+        return True
 
     def bind(
         self,
@@ -486,169 +509,6 @@ def apply_auto_imports(code: str) -> tuple[str, int]:
     return "\n".join(prepended_lines) + "\n" + code, len(prepended_lines)
 
 
-_ANONYMOUS_COMP_SCOPES = frozenset({"genexpr", "listcomp", "setcomp", "dictcomp"})
-
-
-def _is_anonymous_scope(table: symtable.SymbolTable) -> bool:
-    name = table.get_name()
-    if name == "lambda":
-        return True
-    return name in _ANONYMOUS_COMP_SCOPES and isinstance(table, symtable.Function) and ".0" in table.get_parameters()
-
-
-def _is_dunder(name: str) -> bool:
-    return name.startswith("__") and name.endswith("__")
-
-
-def _named_lambda(node: ast.AST) -> tuple[str, ast.Lambda] | None:
-    if (
-        isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name)
-        and isinstance(node.value, ast.Lambda)
-    ):
-        return node.targets[0].id, node.value
-    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and isinstance(node.value, ast.Lambda):
-        return node.target.id, node.value
-    return None
-
-
-def _collect_ast_uses(roots: Iterable[ast.AST]) -> tuple[set[str], set[str], list[tuple[str, ast.Lambda]]]:
-    """Collect ``(names, attrs, named_lambdas)`` executed directly by *roots*.
-
-    Function bodies, class bodies, annotations and lambdas bound straight to a name wait until
-    their scope or binding name is entered. Generator expressions and other lambdas count where
-    they are written, because the caller may iterate or invoke them through a builtin or helper.
-    """
-    used: set[str] = set()
-    attrs: set[str] = set()
-    named_lambdas: list[tuple[str, ast.Lambda]] = []
-    pending = list(roots)
-    while pending:
-        node = pending.pop()
-        bound = _named_lambda(node)
-        if bound is not None:
-            name, fn = bound
-            named_lambdas.append((name, fn))
-            pending.extend(fn.args.defaults)
-            pending.extend(default for default in fn.args.kw_defaults if default is not None)
-            continue
-        if isinstance(node, ast.FunctionDef):
-            pending.extend(node.args.defaults)
-            pending.extend(default for default in node.args.kw_defaults if default is not None)
-            continue
-        if isinstance(node, ast.ClassDef):
-            pending.extend(node.bases)
-            pending.extend(kw.value for kw in node.keywords)
-            continue
-        if isinstance(node, ast.AnnAssign):
-            if node.value is not None:
-                pending.append(node.value)
-            continue
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.isidentifier():
-            attrs.add(node.value)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-            used.add(node.id)
-        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            attrs.add(node.attr)
-        pending.extend(ast.iter_child_nodes(node))
-    return used, attrs, named_lambdas
-
-
-def _called_global_stores(code: str, tree: ast.Module) -> set[str]:
-    """Names that class bodies of *code*, and the functions and classes the cell uses, declare ``global`` and store.
-
-    A function or method the cell never uses does not count: its store would make an old ``result`` the value of
-    the cell or hide an auto-import. When in doubt the scan counts the store so a running store is not missed.
-    """
-    def direct_globals(table: symtable.SymbolTable) -> set[str]:
-        return {symbol.get_name() for symbol in table.get_symbols() if symbol.is_declared_global() and symbol.is_assigned()}
-
-    ast_nodes: dict[tuple[str, int], list[ast.FunctionDef | ast.ClassDef]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            ast_nodes.setdefault((node.name, node.lineno), []).append(node)
-
-    def node_body(table: symtable.SymbolTable) -> list[ast.stmt]:
-        matches = ast_nodes.get((table.get_name(), table.get_lineno()))
-        return [stmt for match in (matches or ()) for stmt in match.body]
-
-    used, used_attrs, waiting_lambdas = _collect_ast_uses(tree.body)
-    root = symtable.symtable(code, "<cell>", "exec")
-    stored: set[str] = set()
-    waiting_funcs: list[symtable.SymbolTable] = []
-    waiting_methods: list[tuple[str, set[str], set[str], symtable.SymbolTable]] = []
-    pending_running: list[symtable.SymbolTable] = []
-
-    def absorb_uses(nodes: Iterable[ast.AST]) -> tuple[set[str], set[str]]:
-        names, attrs, lambdas = _collect_ast_uses(nodes)
-        used.update(names)
-        used_attrs.update(attrs)
-        waiting_lambdas.extend(lambdas)
-        return names, attrs
-
-    def enter_class(cls: symtable.Class) -> tuple[set[str], set[str]]:
-        stored.update(direct_globals(cls))
-        own_refs, own_attrs = absorb_uses(node_body(cls))
-        for child in cls.get_children():
-            if isinstance(child, symtable.Class):
-                nested_refs, nested_attrs = enter_class(child)
-                own_refs |= nested_refs
-                own_attrs |= nested_attrs
-            elif _is_anonymous_scope(child):
-                pending_running.append(child)
-            else:
-                waiting_methods.append((cls.get_name(), own_refs, own_attrs, child))
-        return own_refs, own_attrs
-
-    def enter_scope(table: symtable.SymbolTable) -> None:
-        stored.update(direct_globals(table))
-        absorb_uses(node_body(table))
-        for child in table.get_children():
-            if isinstance(child, symtable.Class):
-                enter_class(child)
-            elif _is_anonymous_scope(child):
-                pending_running.append(child)
-            else:
-                waiting_funcs.append(child)
-
-    for child in root.get_children():
-        if isinstance(child, symtable.Class):
-            enter_class(child)
-        elif not _is_anonymous_scope(child):
-            waiting_funcs.append(child)
-
-    while True:
-        while pending_running:
-            enter_scope(pending_running.pop())
-        progressed = False
-        for table in list(waiting_funcs):
-            if table.get_name() in used:
-                waiting_funcs.remove(table)
-                pending_running.append(table)
-                progressed = True
-        for method_entry in list(waiting_methods):
-            cls_name, own_refs, own_attrs, method = method_entry
-            method_name = method.get_name()
-            if (
-                method_name in own_refs
-                or method_name in own_attrs
-                or (cls_name in used and (method_name in used_attrs or _is_dunder(method_name)))
-            ):
-                waiting_methods.remove(method_entry)
-                pending_running.append(method)
-                progressed = True
-        for lambda_entry in list(waiting_lambdas):
-            lambda_name, fn = lambda_entry
-            if lambda_name in used or lambda_name in used_attrs:
-                waiting_lambdas.remove(lambda_entry)
-                absorb_uses([fn.body])
-                progressed = True
-        if not progressed:
-            break
-    return stored
-
-
 def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
     """Module-scope bound names and imported module strings from one parse.
 
@@ -661,7 +521,7 @@ def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 bound.add(child.name)
-                # Bodies run in their own namespace. ``_called_global_stores`` finds what they store through ``global``.
+                # Bodies run in their own namespace; a ``global`` store inside a body is not counted.
                 continue
             if isinstance(child, ast.Lambda):
                 continue
@@ -691,10 +551,7 @@ def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
             visit(child)
 
     try:
-        tree = ast.parse(code_str)
-        visit(tree)
-        if "global" in code_str:
-            bound |= _called_global_stores(code_str, tree)
+        visit(ast.parse(code_str))
     except (SyntaxError, RecursionError, ValueError):
         return None
     return bound, imported
@@ -703,12 +560,6 @@ def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
 def _code_imports_module(imported: set[str], module_name: str) -> bool:
     prefix = module_name + "."
     return any(name == module_name or name.startswith(prefix) for name in imported)
-
-
-def _module_binds_name(code: str, name: str) -> bool:
-    """True when *code* stores *name* in the module state the executor keeps."""
-    scanned = _scan_user_code(code)
-    return scanned is not None and name in scanned[0]
 
 
 def inject_auto_imports(executor: SandboxExecutor, code: str) -> None:
@@ -722,7 +573,7 @@ def inject_auto_imports(executor: SandboxExecutor, code: str) -> None:
         # the code names it or pyplot is already loaded.
         if module_name == "matplotlib.pyplot" and alias not in code and module_name not in sys.modules:
             continue
-        mod = optional_import.optional_module(module_name)
+        mod = record_import_warning_filters(functools.partial(optional_import.optional_module, module_name))
         if mod is not None:
             bindings[alias] = mod
     if bindings:
@@ -937,12 +788,12 @@ def _ensure_init_executed(
     deadline: float,
     init_script_hash: str,
     policy: SandboxPolicy,
-) -> dict[str, Any] | None:
-    """Run *init_script* once in the persistent init session. Returns error dict or None."""
+) -> tuple[dict[str, Any] | None, bool]:
+    """Run *init_script* once in the persistent init session. Returns ``(error_dict_or_none, ran)``."""
     script = init_script.strip()
 
     if SESSIONS.init_is_current(init_session_id, init_script_hash, policy):
-        return None
+        return None, False
 
     init_executor, _unused = SESSIONS.get_or_create(init_session_id, policy=policy)
     # Init shares the request deadline with the cell. A full budget for each
@@ -952,16 +803,16 @@ def _ensure_init_executed(
     inject_auto_imports(init_executor, script)
     spent = _arm_alarm(init_executor, deadline, timeout_sec)
     if spent is not None:
-        return spent
+        return spent, True
     result = _run_on_executor(
         init_executor, script, timeout_sec=timeout_sec, deadline=deadline, result_optional=True, filename=_INIT_SCRIPT_FILE
     )
     if result.get("status") != "ok":
         SESSIONS.abort_init(init_session_id)
-        return result
+        return result, True
 
     SESSIONS.commit_init(init_session_id, init_script_hash)
-    return None
+    return None, True
 
 
 def _inject_excel_xl(executor: SandboxExecutor, ranges: tuple[Any, ...] | None = None) -> None:
@@ -1137,10 +988,8 @@ def _sklearn_default_config(sklearn_mod: Any) -> dict[str, Any]:
     return box[0]
 
 
-def _begin_isolated_library_guard() -> None:
-    """Remember stdlib and already-loaded library settings before an isolated cell runs."""
-    global _ISOLATED_LIBRARY_SNAPSHOT
-    clear_import_warning_filters()
+def _capture_isolated_library_snapshot() -> _IsolatedLibrarySnapshot:
+    """Capture current stdlib and already-loaded third-party library settings."""
     pandas_options = None
     pd_mod = sys.modules.get("pandas")
     if pd_mod is not None:
@@ -1150,6 +999,7 @@ def _begin_isolated_library_guard() -> None:
     mpl_params = None
     mpl_mod = sys.modules.get("matplotlib")
     if mpl_mod is not None:
+        decouple_mpl_rcparams_lists(mpl_mod)
         mpl_params = {k: list(v) if isinstance(v, list) else v for k, v in mpl_mod.rcParams.copy().items()}
     numpy_err = None
     numpy_printoptions = None
@@ -1173,7 +1023,7 @@ def _begin_isolated_library_guard() -> None:
     if sklearn_mod is not None:
         sklearn_config = dict(sklearn_mod.get_config())
     live_decimal_ctx = decimal.getcontext()
-    _ISOLATED_LIBRARY_SNAPSHOT = _IsolatedLibrarySnapshot(
+    return _IsolatedLibrarySnapshot(
         pandas_options=pandas_options,
         mpl_params=mpl_params,
         numpy_err=numpy_err,
@@ -1192,8 +1042,17 @@ def _begin_isolated_library_guard() -> None:
     )
 
 
-def _restore_isolated_library_settings() -> None:
-    """Put process-global library settings back after an isolated cell.
+def _begin_isolated_library_guard() -> _IsolatedLibrarySnapshot:
+    """Remember stdlib and already-loaded library settings before an isolated cell runs."""
+    global _ISOLATED_LIBRARY_SNAPSHOT
+    clear_import_warning_filters()
+    snapshot = _capture_isolated_library_snapshot()
+    _ISOLATED_LIBRARY_SNAPSHOT = snapshot
+    return snapshot
+
+
+def _restore_isolated_library_settings(snapshot: _IsolatedLibrarySnapshot | None = None) -> None:
+    """Put process-global library settings back to *snapshot* (or the active isolated guard snapshot).
 
     A third-party library that was not imported when the cell started is reset
     if the cell imported it: pandas options, numpy error/print/buffer/errcall
@@ -1201,7 +1060,8 @@ def _restore_isolated_library_settings() -> None:
     defaults, matplotlib rcParams to the settings loaded at import. Nothing is
     imported just to reset.
     """
-    snapshot = _ISOLATED_LIBRARY_SNAPSHOT
+    if snapshot is None:
+        snapshot = _ISOLATED_LIBRARY_SNAPSHOT
     if snapshot is None or RUNNER.still_running():
         # A timed-out script can still be importing a library on the fallback thread; drain restores once it has ended.
         return
@@ -1224,11 +1084,15 @@ def _restore_isolated_library_settings() -> None:
         if mpl_params is None:
             # rcParamsOrig holds the settings matplotlib loaded at import, before MPLBACKEND
             # selected Agg, so its backend is not restored.
-            mpl_params = {k: v for k, v in mpl_mod.rcParamsOrig.items() if k != "backend"}
+            mpl_params = {
+                k: list(v) if isinstance(v, list) else v
+                for k, v in mpl_mod.rcParamsOrig.items()
+                if k != "backend"
+            }
         current = mpl_mod.rcParams
         for key, value in mpl_params.items():
             if current[key] is not value:
-                current[key] = value
+                current[key] = list(value) if isinstance(value, list) else value
     np_mod = sys.modules.get("numpy")
     if np_mod is not None:
         target_err = _NUMPY_DEFAULT_ERR if snapshot.numpy_err is None else snapshot.numpy_err
@@ -1312,7 +1176,14 @@ def _sync_custom_tools(executor: SandboxExecutor) -> None:
     cell-owned names are in ``_INIT_STATE_SKIP_KEYS``, so a user ``def`` of the
     same name never replaces them. Cell-owned names such as ``result`` also stay
     out, because init ``custom_tools`` are seeded into every isolated cell.
+    A name the cell deleted or rebound to a non-callable is removed, so a
+    cached named library stops calling it.
     """
+    for key in list(executor.custom_tools):
+        if not isinstance(key, str) or key in _INIT_STATE_SKIP_KEYS or key.startswith("_"):
+            continue
+        if not callable(executor.state.get(key)):
+            del executor.custom_tools[key]
     for key, value in executor.state.items():
         if not isinstance(key, str) or key in _INIT_STATE_SKIP_KEYS or key.startswith("_"):
             continue
@@ -1611,16 +1482,6 @@ def _fail_cell(
     return out
 
 
-def cell_rebound_result(code: str, prior: Any, current: Any) -> bool:
-    """Whether the cell rebound ``result``, by identity change or module-scope store.
-
-    A module-scope Store covers explicit assignments like ``result = 5`` or
-    in-place ``result += [2]``. Identity covers writes the AST visitor does not
-    see, such as ``except Exception as result``.
-    """
-    return current is not prior or _module_binds_name(code, "result")
-
-
 def _run_on_executor(
     executor: SandboxExecutor,
     code: str,
@@ -1652,14 +1513,12 @@ def _run_on_executor(
             deadline=deadline,
         )
 
-    # Keep ``result`` in the namespace. Egress uses it when this cell stored
-    # the name. Popping it after every cell would make ``result * 2`` in a
-    # later cell a NameError, and a leftover binding would also be the egress
-    # of a later last-expression cell. Identity misses interned singletons
-    # (``result = 5`` then ``pass``) and in-place ``result += [2]`` (the same
-    # list is stored again). A module-scope Store covers those. Identity still
-    # covers writes the visitor does not see, such as ``except Exception as result``.
-    # On failure, restore the pre-cell value.
+    # Keep ``result`` in the namespace so later cells can read it (e.g. ``result * 2``).
+    # The rewriter marks each executed store to ``result`` in the cell's own state
+    # (``mark_result``), so a skipped branch does not count and a same-object or
+    # in-place store (``result = 5; pass``, ``result += [2]``) does. Identity
+    # change also catches any store whose value object changed. On failure,
+    # restore the pre-cell value.
     prior_result = executor.state.get("result", _RESULT_MISSING)
     try:
         with named_scripts_for(executor):
@@ -1671,7 +1530,7 @@ def _run_on_executor(
         _sync_custom_tools(executor)
 
         current = executor.state.get("result", _RESULT_MISSING)
-        if current is not _RESULT_MISSING and cell_rebound_result(code, prior_result, current):
+        if current is not _RESULT_MISSING and (current is not prior_result or executor.runner.last_result_stored):
             result = current
         else:
             result = code_output.output
@@ -1867,6 +1726,10 @@ def _run_request(
     # Drain of a previous isolated timeout restores from this snapshot; the next
     # request must not reuse it, or a shared cell's cleanup would undo that cell.
     _clear_isolated_library_guard()
+    # Snapshot before init, seeding (__deepcopy__), and bind so a failing or
+    # succeeding init script cannot leak process-global library settings across
+    # isolated workbooks.
+    pre_snapshot = _begin_isolated_library_guard() if not req.session_id else None
 
     try:
         init_sid = req.init_session_id if isinstance(req.init_session_id, str) and req.init_session_id.strip() else None
@@ -1885,7 +1748,7 @@ def _run_request(
             init_sid = None
 
         if init_sid:
-            init_err = _ensure_init_executed(
+            init_err, init_ran = _ensure_init_executed(
                 init_sid,
                 req.init_script or "",
                 timeout_sec=req.timeout_sec,
@@ -1895,14 +1758,23 @@ def _run_request(
             )
             if init_err is not None:
                 return init_err
+            if pre_snapshot is not None:
+                if init_ran:
+                    SESSIONS.set_init_library_snapshot(init_sid, _capture_isolated_library_snapshot())
+                else:
+                    init_snapshot = SESSIONS.init_library_snapshot(init_sid)
+                    if init_snapshot is not None:
+                        _restore_isolated_library_settings(init_snapshot)
 
         if req.session_id:
             executor, created = SESSIONS.get_or_create(
                 req.session_id, policy=policy
             )
             ns = CellNamespace(executor)
-            if init_sid:
-                ns.seed_shared(req.session_id, init_sid, init_digest)
+            if init_sid and ns.seed_shared(req.session_id, init_sid, init_digest):
+                init_snapshot = SESSIONS.init_library_snapshot(init_sid)
+                if init_snapshot is not None:
+                    _restore_isolated_library_settings(init_snapshot)
         else:
             ns = CellNamespace.fresh(policy)
             executor = ns.executor
@@ -1919,9 +1791,6 @@ def _run_request(
 
         # The bind can import a library for the first time, which takes seconds, so the time left is read after it.
         ns.bind(code=req.code, data=req.data, bindings=req.bindings)
-        if not req.session_id:
-            # Bind may import pandas or matplotlib; snapshot the settings the cell starts with.
-            _begin_isolated_library_guard()
         spent = _arm_alarm(executor, deadline, req.timeout_sec)
         if spent is not None:
             if req.session_id:

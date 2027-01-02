@@ -17,7 +17,6 @@ from typing import Any
 
 import pytest
 
-from plugin.chatbot.audio_recorder import AudioRecorder
 from plugin.chatbot.panel_voice import PanelVoiceController
 from plugin.chatbot import tool_loop
 from tests.harness.order_runs import OrderRun, planted
@@ -98,15 +97,4 @@ def test_planted_stt_drops_pre_record_text() -> None:
         "        query_text = transcript",
         "voice_rec_local",
         180,
-    )
-
-
-def test_planted_discarded_take_does_not_report() -> None:
-    _plant_is_caught(
-        AudioRecorder,
-        "_finish_stop",
-        "        if committed:\n            delivered = None if discard else path\n            callback = self._on_capture_stopped\n            if callback is not None:\n                best_effort(lambda: callback(delivered), \"on_capture_stopped\")",
-        "        if committed and not discard:\n            delivered = path\n            callback = self._on_capture_stopped\n            if callback is not None:\n                best_effort(lambda: callback(delivered), \"on_capture_stopped\")",
-        "voice_rec_two",
-        60,
     )

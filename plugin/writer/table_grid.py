@@ -245,6 +245,50 @@ def row_spanning_cells(table: Any, idx: int) -> list[tuple[str, int]]:
     return [(name, span) for name, span in spans if span > 1]
 
 
+def merge_block_cell_names(table: Any, first: str, last: str) -> list[str]:
+    """Cell names in the rectangular block LibreOffice merges for *first*:*last*.
+
+    Mirrors ``SwTable::CollectBoxSelection`` (``sw/source/core/table/swnewtable.cxx``):
+    horizontal bounds ``lo``/``hi`` come from the two corner boxes and stay fixed while
+    ``r1`` grows across vertically merged ``RowSpan`` boxes. Any box overlapping
+    ``[lo, hi]`` is included (with 1-unit slack for separator rounding), and covered
+    boxes omitted from ``getCellNames()`` are named via ``writer_cell_name`` so
+    ``edit_lock`` checks their ``IsProtected`` flag too.
+    """
+    p1 = writer_cell_position(first)
+    p2 = writer_cell_position(last)
+    if p1 is None or p2 is None:
+        return [first, last]
+    grid = _table_boxes(table)
+    if (
+        p1[1] >= len(grid)
+        or p2[1] >= len(grid)
+        or p1[0] >= len(grid[p1[1]])
+        or p2[0] >= len(grid[p2[1]])
+    ):
+        return [first, last]
+    r0, r1 = min(p1[1], p2[1]), max(p1[1], p2[1])
+    _n1, l1, ri1 = grid[p1[1]][p1[0]]
+    _n2, l2, ri2 = grid[p2[1]][p2[0]]
+    lo, hi = min(l1, l2), max(ri1, ri2)
+    names: list[str] = []
+    r_idx = r0
+    while r_idx <= r1:
+        for c_idx, (box_name, left, right) in enumerate(grid[r_idx]):
+            # 1-unit slack accounts for rounding of relative TableColumnSeparators positions.
+            if right <= lo + 1 or left >= hi - 1:
+                continue
+            cell_name = box_name or writer_cell_name(c_idx, r_idx)
+            names.append(cell_name)
+            span = int(table.getCellByName(cell_name).getPropertyValue("RowSpan"))
+            if span > 1 and r_idx + span - 1 > r1:
+                r1 = min(len(grid) - 1, r_idx + span - 1)
+            elif span < -1 and r_idx - span - 1 > r1:
+                r1 = min(len(grid) - 1, r_idx - span - 1)
+        r_idx += 1
+    return names
+
+
 def protected_merge_covers_band(table: Any, idx: int) -> bool:
     """True when a box of row *idx* is protected, including a box covered by a vertical merge.
 
@@ -670,16 +714,16 @@ def _ref_table(parts: tuple[str, str], host_table: str) -> str:
     return parts[0] or host_table
 
 
-def _formula_refers_to(formula: str, host_table: str, edited_table: str) -> bool:
-    """True when *formula* has a cell ref whose table is *edited_table*."""
+def _formula_refers_to(formula: str, host_table: str, target_tables: set[str]) -> bool:
+    """True when *formula* has a cell ref whose table is in *target_tables*."""
     for match in _FORMULA_REF_RE.finditer(formula):
         parsed = _parse_formula_ref(match.group(1))
         if parsed is None:
             continue
         start_parts, end_parts = parsed
-        if _ref_table(start_parts, host_table) == edited_table:
+        if _ref_table(start_parts, host_table) in target_tables:
             return True
-        if end_parts is not None and _ref_table(end_parts, host_table) == edited_table:
+        if end_parts is not None and _ref_table(end_parts, host_table) in target_tables:
             return True
     return False
 
@@ -944,11 +988,11 @@ class BandDeleteFormulaState:
     deleted: bool = False
 
 
-def _iter_formulas_referring_to(doc: Any, edited_table: str) -> Any:
-    """Native formula cells and Word TableFormula fields whose refs name *edited_table*."""
+def _iter_formulas_referring_to(doc: Any, target_tables: set[str]) -> Any:
+    """Native formula cells and Word TableFormula fields whose refs name any table in *target_tables*."""
     for table_name, cell_name, cell in _iter_native_formula_cells(doc):
         formula = str(cell.getFormula())
-        if _formula_refers_to(formula, table_name, edited_table):
+        if _formula_refers_to(formula, table_name, target_tables):
             yield table_name, cell_name, cell, formula, False, None
     for field in _iter_table_formula_fields(doc):
         host = _word_field_host(field)
@@ -956,7 +1000,7 @@ def _iter_formulas_referring_to(doc: Any, edited_table: str) -> Any:
             continue
         table_name, cell_name, cell = host
         formula = str(field.Content)
-        if _formula_refers_to(formula, table_name, edited_table):
+        if _formula_refers_to(formula, table_name, target_tables):
             yield table_name, cell_name, cell, formula, True, field
 
 
@@ -984,7 +1028,7 @@ def bind_other_table_formulas(doc: Any, edited_table: str) -> bool:
     LibreOffice then refuses still has to report the zeroed totals.
     """
     rewritten: list[tuple[str, str, str]] = []
-    for table_name, cell_name, _cell, formula, word_field, _field in _iter_formulas_referring_to(doc, edited_table):
+    for table_name, cell_name, _cell, formula, word_field, _field in _iter_formulas_referring_to(doc, {edited_table}):
         if word_field or table_name == edited_table:
             continue
         rewritten.append((table_name, cell_name, formula))
@@ -1094,7 +1138,7 @@ def prepare_formulas_for_band_delete(
     native_originals: list[tuple[str, str, str]] = []
     geom: _TableGeom | None = None
     found = False
-    for table_name, cell_name, cell, formula, word_field, field in _iter_formulas_referring_to(doc, edited_table):
+    for table_name, cell_name, cell, formula, word_field, field in _iter_formulas_referring_to(doc, {edited_table}):
         found = True
         if table_name == edited_table and cell_name in band:
             continue
@@ -1127,31 +1171,108 @@ def prepare_formulas_for_band_delete(
         native_rewrites.append((table_name, cell_name, new_text))
         native_originals.append((table_name, cell_name, formula))
 
-    if not found and not zero_guard.has_fields:
-        return None
-    state = BandDeleteFormulaState(
+    state = _build_delete_formula_state(
+        doc,
         native_broken,
         word_broken,
+        native_originals,
         zero_guard,
         has_referring=found,
         native_rewrote=bool(native_rewrites),
     )
-    if found and (um := unlocked_undo_manager(doc)) is not None:
-        add_undo_action(
-            um,
-            _("WriterAgent: Update table formulas"),
-            on_undo=partial(restore_table_formulas, doc, native_originals, state),
-        )
+    if state is None:
+        return None
     _write_native_formulas(doc, native_rewrites)
     for field, new_text in word_rewrites:
         field.Content = new_text
     return state
 
 
-def finish_formulas_after_band_delete(doc: Any, state: BandDeleteFormulaState | None) -> None:
-    """Mark the band deleted, recalculate totals when ``FieldAutoUpdate`` is on, and register Redo when needed.
+def _build_delete_formula_state(
+    doc: Any,
+    native_broken: list[tuple[Any, str]],
+    word_broken: list[tuple[Any, str]],
+    native_originals: list[tuple[str, str, str]],
+    zero_guard: WordTotalsZeroGuard,
+    *,
+    has_referring: bool,
+    native_rewrote: bool,
+) -> BandDeleteFormulaState | None:
+    """Create the shared delete-formula state and record the pre-delete Undo restore action."""
+    if not has_referring and not zero_guard.has_fields:
+        return None
+    state = BandDeleteFormulaState(
+        native_broken,
+        word_broken,
+        zero_guard,
+        has_referring=has_referring,
+        native_rewrote=native_rewrote,
+    )
+    if has_referring and (um := unlocked_undo_manager(doc)) is not None:
+        add_undo_action(
+            um,
+            _("WriterAgent: Update table formulas"),
+            on_undo=partial(restore_table_formulas, doc, native_originals, state),
+        )
+    return state
 
-    ``SwDoc::DeleteRowCol`` (``sw/source/core/docnode/ndtbl.cxx``) marks fields dirty,
+
+def _deleted_table_names(doc: Any, deleted_table: str) -> set[str]:
+    """*deleted_table* and every table nested inside it at any depth, from one ``writer_nesting`` pass."""
+    _child_nesting, hosted, _cell_counts = writer_nesting(doc)
+    doomed = {deleted_table}
+    stack = [deleted_table]
+    while stack:
+        parent = stack.pop()
+        for children in hosted.get(parent, {}).values():
+            for child in children:
+                if child not in doomed:
+                    doomed.add(child)
+                    stack.append(child)
+    return doomed
+
+
+def prepare_formulas_for_table_delete(doc: Any, deleted_table: str) -> BandDeleteFormulaState | None:
+    """Snapshot surviving Word totals, save referring formulas in other tables, and record Undo restore.
+
+    Runs inside the delete's undo group while *deleted_table* still exists. Native
+    formulas in surviving tables that refer to *deleted_table* or any table nested in
+    it become ``?`` when the table is removed and stay broken after Undo unless
+    rewritten from their saved text. Formulas hosted inside those deleted tables are
+    skipped because those tables are removed with it.
+    """
+    doomed = _deleted_table_names(doc, deleted_table)
+    zero_guard = WordTotalsZeroGuard.capture(doc, exclude_table=deleted_table)
+    native_broken: list[tuple[Any, str]] = []
+    word_broken: list[tuple[Any, str]] = []
+    native_originals: list[tuple[str, str, str]] = []
+    found = False
+    for table_name, cell_name, cell, formula, word_field, field in _iter_formulas_referring_to(doc, doomed):
+        if table_name in doomed:
+            continue
+        found = True
+        if word_field:
+            word_broken.append((field, str(field.getPresentation(False))))
+        else:
+            native_broken.append((cell, table_name))
+            native_originals.append((table_name, cell_name, formula))
+
+    return _build_delete_formula_state(
+        doc,
+        native_broken,
+        word_broken,
+        native_originals,
+        zero_guard,
+        has_referring=found,
+        native_rewrote=False,
+    )
+
+
+def finish_formulas_after_band_delete(doc: Any, state: BandDeleteFormulaState | None) -> None:
+    """Mark the band or table deleted, recalculate totals when ``FieldAutoUpdate`` is on, and register Redo when needed.
+
+    Whole-table delete uses this helper too. ``SwDoc::DeleteRowCol``
+    (``sw/source/core/docnode/ndtbl.cxx``) marks fields dirty,
     so LibreOffice's idle job (``DocumentTimerManager::DoIdleJobs``,
     ``sw/source/core/doc/DocumentTimerManager.cxx``) recalculates these totals shortly
     after the tool returns; the refresh runs now so the tool result can name the totals
@@ -1191,19 +1312,21 @@ def _word_total_zero_warning(field: Any, old_display: str) -> str | None:
 
 
 def warnings_after_band_delete(state: BandDeleteFormulaState | None, axis: str) -> list[str]:
-    """Warnings for totals that lost their only cell, or Word totals that became 0."""
+    """Warnings for totals that lost their only cell, or Word totals that became 0.
+
+    Whole-table delete uses this helper too (with ``axis="table"``).
+    """
     if state is None:
         return []
-    axis_word = "row" if axis == "row" else "column"
     warnings = [
-        _deleted_cell_warning(str(cell.CellName), table_name, str(cell.getFormula()), axis_word)
+        _deleted_cell_warning(str(cell.CellName), table_name, str(cell.getFormula()), axis)
         for cell, table_name in state.native_broken
     ]
     for field, old_display in state.word_broken:
         # A Word SUM whose only cell was deleted shows 0; zero_guard reports that below.
         if _word_total_zero_warning(field, old_display) is None:
             table_name, cell_name = _word_field_location(field)
-            warnings.append(_deleted_cell_warning(cell_name, table_name, str(field.Content), axis_word))
+            warnings.append(_deleted_cell_warning(cell_name, table_name, str(field.Content), axis))
     warnings.extend(state.zero_guard.warnings(refresh=False))
     return warnings
 
@@ -1294,7 +1417,7 @@ def band_insert_formula_notes(doc: Any, table: Any, edited_table: str, axis: str
     band = set(band_names)
     geom: _TableGeom | None = None
     cells: list[str] = []
-    for table_name, cell_name, _cell, formula, _word, _field in _iter_formulas_referring_to(doc, edited_table):
+    for table_name, cell_name, _cell, formula, _word, _field in _iter_formulas_referring_to(doc, {edited_table}):
         if geom is None:
             geom = _table_geom(table)
         if _range_excludes_inserted_band(formula, table_name, edited_table, axis, band, geom):

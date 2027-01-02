@@ -381,13 +381,13 @@ class TestSendDispose:
         ev = threading.Event()
         listener._events.begin_inline_web_approval("search query", ev)
         assert listener._approval_event is ev
-        assert logging_mod._shared()["activity"]["waiting_for_user"] is True
+        assert id(listener) in logging_mod._shared()["activity"]["waiting_for_user"]
 
         listener.disposing(None)
 
         assert listener._approval_event is None
         assert listener._approval_ui_backup is None
-        assert logging_mod._shared()["activity"]["waiting_for_user"] is False
+        assert id(listener) not in logging_mod._shared()["activity"]["waiting_for_user"]
         assert ev.is_set()
         assert ev.approved is False
 
@@ -410,13 +410,13 @@ class TestSendDispose:
         ev = threading.Event()
         listener._events.begin_inline_web_approval("search query", ev)
         assert listener._approval_event is ev
-        assert logging_mod._shared()["activity"]["waiting_for_user"] is True
+        assert id(listener) in logging_mod._shared()["activity"]["waiting_for_user"]
 
         listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
 
         assert listener._approval_event is None
         assert listener._approval_ui_backup is None
-        assert logging_mod._shared()["activity"]["waiting_for_user"] is False
+        assert id(listener) not in logging_mod._shared()["activity"]["waiting_for_user"]
         assert ev.is_set()
         assert ev.approved is False
         assert listener._stop_button_action == ButtonAction.IGNORE
@@ -3320,6 +3320,80 @@ class TestJ02Regression:
             mock_render.assert_not_called()
             listener.response_control.setText.assert_called_once_with("Existing: Hello delta")
             listener.response_control.setSelection.assert_called_once()
+
+    def test_append_response_paints_stop_tail_until_close(self) -> None:
+        """Stop abort still lets the drain fold the flushed batcher tail once."""
+        from plugin.chatbot.chat_session import ChatSession
+        from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
+
+        listener = _make_send_listener()
+        session = ChatSession("sys", session_id="stop-tail")
+        session.add_user_message("q")
+        listener.session = session
+        listener.rich_text_widget = None
+        listener.response_control = MagicMock()
+        listener.response_control.getModel.return_value = MagicMock()
+        listener.response_control.getText.return_value = "Hello "
+        turn = begin_send_turn(listener)
+        turn.fold_chunk(listener, "Hello ")
+        listener._stop_requested_fallback = True
+        abort_turn(listener)
+        with patch("plugin.chatbot.dialogs.get_control_text", return_value="Hello "), patch(
+            "plugin.chatbot.dialogs.set_control_text"
+        ) as mock_set:
+            listener._append_response("world!")
+            mock_set.assert_called_once_with(listener.response_control, "Hello world!")
+        assert turn.open_text() == "Hello world!"
+        turn.close_stopped(listener, None)
+        with patch("plugin.chatbot.dialogs.set_control_text") as mock_late:
+            listener._append_response(" late")
+        mock_late.assert_not_called()
+
+    def test_append_response_paints_stop_tail_on_rich_widget_until_close(self) -> None:
+        """Stop abort still lets the rich sidebar fold the flushed batcher tail once."""
+        from plugin.chatbot.chat_session import ChatSession
+        from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
+
+        listener = _make_send_listener()
+        session = ChatSession("sys", session_id="stop-tail-rich")
+        session.add_user_message("q")
+        listener.session = session
+        widget = MagicMock()
+        listener.rich_text_widget = widget
+        turn = begin_send_turn(listener)
+        turn.fold_chunk(listener, "Hello ")
+        listener._stop_requested_fallback = True
+        abort_turn(listener)
+        with patch.object(listener, "_run_rich_ui", side_effect=lambda fn, *a, **k: fn(*a, **k)):
+            listener._append_response("world!")
+        widget.stream_session.assert_called_once_with(session)
+        assert turn.open_text() == "Hello world!"
+        turn.close_stopped(listener, None)
+        widget.stream_session.reset_mock()
+        with patch.object(listener, "_run_rich_ui", side_effect=lambda fn, *a, **k: fn(*a, **k)):
+            listener._append_response(" late")
+        widget.stream_session.assert_not_called()
+
+    def test_append_response_refuses_chunk_after_non_stop_abort(self) -> None:
+        """A handler finish that aborts without Stop must not paint or add a row."""
+        from plugin.chatbot.chat_session import ChatSession
+        from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
+
+        listener = _make_send_listener()
+        session = ChatSession("sys", session_id="non-stop-abort")
+        session.add_user_message("q")
+        listener.session = session
+        listener.rich_text_widget = None
+        listener.response_control = MagicMock()
+        listener.response_control.getModel.return_value = MagicMock()
+        listener.response_control.getText.return_value = "Answer."
+        turn = begin_send_turn(listener)
+        turn.fold_chunk(listener, "Answer.")
+        abort_turn(listener)
+        with patch("plugin.chatbot.dialogs.set_control_text") as mock_set:
+            listener._append_response(" late")
+        mock_set.assert_not_called()
+        assert turn.open_text() == "Answer."
 
     def test_do_send_early_returns_restore_ask_text(self) -> None:
         """_do_send restores Ask text if an exception occurs before committing the user message."""
