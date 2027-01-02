@@ -758,7 +758,7 @@ What the gate deliberately rejects, and what Calc would otherwise do with it (§
 Shipped workflow:
 
 1. **Resolve document context once**: the formatter, document `CharLocale` with fallback ([M2](#m2-decision--locale-for-getstandardindex--detectnumberformat)), `getStandardIndex(locale)`; when any `PT…` is present, resolve elapsed formatindex 43.
-2. **Classify each input**: `=` prefix → formula overlay; apostrophe → text; duration gate → serial via `duration_serial_from_iso`; date/time gate → temporal candidate; else `float()` → number; else text.
+2. **Classify each input**: `=` prefix → formula overlay; apostrophe → text; duration gate → serial via `duration_serial_from_iso`; date/time gate → temporal candidate; finite float/int → number (non-finite `float` → text); string parsing to a finite float with no `_` (`_parse_finite_float`) → number; else text.
 3. **Convert date/time candidates** via `detectNumberFormat` / `convertStringToNumber`, recording `(value, detected_key)`. Durations already have a serial + elapsed key. On `NotNumericException`, demote to text.
 4. **Commit values** with one `setDataArray`, leaving formula cells empty. Float/`int` cells keep existing `NumberFormat` except a LOGICAL cell, which is set to General of the cell's own format language before the write, and a boolean on General, which is set to LOGICAL of the cell's own format language ([M3](#m3-decision--setdataarray-floats-vs-numberformat)); for ordinary text-fallback cells, snapshot the prior key before commit and restore after (S29); for apostrophe-forced cells (S18), leave `@`.
 5. **Overlay formulas** with `setFormula` per recorded cell. Never send ISO strings through `setFormulaArray`.

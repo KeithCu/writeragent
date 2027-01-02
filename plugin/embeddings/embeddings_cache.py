@@ -252,11 +252,20 @@ class CorpusMeta:
         return cls.load(meta_path).update(**fields).save(meta_path)
 
     @classmethod
-    def write_row_count(cls, listing_root: str, row_count: int, *, embedding_model: str = "", dim: int = 0) -> CorpusMeta:
-        """Record row and chunk counts into folder corpus metadata (sqlite-vec backend)."""
+    def write_row_count(
+        cls,
+        listing_root: str,
+        row_count: int,
+        *,
+        embedding_model: str = "",
+        dim: int = 0,
+    ) -> CorpusMeta:
+        """Record row and chunk counts into folder corpus metadata."""
+        path = corpus_meta_path(listing_root)
+        meta = cls.load(path)
         fields: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
-            "storage_backend": STORAGE_BACKEND,
+            "storage_backend": meta.storage_backend or STORAGE_BACKEND,
             "row_count": str(row_count),
             "chunk_count": row_count,
             "updated_at": str(time.time()),
@@ -265,8 +274,7 @@ class CorpusMeta:
             fields["embedding_model"] = embedding_model
         if dim > 0:
             fields["dim"] = dim
-        path = corpus_meta_path(listing_root)
-        return cls.load(path).update(**fields).save(path)
+        return meta.update(**fields).save(path)
 
     def schema_matches(self) -> bool:
         return self.is_valid and self.schema_version == SCHEMA_VERSION
@@ -341,16 +349,18 @@ def index_is_empty(
 
     sqlite callers may omit *db_path*; it is the corpus.db beside *meta_path*.
     That omitted path still applies the live-db corrupt-meta guard.
-    *search_mode* ``zvec`` / ``lancedb`` ignore *db_path*. Those backends never
-    create corpus.db; pass *listing_root* so the collection directory can be
-    probed. Other modes keep the sqlite rule: a missing corpus.db is empty.
+    *search_mode* ``zvec`` / ``lancedb`` ignore *db_path*. Those backends store
+    their vectors in collection directories and only use ``corpus.db`` for
+    ``indexed_files`` staleness tracking; pass *listing_root* so the collection
+    directory can be probed. Other modes keep the sqlite rule: a missing
+    ``corpus.db`` is empty.
     """
     if search_mode in ("zvec", "lancedb"):
-        # A missing corpus.db means empty for sqlite only. zvec and lancedb never
-        # create it; they use chunk_count plus collection presence, the same
-        # signals search_ui and the research tools use. Treating the missing file
-        # as empty would resolve cold on every tick and let clear_folder_cache
-        # delete the live collection.
+        # A missing corpus.db means empty for sqlite only. zvec and lancedb keep
+        # vectors in their own directories and use chunk_count plus collection
+        # presence, the same signals search_ui and the research tools use.
+        # Treating the missing file as empty would resolve cold on every tick
+        # and let clear_folder_cache delete the live collection.
         return _vector_backend_is_empty(search_mode, listing_root, meta_path, meta=meta)
     if db_path is None:
         db_path = meta_path.parent / CORPUS_DB_FILENAME
@@ -447,18 +457,29 @@ def clear_folder_cache(listing_root: str) -> None:
         # and the next open of a new file at that path raises sqlite3 disk I/O error.
         _remove_path(base / (CORPUS_DB_FILENAME + "-wal"))
         _remove_path(base / (CORPUS_DB_FILENAME + "-shm"))
+        # Network mounts use DELETE journal mode, which writes a rollback journal.
+        _remove_path(base / (CORPUS_DB_FILENAME + "-journal"))
         remove_stale_corpus_stores(listing_root)
         _remove_path(base / LEGACY_FILE_INDEX_STATE_FILENAME)
-        # Side-by-side zvec/lancedb store
-        _remove_path(base / _ZVEC_DIR)
-        _remove_path(base / _LANCEDB_DIR)
+        # Side-by-side zvec/lancedb store. Keep corpus_meta.json when either
+        # collection directory cannot be removed so _vector_backend_is_empty does
+        # not treat the surviving populated directory as a live store. A locked
+        # corpus.db does not need that guard: missing meta beside corpus.db
+        # already reads as empty, and keeping meta would preserve the old dim.
+        collections_removed = True
+        for path in (base / _ZVEC_DIR, base / _LANCEDB_DIR):
+            if path.exists():
+                _remove_path(path)
+                if path.exists():
+                    collections_removed = False
 
         from plugin.embeddings.venv.embeddings_zvec import zvec_clear_cache
 
         zvec_clear_cache(str(base / _ZVEC_DIR))
 
         # Remove corpus_meta.json last so folder_store keeps hiding the store for the whole delete.
-        _remove_path(base / CORPUS_META_FILENAME)
+        if collections_removed:
+            _remove_path(base / CORPUS_META_FILENAME)
 
 
 def maybe_upgrade_legacy_index(listing_root: str) -> None:

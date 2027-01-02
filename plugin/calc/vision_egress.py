@@ -12,7 +12,7 @@ from typing import Any
 from plugin.calc.address_utils import format_address
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import CELL_CONTENT_FLAGS
-from plugin.calc.rich_html import insert_cell_html_rich
+from plugin.calc.rich_html import insert_html_at_measured_anchor
 from plugin.doc.visual_helpers import find_image
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed
 from plugin.framework.i18n import _
@@ -78,14 +78,20 @@ def calc_output_anchor_from_graphic(doc: Any, *, image_name: str | None = None, 
     return sheet_name, col, row
 
 
-def insert_vision_html_into_calc(doc: Any, uno_ctx: Any, html: str, *, image_name: str | None = None, graphic: Any | None = None, columns: int = 1) -> None:
-    """Paste vision HTML, *columns* wide, into free cells below the graphic."""
-    sheet_name, col, row = calc_output_anchor_from_graphic(doc, image_name=image_name, graphic=graphic, columns=columns)
-    # The graphic's sheet becomes active because paste targets the active sheet selection.
-    bridge = CalcBridge(doc)
-    sheet = bridge.get_sheet(sheet_name)
-    doc.getCurrentController().setActiveSheet(sheet)
-    cell_address = format_address(col, row)
+def insert_vision_html_into_calc(doc: Any, uno_ctx: Any, html: str, *, image_name: str | None = None, graphic: Any | None = None) -> None:
+    """Paste vision HTML into free cells below the graphic, sized by the HTML's measured width."""
+    # Resolve the image before importing HTML so missing or ambiguous images fail
+    # without touching a hidden Writer.
+    target = find_image(doc, str(image_name or "").strip(), graphic)
+
+    def _resolve_anchor(html_columns: int) -> str:
+        sheet_name, col, row = calc_output_anchor_from_graphic(doc, graphic=target, columns=html_columns)
+        # The graphic's sheet becomes active because paste targets the active sheet selection.
+        bridge = CalcBridge(doc)
+        sheet = bridge.get_sheet(sheet_name)
+        doc.getCurrentController().setActiveSheet(sheet)
+        return format_address(col, row)
+
     # Calc parses a leading "=" as a formula (ScColumn::ParseString, sc/source/core/data/column3.cxx).
     # A no-break space in front survives HTML import and keeps the recognized text as text.
-    insert_cell_html_rich(doc, uno_ctx, cell_address, _LEADING_EQUALS_RE.sub(r"\1&nbsp;=", html))
+    insert_html_at_measured_anchor(doc, uno_ctx, _LEADING_EQUALS_RE.sub(r"\1&nbsp;=", html), _resolve_anchor)

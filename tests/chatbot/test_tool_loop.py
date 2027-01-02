@@ -76,6 +76,7 @@ class FakePanel(ToolCallingMixin):
         self.get_document_model = Mock(return_value=None)
         self.rich_text_widget = None
         self.response_control = None
+        self.status_control = None
         self.cached_doc_type = None
         self.cached_uno_services = None
 
@@ -1356,3 +1357,24 @@ def test_next_tool_caps_group_after_mcp_call_sets_approval() -> None:
         assert panel._handle_stream_completion(next_item) is False
 
     assert len(started) == 1
+
+
+def test_spawn_llm_worker_passes_panel_owner_and_control() -> None:
+    import plugin.framework.logging as logging_mod
+
+    panel_a, _ = setup_mock_panel()
+    panel_a.status_control = Mock(name="status_a")
+    panel_b, _ = setup_mock_panel()
+    panel_b.status_control = Mock(name="status_b")
+    shared = logging_mod._shared()
+    try:
+        logging_mod.set_waiting_for_user(True, owner=id(panel_b))
+        with patch("plugin.chatbot.tool_loop.run_in_background"):
+            ToolCallingMixin.spawn_llm_worker(panel_a, MagicMock(), MagicMock(), 128, [], round_num=0)
+        act = shared["activity"]
+        assert act["owner"] == id(panel_a)
+        assert act["status_control"] is panel_a.status_control
+        assert id(panel_b) in act["waiting_for_user"]
+    finally:
+        logging_mod.set_waiting_for_user(False, owner=id(panel_b))
+        logging_mod.update_activity_state("")

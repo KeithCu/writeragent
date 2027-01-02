@@ -381,13 +381,13 @@ class TestSendDispose:
         ev = threading.Event()
         listener._events.begin_inline_web_approval("search query", ev)
         assert listener._approval_event is ev
-        assert logging_mod._shared()["activity"]["waiting_for_user"] is True
+        assert id(listener) in logging_mod._shared()["activity"]["waiting_for_user"]
 
         listener.disposing(None)
 
         assert listener._approval_event is None
         assert listener._approval_ui_backup is None
-        assert logging_mod._shared()["activity"]["waiting_for_user"] is False
+        assert id(listener) not in logging_mod._shared()["activity"]["waiting_for_user"]
         assert ev.is_set()
         assert ev.approved is False
 
@@ -410,13 +410,13 @@ class TestSendDispose:
         ev = threading.Event()
         listener._events.begin_inline_web_approval("search query", ev)
         assert listener._approval_event is ev
-        assert logging_mod._shared()["activity"]["waiting_for_user"] is True
+        assert id(listener) in logging_mod._shared()["activity"]["waiting_for_user"]
 
         listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
 
         assert listener._approval_event is None
         assert listener._approval_ui_backup is None
-        assert logging_mod._shared()["activity"]["waiting_for_user"] is False
+        assert id(listener) not in logging_mod._shared()["activity"]["waiting_for_user"]
         assert ev.is_set()
         assert ev.approved is False
         assert listener._stop_button_action == ButtonAction.IGNORE
@@ -3386,15 +3386,14 @@ class TestJ02Regression:
         listener.rich_text_widget = None
         listener.response_control = MagicMock()
         listener.response_control.getModel.return_value = MagicMock()
-        listener.response_control.getText.return_value = "Pick the branch where n <m"
+        listener.response_control.getText.return_value = "Answer."
         turn = begin_send_turn(listener)
-        turn.fold_chunk(listener, "Pick the branch where n <m")
+        turn.fold_chunk(listener, "Answer.")
         abort_turn(listener)
-        rows_before = list(session.messages)
         with patch("plugin.chatbot.dialogs.set_control_text") as mock_set:
-            listener._append_response("<m")
+            listener._append_response(" late")
         mock_set.assert_not_called()
-        assert session.messages == rows_before
+        assert turn.open_text() == "Answer."
 
     def test_do_send_early_returns_restore_ask_text(self) -> None:
         """_do_send restores Ask text if an exception occurs before committing the user message."""

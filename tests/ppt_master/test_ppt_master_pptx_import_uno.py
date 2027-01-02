@@ -247,8 +247,10 @@ def test_failed_copy_keeps_target_shapes_uno(ctx, doc):
             settle_after_draw_family_close()
 
         target_page = doc.getDrawPages().getByIndex(0)
-        target_page.getByIndex(0).setString("USER TITLE")
+        # Fetch each shape once (docs/framework/uno-test-lifecycle.md): the late release of a dropped
+        # proxy can detach the next one, and a later lookup then returns a different object.
         original_shapes = [target_page.getByIndex(i) for i in range(target_page.getCount())]
+        original_shapes[0].setString("USER TITLE")
 
         source_doc = load_pptx_as_impress_doc(ctx, pptx_path)
         assert source_doc is not None

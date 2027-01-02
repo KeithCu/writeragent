@@ -222,10 +222,16 @@ def _try_writer_at_page_shape_finalize(shape: Any, page_idx: int = 0, relation: 
 
 
 def _try_writer_reapply_position_after_anchor(shape: Any, position: Any, size: Any) -> None:
-    """Writer: setting ``AnchorPageNo`` / orient can reset placement; re-apply ``Position``/``Size``."""
+    """Writer: setting ``AnchorPageNo`` / orient can reset placement; re-apply ``Size``, then ``Position``.
+
+    The position goes last because ``setSize`` can move an upright connector whose layout is still
+    pending: ``SvxShape::setSize`` (``svx/source/unodraw/unoshape.cxx``) resizes the logic rect, which
+    can lie a page margin away from the drawn track, and ``SwDrawContact::Changed_``
+    (``sw/source/core/draw/dcontact.cxx``) adds that shift to the stored position.
+    """
     def _apply() -> None:
-        shape.setPosition(position)
         shape.setSize(size)
+        shape.setPosition(position)
     if uno_write(_apply):
         log.debug("shape_upsert writer_reapply_pos: pos=(%s,%s) size=(%sx%s)", position.X, position.Y, size.Width, size.Height)
     else:
@@ -3149,6 +3155,14 @@ def _live_shape(page: Any, shape: Any, name: str) -> Any:
     return shape
 
 
+def _created_slot(created_shapes: list[tuple[Any, str]], name: str, shape: Any) -> int | None:
+    """Position in *created_shapes* of the shape an edit hit, or None for a shape the batch did not create."""
+    for pos, (s_obj, c_name) in enumerate(created_shapes):
+        if c_name == name or uno_same(s_obj, shape):
+            return pos
+    return None
+
+
 def _remove_live_shapes(page: Any, shapes: list[tuple[Any, str]], *, doc: Any, record: bool = False) -> None:
     """Re-fetch any detached proxies in *shapes* and remove them from *page*."""
     if not shapes:
@@ -3269,7 +3283,14 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                         # Keep dotted group-child addresses out of tracked_entries, which
                         # overwrites entry["index"] with a page-level ZOrder after the batch.
                         shape_obj = edited if isinstance(idx_val, int) else None
-                        applied_edits.append(res.get("name") or idx_val)
+                        # Edits to shapes created in this batch are removed with them by drop_created,
+                        # so exclude them from applied_edits (which drives the error message and undo rollback).
+                        created_pos = _created_slot(created_shapes, res["name"], edited)
+                        if created_pos is None:
+                            applied_edits.append(res["name"] or idx_val)
+                        else:
+                            # Keep the entry's name current if the edit renamed the new shape.
+                            created_shapes[created_pos] = (edited, res["name"])
                     entry: dict[str, Any] = {"action": res["action"], "index": idx_val, "name": res["name"]}
                     if shape_obj is not None:
                         tracked_entries.append((entry, shape_obj))

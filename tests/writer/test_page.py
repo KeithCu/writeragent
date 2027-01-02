@@ -953,6 +953,23 @@ def test_register_paragraph_style_missing_still_reads():
     assert "register_paragraph_style" not in res["properties"]
 
 
+def test_set_header_empty_content_on_disabled_region_is_noop():
+    """Clearing a header that is already off must not turn it on or touch the page style."""
+    text_obj = MagicMock()
+    doc, style = _page_style_doc(text_obj)
+    style.getPropertyValue.side_effect = lambda n: False if n.endswith("IsOn") else (500 if "Height" in n else text_obj)
+
+    res = PageSetHeaderFooterText().execute(
+        TestingFactory.create_context(doc=doc, doc_type="writer"),
+        style="Standard", region="header", content="",
+    )
+
+    assert res["status"] == "ok", res
+    assert res["updated"] is False
+    header_on_writes = [c.args for c in style.setPropertyValue.call_args_list if c.args[0] == "HeaderIsOn"]
+    assert header_on_writes == []
+
+
 def test_set_header_rolls_back_enable_when_import_fails():
     from plugin.writer.page import PageSetHeaderFooterText
     doc = MagicMock()

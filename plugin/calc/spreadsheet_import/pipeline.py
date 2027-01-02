@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from plugin.calc.address_utils import parse_address
 from plugin.calc.bridge import used_range_address
+from plugin.calc.error_detector import ErrorDetector
+from plugin.calc.manipulator import check_editable, range_has_locked_cell
 from plugin.calc.python.doc_settings import document_search_mode
 from plugin.calc.spreadsheet_import.emit import build_converted_output_model
 from plugin.calc.spreadsheet_import.ingest import ingest_sheet
@@ -38,9 +40,17 @@ def fetch_actual_values(sheet: Any, addresses: list[str]) -> dict[str, Any]:
     max_col = max(col for col, _row in coords)
     min_row = min(row for _col, row in coords)
     max_row = max(row for _col, row in coords)
-    # Same representation ingest classified: float / str / "" / None (error).
+    # Same representation ingest classified: float / str / "" / canonical error token / None.
     grid = sheet.getCellRangeByPosition(min_col, min_row, max_col, max_row).getDataArray()
-    return {addr: grid[row - min_row][col - min_col] for addr, (col, row) in zip(addresses, coords)}
+    values: dict[str, Any] = {}
+    for addr, (col, row) in zip(addresses, coords):
+        val = grid[row - min_row][col - min_col]
+        if val is None:
+            # ScRangeToSequence::FillMixedArray (sc/source/core/tool/rangeseq.cxx:269-273) leaves
+            # error formulas empty, so resolve the error code for None entries only.
+            val = ErrorDetector.get_error_type(sheet.getCellByPosition(col, row)).get("code")
+        values[addr] = val
+    return values
 
 
 def _unique_sheet_name(sheets: Any, base: str) -> str:
@@ -103,7 +113,7 @@ def document_tables(doc: Any) -> dict[str, TableArea]:
         area = db_range.getDataArea()
         sheet = doc.getSheets().getByIndex(area.Sheet)
         header = sheet.getCellRangeByPosition(area.StartColumn, area.StartRow, area.EndColumn, area.StartRow).getDataArray()[0]
-        columns = tuple(h.upper() if isinstance(h, str) else f"{h:.15g}" for h in header)
+        columns = tuple("" if h is None else h.upper() if isinstance(h, str) else f"{h:.15g}" for h in header)
         tables[str(name).upper()] = TableArea(sheet.getName(), area.StartColumn, area.StartRow, area.EndRow, columns)
     return tables
 
@@ -132,6 +142,7 @@ def run_sheet_conversion(
 
     *statements* false keeps each cell's code one expression.
     """
+    check_editable(doc)
     range_addr = None
     if scope == "selection":
         range_addr = selection_range_address(doc.getCurrentController().getSelection())
@@ -163,11 +174,23 @@ def run_sheet_conversion(
         statements=statements,
     )
 
-    with UndoStepOrRollback(doc, _("Convert Sheet to Python")):
+    # Per-cell setFormula overwrites locked cells without raising, so check protection up front.
+    # Inspect only cells in formulas so untouched locked cells do not block unlocked conversions.
+    if output_mode == "in_place" and source_sheet.isProtected():
+        for address in formulas:
+            col, row = parse_address(address)
+            cell = source_sheet.getCellByPosition(col, row)
+            if range_has_locked_cell(cell):
+                check_editable(doc, cell_range=cell)
+
+    undo_title = _("Convert Sheet to Python")
+    with UndoStepOrRollback(doc, undo_title):
         target_sheet = source_sheet
         if output_mode == "new_sheet":
             sheets = doc.getSheets()
-            target_sheet = copy_sheet(sheets, source_sheet, _unique_sheet_name(sheets, "PythonImport"))
+            target_sheet = copy_sheet(
+                doc, sheets, source_sheet, _unique_sheet_name(sheets, "PythonImport"), undo_title=undo_title
+            )
 
         apply_formulas_to_sheet(target_sheet, formulas)
 

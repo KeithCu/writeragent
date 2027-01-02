@@ -346,13 +346,7 @@ def insert_vision_result(
     with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR"), what="this OCR insert"):
         html = vision_html_from_result(result)
         log.debug("insert_vision_result: helper=%s calc=html", helper)
-        # The widest table sets how many columns must be free. Body rows count too,
-        # because Paddle can return rows wider than the header.
-        columns = 1
-        for table in result.get("tables") or ():
-            for cells in (table.get("columns") or (), *(table.get("rows") or ())):
-                columns = max(columns, len(cells))
-        insert_vision_html_into_calc(doc, ctx, html, image_name=image_name, graphic=graphic, columns=columns)
+        insert_vision_html_into_calc(doc, ctx, html, image_name=image_name, graphic=graphic)
         if delete_image:
             _delete_inserted_image(ctx, doc, image_name, graphic)
     return outcome, False

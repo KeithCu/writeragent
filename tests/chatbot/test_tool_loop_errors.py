@@ -83,6 +83,7 @@ class MockDummyToolCallingClass(ToolCallingMixin):
         self._orphan_send_outcome = None
         self.rich_text_widget = None
         self.response_control = None
+        self.status_control = None
         self.cached_doc_type = None
         self.cached_uno_services = None
 
@@ -722,6 +723,7 @@ def _handle_stream_error(instance, payload, compaction_enabled=True):
 def test_overflow_respawns_worker_with_force_compact(test_instance):
     """Prompt-too-large respawns the worker; drain thread never calls compact_session."""
     _prime_active_tool_loop(test_instance)
+    test_instance.spawn_final_stream = MagicMock()
     with (
         patch("plugin.chatbot.tool_loop.run_in_background") as mock_bg,
         patch("plugin.chatbot.tool_loop.compact_session") as mock_compact,
@@ -730,6 +732,7 @@ def test_overflow_respawns_worker_with_force_compact(test_instance):
 
     assert recovered is StreamErrorOutcome.SPAWNED
     mock_bg.assert_called_once()
+    test_instance.spawn_final_stream.assert_not_called()
     mock_compact.assert_not_called()
     assert current_turn(test_instance).overflow_compact_attempts == 1
     assert "Compacting conversation..." in test_instance.statuses

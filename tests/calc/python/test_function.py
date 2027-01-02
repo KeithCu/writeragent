@@ -2434,3 +2434,54 @@ def test_py_cell_inserts_only_the_current_figure(monkeypatch) -> None:
     svg = img["data"].decode("utf-8")
     assert 'id="second"' in svg
     assert 'id="first"' not in svg
+
+
+def test_execute_python_addin_returns_spill_echo_without_running_python(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the located origin is in state.spill_echo, return it without running Python or queuing a spill."""
+    reset_calc_workbook_states()
+    doc, _sheet, _b2 = _formula_sheet("echo_code", "file:///echo.ods")
+    state = WorkbookState.for_doc(doc)
+    assert state is not None
+
+    runs: list[str] = []
+    diagnostics: list[str] = []
+    image_clears: list[Any] = []
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    monkeypatch.setattr("plugin.scripting.document_scripts.build_python_eval_init_kwargs", lambda *_a, **_k: {})
+    monkeypatch.setattr(_function, "workbook_session_id", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        _function,
+        "run_code_in_user_venv",
+        lambda code, **_k: runs.append(code) or {"status": "ok", "result": [[99.0, 100.0]]},
+    )
+    monkeypatch.setattr(
+        _function,
+        "_record_py_diagnostic",
+        lambda code, *_a, **_k: diagnostics.append(code),
+    )
+    monkeypatch.setattr(
+        _function,
+        "clear_image_results_on_sheet",
+        lambda _doc, origin: image_clears.append(origin),
+    )
+
+    try:
+        state.spill_echo = {("Sheet1", 1, 1): 0.0}
+        out = _function.execute_python_addin(_ctx_with_doc(doc), "echo_code", doc=doc)
+        assert out == 0.0
+        assert runs == []
+        assert diagnostics == []
+        assert image_clears == []
+        assert not state.pending_spills
+        assert not state.debounce.pending_for_tests()
+
+        state.spill_echo = {}
+        out = _function.execute_python_addin(_ctx_with_doc(doc), "echo_code", doc=doc)
+        assert out == 99.0
+        assert runs == ["echo_code"]
+        assert len(image_clears) == 1
+        assert ("Sheet1", 1, 1) in state.pending_spills
+    finally:
+        WorkbookState.forget_key(state.key)

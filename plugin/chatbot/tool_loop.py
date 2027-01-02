@@ -843,7 +843,7 @@ class ToolCallingMixin:
 
     def spawn_llm_worker(self, batched: BatchingStreamQueue, client: LlmClient, max_tokens: int, tools: list[dict[str, Any]], round_num: int, force_compact: bool = False) -> None:
         """Spawn a background thread that streams the LLM response into the batcher."""
-        update_activity_state("tool_loop", round_num=round_num)
+        update_activity_state("tool_loop", round_num=round_num, status_control=self._panel.status_control, owner=id(self._panel))
         bound_spawn = self._bind_spawn(client)
         if bound_spawn.session is not None:
             log.debug("Tool loop round %d: sending %d messages to API...", round_num, len(bound_spawn.session.messages))
@@ -878,7 +878,7 @@ class ToolCallingMixin:
                 resume_status=resume_status,
                 stream_call=stream_call,
                 done_kind=StreamQueueKind.STREAM_DONE,
-                on_success=lambda: update_activity_state("tool_loop", round_num=round_num),
+                on_success=lambda: update_activity_state("tool_loop", round_num=round_num, status_control=self._panel.status_control, owner=id(self._panel)),
                 error_log_msg="Tool loop round %d: API ERROR" % round_num,
                 strip_round_0_image=(round_num == 0),
             )
@@ -894,7 +894,7 @@ class ToolCallingMixin:
         force_compact: bool = False,
     ) -> None:
         """Spawn a background thread for a final stream into the batcher."""
-        update_activity_state("exhausted_rounds")
+        update_activity_state("exhausted_rounds", status_control=self._panel.status_control, owner=id(self._panel))
         finishing = _("Finishing...")
         # Overflow retry already set "Compacting conversation..." on the drain
         # thread. Host Finishing here would flash over that ack, and a second

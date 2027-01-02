@@ -21,6 +21,7 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, 
 from plugin.doc.compound_undo import UndoLock, undo_titles
 from plugin.doc.text_helpers import iter_elements, iter_portions
 from plugin.doc.undo import Undo
+from plugin.draw import shapes as shapes_module
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.pages import AddSlide
 from plugin.draw.tables import insert_draw_table
@@ -4616,6 +4617,30 @@ def test_writer_upsert_vertical_connector_docx_roundtrip_uno(ctx):
 
 
 @native_test
+@with_native_doc("writer")
+def test_writer_upright_connector_keeps_margin_position_while_layout_is_pending_uno(ctx, doc):
+    """An upright connector lands where it was asked to even when Writer has not laid it out before the position re-apply."""
+    reapply = shapes_module._try_writer_reapply_position_after_anchor
+
+    def _reapply_before_layout(shape, position, size):
+        # Locked controllers hold the layout back, as a busy LibreOffice does now and then.
+        doc.lockControllers()
+        try:
+            reapply(shape, position, size)
+        finally:
+            doc.unlockControllers()
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    with patch.object(shapes_module, "_try_writer_reapply_position_after_anchor", _reapply_before_layout):
+        res = UpsertShape().execute(
+            tctx, action="create", shape_type="connector", name="Down", page=0, x=3000, y=5000, width=0, height=2500, origin="margin"
+        )
+    assert res["status"] == "ok", res
+    pos = settled_shape(doc.getDrawPage(), res["index"]).getPosition()
+    assert abs(pos.X - 3000) <= 20 and abs(pos.Y - 5000) <= 20, (pos.X, pos.Y)
+
+
+@native_test
 @with_native_doc("writer", reuse=False)
 def test_writer_connector_turned_upright_by_a_move_uno(ctx, doc):
     """A move that leaves a standard connector straight up and down makes it a LINE, and Undo restores the kind."""
@@ -6465,3 +6490,38 @@ def test_writer_centered_text_box_edit_undo_position_uno(ctx, doc):
         f"expected position ({before_pos.X}, {before_pos.Y}), got ({after_pos.X}, {after_pos.Y})"
     )
     assert shape.getSize().Height == before_h
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_draw_batch_failure_drops_edit_of_created_shape_uno(ctx, doc):
+    """A failed Draw batch that edited a shape it created removes that shape, leaves applied_edits empty, and keeps undo unchanged."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    old_res = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="OLD",
+        x=1000,
+        y=1000,
+        width=2000,
+        height=1500,
+    )
+    assert old_res["status"] == "ok", old_res
+    undo_before = undo_titles(doc)
+
+    res = UpsertShapesMany().execute_safe(
+        tctx,
+        shapes=[
+            {"action": "create", "shape_type": "rectangle", "name": "MA", "x": 4000, "y": 4000, "width": 2000, "height": 1500},
+            {"action": "edit", "name": "MA", "fill_color": "#336699"},
+            {"action": "edit", "name": "NoSuchShape", "x": 1, "y": 1},
+        ],
+    )
+    assert res["status"] == "error", res
+    assert res["details"]["applied_edits"] == [], res
+    assert "earlier edits remain" not in res["message"], res
+    assert page.getCount() == 1
+    assert page.getByIndex(0).Name == "OLD"
+    assert undo_titles(doc) == undo_before

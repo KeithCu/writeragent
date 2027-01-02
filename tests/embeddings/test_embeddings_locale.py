@@ -287,3 +287,21 @@ def test_extract_odf_paragraph_runs_returns_none_on_missing_content_xml(tmp_path
     with zipfile.ZipFile(nocontent, "w") as zf:
         zf.writestr("styles.xml", b"<xml/>")
     assert loc_mod.extract_odf_paragraph_runs(str(nocontent)) is None
+
+
+def test_extract_docx_paragraph_runs_returns_none_on_failure(tmp_path: Path) -> None:
+    assert loc_mod.extract_docx_paragraph_runs(str(tmp_path / "missing.docx")) is None
+
+    bad_zip = tmp_path / "corrupt.docx"
+    bad_zip.write_bytes(b"not a valid zip file")
+    assert loc_mod.extract_docx_paragraph_runs(str(bad_zip)) is None
+
+    no_doc_xml = tmp_path / "nodoc.docx"
+    with zipfile.ZipFile(no_doc_xml, "w") as zf:
+        zf.writestr("word/styles.xml", b"<xml/>")
+    assert loc_mod.extract_docx_paragraph_runs(str(no_doc_xml)) is None
+
+    bad_xml = tmp_path / "badxml.docx"
+    with zipfile.ZipFile(bad_xml, "w") as zf:
+        zf.writestr("word/document.xml", b"<w:document><unclosed>")
+    assert loc_mod.extract_docx_paragraph_runs(str(bad_xml)) is None
