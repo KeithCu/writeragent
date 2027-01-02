@@ -682,14 +682,17 @@ def test_get_scoped_tts_voice_keeps_path_only_for_piper():
         "audio.tts_voice_piper": "",
         "audio.tts_voice_kokoro": "",
         "audio.tts_voice_openai": "",
+        "audio.tts_voice_together": "",
         "audio.tts_voice_system": "",
     }
-    with patch("plugin.framework.config.get_config", side_effect=lambda k, d=None: store.get(k, d)), \
-         patch("plugin.framework.config.get_current_endpoint", return_value="https://api.openai.com/v1"):
-        assert get_scoped_tts_voice("piper", locale="en_US") == custom_onnx
-        assert get_scoped_tts_voice("kokoro", locale="en_US") == get_default_voice_for_locale("kokoro", "en_US")
-        assert (
-            get_scoped_tts_voice("endpoint", "gpt-4o-mini-tts", locale="en_US")
-            == get_default_voice_for_locale("openai", "en_US")
-        )
-        assert get_scoped_tts_voice("system", locale="en_US") == get_default_voice_for_locale("system", "en_US")
+    with patch("plugin.framework.config.get_config", side_effect=lambda k, d=None: store.get(k, d)):
+        with patch("plugin.framework.config.get_current_endpoint", return_value="https://api.openai.com/v1"):
+            assert get_scoped_tts_voice("piper", locale="en_US") == custom_onnx
+            assert get_scoped_tts_voice("kokoro", locale="en_US") == get_default_voice_for_locale("kokoro", "en_US")
+            assert (
+                get_scoped_tts_voice("endpoint", "gpt-4o-mini-tts", locale="en_US")
+                == get_default_voice_for_locale("openai", "en_US")
+            )
+            assert get_scoped_tts_voice("system", locale="en_US") == get_default_voice_for_locale("system", "en_US")
+        with patch("plugin.framework.config.get_current_endpoint", return_value="https://api.together.xyz/v1"):
+            assert get_scoped_tts_voice("endpoint", "canopylabs/orpheus-3b-0.1-ft", locale="en_US") == ""

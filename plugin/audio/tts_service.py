@@ -121,13 +121,7 @@ class Utterance:
         self._os_fallback: str | None = None
         self.closed: bool = False
 
-    def tell_once(
-        self,
-        text: str,
-        *,
-        final: bool = False,
-        on_status: Callable[[str], None] | None = None,
-    ) -> None:
+    def tell_once(self, text: str, *, final: bool = False) -> None:
         """Report *text* at most once for this utterance unless already cancelled or a final line was sent."""
         with _speech_lock:
             if self.closed or is_cancelled(self.scope) or text in self._told:
@@ -137,8 +131,8 @@ class Utterance:
             self._told.add(text)
             if final:
                 self._final_told = True
-            cb = on_status if on_status is not None else self.on_status
-        notify_tts_status(text, cb, final=final)
+            on_status = self.on_status
+        notify_tts_status(text, on_status, final=final)
 
     def note_os_fallback(self, text: str) -> None:
         """Remember a fallback line until OS speech is running for this reply."""
@@ -964,7 +958,7 @@ def _notify_kokoro_g2p_fallback(
         msg = _("Misaki not found; Kokoro used English phonemes")
     else:
         return
-    utt.tell_once(msg, on_status=on_status)
+    utt.tell_once(msg)
 
 
 def _prepare_kokoro_misaki(

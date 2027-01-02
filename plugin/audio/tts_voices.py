@@ -357,6 +357,8 @@ def _voice_belongs_to_other_family(voice: str) -> bool:
     if not voice:
         return False
     clean_v = clean_voice_name(voice)
+    if _looks_like_path(clean_v):
+        return True
     for fam in ("kokoro", "piper", "openai", "system"):
         fam_voices = [opt["value"] for opt in get_voice_catalog(fam)]
         if match_voice_id(clean_v, fam_voices) is not None:

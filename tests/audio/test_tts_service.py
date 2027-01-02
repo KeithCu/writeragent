@@ -1747,7 +1747,7 @@ def test_notify_kokoro_g2p_fallback():
     )
 
     messages: list[str] = []
-    utt = _begin_utterance()
+    utt = _begin_utterance(on_status=messages.append)
 
     # warning with voice substitute, misaki_ready=False, g2p="misaki" -> list stays empty
     _notify_kokoro_g2p_fallback(
@@ -2756,8 +2756,6 @@ def test_no_player_for_synthesized_clip_tells_once(tmp_path: Any) -> None:
 
 
 def test_signal_stop_proc_does_not_raise_ebadf_in_communicate() -> None:
-    import errno
-
     proc = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(30)"],
         stdin=subprocess.PIPE,
@@ -2786,8 +2784,7 @@ def test_signal_stop_proc_does_not_raise_ebadf_in_communicate() -> None:
         thread.join(timeout=5.0)
         assert not thread.is_alive()
         assert proc.poll() is not None
-        ebadf = [e for e in errors if isinstance(e, OSError) and e.errno == errno.EBADF]
-        assert ebadf == [], f"communicate raised EBADF after _signal_stop_proc: {ebadf}"
+        assert errors == [], f"communicate raised after _signal_stop_proc: {errors}"
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -2798,10 +2795,13 @@ def test_signal_stop_proc_does_not_raise_ebadf_in_communicate() -> None:
 
 
 def test_run_sentence_pipeline_reports_g2p_fallback_after_first_sentence(tmp_path: Any) -> None:
+    import itertools
+
     from plugin.audio.kokoro_g2p import g2p_fallback_warning
 
     statuses: list[str] = []
-    utt = tts._begin_utterance()
+    utt = tts._begin_utterance(on_status=statuses.append)
+    serial = itertools.count()
 
     def _fake_kokoro(
         text: str,
@@ -2820,7 +2820,7 @@ def test_run_sentence_pipeline_reports_g2p_fallback_after_first_sentence(tmp_pat
                 on_status,
                 g2p="espeak",
             )
-        clip = tmp_path / f"clip_{len(text)}.wav"
+        clip = tmp_path / f"clip_{next(serial)}.wav"
         clip.write_bytes(b"RIFFdata")
         return str(clip)
 
@@ -2828,7 +2828,8 @@ def test_run_sentence_pipeline_reports_g2p_fallback_after_first_sentence(tmp_pat
         with patch.object(tts, "configured_venv_python", return_value="/venv/bin/python"), \
              patch.object(tts, "_prepare_kokoro_misaki", return_value=True), \
              patch.object(tts, "_kokoro_audio_file", side_effect=_fake_kokoro), \
-             patch.object(tts, "_play_audio_file", return_value=True):
+             patch.object(tts, "_play_audio_file", return_value=True), \
+             patch.object(tts, "_speak_system") as system:
             tts._run_sentence_pipeline(
                 ["Hello.", "こんにちは。", "さようなら。"],
                 "kokoro",
@@ -2837,6 +2838,7 @@ def test_run_sentence_pipeline_reports_g2p_fallback_after_first_sentence(tmp_pat
                 statuses.append,
                 utt,
             )
+        system.assert_not_called()
         assert statuses == ["Kokoro used English phonemes for non-English voice"]
     finally:
         tts.stop_speech()

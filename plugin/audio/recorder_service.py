@@ -407,9 +407,9 @@ class Recording:
         if proc.poll() is None and proc.stdin is not None:
             try:
                 write_json_line(proc.stdin, {"command": RECORDER_COMMAND_STOP})
-            except (OSError, ValueError) as exc:
-                if isinstance(exc, ValueError) and not proc.stdin.closed:
-                    raise
+            except (OSError, ValueError):
+                # Stop line is a courtesy; _reap ends the child either way (ValueError is stdin closed by an earlier reap).
+                pass
         self._reap(_RECORDING_REAP_TIMEOUT_SEC)
 
     def kill_tree(self) -> None:
