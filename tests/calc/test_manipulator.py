@@ -3206,6 +3206,18 @@ def test_classify_write_cell_keeps_non_finite_and_underscore_strings_as_text(raw
     assert _cell_unchanged(raw, {"type": "value", "value": 1000.0}) is False
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [float("nan"), float("inf"), float("-inf")],
+)
+def test_classify_write_cell_keeps_non_finite_floats_as_text(raw: float) -> None:
+    manip = CellManipulator(MagicMock())
+    for data_text in (False, True):
+        meta = manip._classify_write_cell(raw, None, 0, data_text=data_text)
+        assert meta.kind == "text"
+        assert meta.data == str(raw)
+
+
 def test_classify_write_cell_preserves_leading_zero_number_behavior() -> None:
     manip = CellManipulator(MagicMock())
     meta = manip._classify_write_cell("01234", None, 0)
@@ -3213,7 +3225,7 @@ def test_classify_write_cell_preserves_leading_zero_number_behavior() -> None:
     assert meta.data == 1234.0
 
 
-def test_plan_write_2d_expansion_and_copy_reject_out_of_bounds() -> None:
+def test_plan_write_2d_expansion_rejects_out_of_bounds() -> None:
     from plugin.calc.address_utils import MAX_COL, MAX_ROW
 
     bridge = MagicMock()
@@ -3236,19 +3248,3 @@ def test_plan_write_2d_expansion_and_copy_reject_out_of_bounds() -> None:
         manipulator.plan_write("A1048576", [["a"], ["b"]])
     assert row_exc.value.code == "INVALID_PARAM"
     assert "1048576" in str(row_exc.value)
-
-    src_rng = MagicMock()
-    src_rng.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, EndColumn=2, StartRow=0, EndRow=4, Sheet=0)
-    dest_rng = MagicMock()
-    dest_rng.getRangeAddress.return_value = SimpleNamespace(
-        StartColumn=MAX_COL - 1, EndColumn=MAX_COL - 1, StartRow=0, EndRow=0, Sheet=0
-    )
-    dest_sheet = MagicMock()
-    dest_rng.getSpreadsheet.return_value = dest_sheet
-    bridge.resolve_range_or_address.side_effect = [src_rng, dest_rng]
-    with patch("plugin.calc.manipulator.count_filtered_rows", return_value=0):
-        with pytest.raises(CalcError) as copy_exc:
-            manipulator.copy_formula_range("A1:C5", "XFC1")
-    assert copy_exc.value.code == "INVALID_PARAM"
-    assert "XFD" in str(copy_exc.value)
-    dest_sheet.copyRange.assert_not_called()

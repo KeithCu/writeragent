@@ -34,7 +34,7 @@ from plugin.framework.tool import ToolBase
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.calc.address_utils import format_range, index_to_column, quote_sheet_name
+from plugin.calc.address_utils import check_sheet_bounds, format_range, index_to_column, quote_sheet_name
 from plugin.calc.bridge import CalcBridge, is_agent_visible_sheet
 from plugin.calc.base import CALC_RANGE_LIST_NOTE, ToolCalcRangeBase
 from plugin.calc.calc_utils import range_args, refuse_while_user_types
@@ -45,7 +45,6 @@ from plugin.calc.manipulator import (
     SortKey,
     SortOutcome,
     check_editable,
-    check_sheet_bounds,
     count_filtered_rows,
     filtered_copy_note,
     parse_then_by,

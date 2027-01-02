@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-from plugin.calc.address_utils import MAX_COL, MAX_ROW
+from plugin.calc.address_utils import check_sheet_bounds
 from plugin.calc.python.formula_edit import PyFormula, match_py_alias
 from plugin.framework.errors import CalcError
 
@@ -194,7 +194,6 @@ def plan_target(c1: int, r1: int, c2: int, r2: int, rows: int, cols: int) -> tup
             raise CalcError(f"The result is {rows} x {cols} cells, over the {MAX_ARRAY_CELLS}-cell limit.")
         end_col = c1 + cols - 1
         end_row = r1 + rows - 1
-        if end_col > MAX_COL or end_row > MAX_ROW:
-            raise CalcError(f"Result range passes sheet bounds: column {end_col} > {MAX_COL} or row {end_row} > {MAX_ROW}.")
+        check_sheet_bounds(c1, r1, rows, cols)
         target = CellRect(c1, r1, end_col, end_row)
     return target, notes

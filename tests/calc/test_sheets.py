@@ -260,7 +260,8 @@ def test_rename_sheet_empty_name_error():
 def test_rename_sheet_case_only_rename_allowed():
     doc, sheets = _make_doc_with_sheets()
     sheet = MagicMock()
-    sheet.getName.side_effect = ["Sheet1", "sheet1"]
+    sheet.getName.return_value = "Sheet1"
+    sheet.setName.side_effect = lambda n: setattr(sheet.getName, "return_value", n)
     ctx = SimpleNamespace(doc=doc)
 
     with patch("plugin.calc.sheets.CalcBridge") as bridge_cls, patch(
@@ -276,7 +277,8 @@ def test_rename_sheet_case_only_rename_allowed():
 def test_rename_sheet_migrates_using_actual_sheet_name_case():
     doc, _sheets = _doc_with_named_sheets("First", "Second")
     sheet = doc.getSheets().getByName("Second")
-    sheet.getName.side_effect = ["Second", "SecondRenamed"]
+    sheet.getName.return_value = "Second"
+    sheet.setName.side_effect = lambda n: setattr(sheet.getName, "return_value", n)
     ctx = SimpleNamespace(doc=doc)
 
     with (

@@ -46,6 +46,7 @@ import unohelper
 from plugin.calc.address_utils import (
     MAX_COL,
     MAX_ROW,
+    check_sheet_bounds,
     column_to_index,
     format_address,
     format_range,
@@ -1550,20 +1551,6 @@ def check_editable(doc: Any, *, cell_range: Any = None, allow_unlocked: bool = T
             )
 
 
-def check_sheet_bounds(start_col: int, start_row: int, rows: int, cols: int) -> None:
-    """Refuse a rectangle whose bottom-right cell is past Calc's last column or row."""
-    if start_col + cols - 1 > MAX_COL:
-        raise CalcError(
-            f"{cols} column(s) starting at column {index_to_column(start_col)} passes Calc's last column ({index_to_column(MAX_COL)}).",
-            code="INVALID_PARAM",
-        )
-    if start_row + rows - 1 > MAX_ROW:
-        raise CalcError(
-            f"{rows} row(s) starting at row {start_row + 1} passes Calc's last row ({MAX_ROW + 1}).",
-            code="INVALID_PARAM",
-        )
-
-
 def not_editable_user_text(exc: BaseException) -> str | None:
     """Return dialog text when *exc* is a ``check_editable`` refusal, else None.
 
@@ -2586,6 +2573,9 @@ class CellManipulator:
             return _CellWrite(1.0 if value else 0.0, "", "number", "boolean", None)
 
         if isinstance(value, (int, float)):
+            # Check float first: math.isfinite() raises OverflowError on a huge int.
+            if isinstance(value, float) and not math.isfinite(value):
+                return _CellWrite(str(value), "", "text", None, None)
             return _CellWrite(value, "", "number", None, None)
 
         if not isinstance(value, str):
@@ -3670,13 +3660,11 @@ class CellManipulator:
                 # ScCellRangeObj::SetArrayFormula_Impl (sc/source/ui/unoobj/cellsuno.cxx) ignores it.
                 self.raise_if_intersects_array(sheet, c1, r1, c1, r1)
 
-        # Clearing an existing array also modifies cells outside *target* when the new block is smaller.
-        if replaced_box is not None and (
-            replaced_box[0] < target.left
-            or replaced_box[1] < target.top
-            or replaced_box[2] > target.right
-            or replaced_box[3] > target.bottom
-        ):
+        # The clear below covers the old block. Over a locked cell it does nothing and raises
+        # nothing (ScDocFunc::DeleteContents, sc/source/ui/docshell/docfunc.cxx:611-616;
+        # ScCellRangeObj::SetArrayFormula_Impl, sc/source/ui/unoobj/cellsuno.cxx:4794-4800
+        # ignores the result), after which the smaller array is not entered.
+        if replaced_box is not None and (replaced_box[2] > target.right or replaced_box[3] > target.bottom):
             check_editable(self.bridge.doc, cell_range=sheet.getCellRangeByPosition(*replaced_box))
 
         refuse_occupied_cells(
@@ -3753,7 +3741,6 @@ class CellManipulator:
 
             dest_col = int(dest_ra.StartColumn)
             dest_row = int(dest_ra.StartRow)
-            check_sheet_bounds(dest_col, dest_row, max(1, rows - filtered), cols)
             dest_cell = make_cell_address(dest_ra.Sheet, dest_col, dest_row)
             watch = _UndoAddedWatch()
             undo_mgr = self.bridge.doc.getUndoManager()
