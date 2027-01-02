@@ -4779,3 +4779,111 @@ def test_save_replies_echo_reply_to_on_error_and_marshal_failure():
     pe._dispatch_incoming({"type": "save", "code": "x", "session_id": "s1", "request": 10})
     assert sent[-1]["type"] == "error"
     assert sent[-1]["reply_to"] == 10
+
+
+def test_second_launch_during_start_waits_and_falls_back_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    exe = "/venv/bin/python"
+    mock_proc = MagicMock()
+    mock_proc.poll.return_value = None
+    sent: list[dict[str, Any]] = []
+    second_ok: list[bool] = []
+    timeouts: list[float] = []
+    entered = False
+    box = MagicMock()
+    monkeypatch.setattr(launch_mod, "resolve_probeable_editor_python", lambda: exe)
+    monkeypatch.setattr(launch_mod, "cached_webview_probe", lambda _exe: (True, "ok"))
+    monkeypatch.setattr(launch_mod, "msgbox_with_report", box)
+    monkeypatch.setattr(launch_mod, "spawn_editor_process", MagicMock(return_value=mock_proc))
+    monkeypatch.setattr(launch_mod, "run_in_background", MagicMock())
+    monkeypatch.setattr(pe, "start", lambda proc: setattr(pe, "_proc", proc))
+    monkeypatch.setattr(pe, "start_wait_remaining", lambda: 7.0)
+    monkeypatch.setattr(pe, "send", lambda msg, **_k: sent.append(dict(msg)))
+    orig_wait = pe.wait_for_ready
+
+    def wait_with_second_open(wait_ctx: Any, timeout_sec: float = 0) -> bool:
+        nonlocal entered
+        timeouts.append(timeout_sec)
+        if not entered:
+            entered = True
+            second_ok.append(
+                launch_mod.launch_monaco_editor(
+                    wait_ctx,
+                    exe=exe,
+                    load_message={"type": "load", "mode": "init_script", "code": "second = 2", "resource": "init", "doc_uid": "d1", "theme": {}},
+                    on_save=MagicMock(),
+                )
+            )
+        else:
+            mock_proc.poll.return_value = 1
+        return orig_wait(wait_ctx, timeout_sec=min(timeout_sec, 0.2))
+
+    monkeypatch.setattr(pe, "wait_for_ready", wait_with_second_open)
+    try:
+        first_ok = launch_mod.launch_monaco_editor(
+            MagicMock(),
+            exe=exe,
+            load_message={"type": "load", "mode": "calc_cell", "code": "first = 1", "cell_address": "A1", "doc_uid": "d1", "theme": {}},
+            on_save=MagicMock(),
+        )
+        assert first_ok is False
+        assert second_ok == [False]
+        assert timeouts == [7.0, 7.0]
+        assert [m for m in sent if m.get("type") == "load"] == []
+        assert box.call_count == 1
+        assert launch_mod.monaco_editor_available()[1] is False
+    finally:
+        _reset_persistent_editor()
+        pe._proc = None
+
+
+def test_second_launch_during_start_succeeds_without_overwrite(monkeypatch: pytest.MonkeyPatch) -> None:
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    exe = "/venv/bin/python"
+    mock_proc = MagicMock()
+    mock_proc.poll.return_value = None
+    sent: list[dict[str, Any]] = []
+    second_ok: list[bool] = []
+    entered = False
+    warm = MagicMock()
+    monkeypatch.setattr(launch_mod, "spawn_editor_process", MagicMock(return_value=mock_proc))
+    monkeypatch.setattr(launch_mod, "run_in_background", warm)
+    monkeypatch.setattr(launch_mod, "msgbox_with_report", MagicMock())
+    monkeypatch.setattr(pe, "start", lambda proc: (setattr(pe, "_proc", proc), pe._ready_event.clear()))
+    monkeypatch.setattr(pe, "send", lambda msg, **_k: sent.append(dict(msg)))
+    orig_wait = pe.wait_for_ready
+
+    def wait_with_second_open(wait_ctx: Any, timeout_sec: float = 0) -> bool:
+        nonlocal entered
+        if not entered:
+            entered = True
+            second_ok.append(
+                launch_mod.launch_monaco_editor(
+                    wait_ctx,
+                    exe=exe,
+                    load_message={"type": "load", "mode": "init_script", "code": "second = 2", "resource": "init", "doc_uid": "d1", "theme": {}},
+                    on_save=MagicMock(),
+                )
+            )
+        else:
+            pe._on_ready({"type": "ready"})
+        return orig_wait(wait_ctx, timeout_sec=min(timeout_sec, 0.2))
+
+    monkeypatch.setattr(pe, "wait_for_ready", wait_with_second_open)
+    try:
+        first_ok = launch_mod.launch_monaco_editor(
+            MagicMock(),
+            exe=exe,
+            load_message={"type": "load", "mode": "calc_cell", "code": "first = 1", "cell_address": "A1", "doc_uid": "d1", "theme": {}},
+            on_save=MagicMock(),
+        )
+        assert first_ok is True
+        assert second_ok == [True]
+        loads = [m for m in sent if m.get("type") == "load"]
+        assert [m["code"] for m in loads] == ["second = 2"]
+        assert warm.call_count == 1
+    finally:
+        _reset_persistent_editor()
+        pe._proc = None
