@@ -1275,14 +1275,16 @@ def _execute_web_research_with_replies(tmp_path, replies, *, max_steps=2):
 
 
 @pytest.mark.parametrize("finish_reason", ("length", "content_filter"))
-def test_web_research_cut_off_prose_is_error_and_not_cached(tmp_path, finish_reason):
+def test_web_research_cut_off_prose_is_marked_and_not_cached(tmp_path, finish_reason):
     from plugin.contrib.smolagents.models import ChatMessage, MessageRole
 
-    reply = ChatMessage(role=MessageRole.ASSISTANT, content="Partial answer about", finish_reason=finish_reason)
+    partial = "Partial answer about"
+    reply = ChatMessage(role=MessageRole.ASSISTANT, content=partial, finish_reason=finish_reason)
     res, mock_write_cache = _execute_web_research_with_replies(tmp_path, [reply])
-    assert res["status"] == "error"
-    assert res["code"] == "WEB_RESEARCH_TRUNCATED"
-    assert finish_reason in str(res.get("message") or "")
+    assert res["status"] == "ok"
+    assert partial in res["result"]
+    assert len(res["result"]) > len(partial)
+    assert "cacheable" not in res
     mock_write_cache.assert_not_called()
 
 

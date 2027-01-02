@@ -496,7 +496,12 @@ def web_search_stopped_payload() -> dict[str, Any]:
 
 
 def _cut_off_finish_reason(agent: WebResearchToolCallingAgent) -> str | None:
-    """Return the truncation finish_reason when the final step's reply was cut off without tool calls."""
+    """Return the truncation finish_reason when the final step's reply was cut off without tool calls.
+
+    The agent returns cut-off prose as a plain final output, so it would otherwise look
+    like a finished report. A reply with native tool calls is exempt because
+    process_tool_calls already checks those with is_cut_off_tool_args.
+    """
     if not agent.memory.steps:
         return None
     last_step = agent.memory.steps[-1]
@@ -508,9 +513,18 @@ def _cut_off_finish_reason(agent: WebResearchToolCallingAgent) -> str | None:
     reason = msg.finish_reason
     if reason not in TRUNCATED_FINISH_REASONS:
         return None
-    if reason == "content_filter" and not (isinstance(msg.content, str) and msg.content.strip()):
-        return None
     return reason
+
+
+def _truncated_research_result(text: str, reason: str) -> dict[str, Any]:
+    """Return a cut-off prose report as an uncached ok payload with a visible note."""
+    note = _("[Note: this research reply was cut off ({0}) before finishing.]").format(reason)
+    return {
+        "status": "ok",
+        "message": _("Web research completed."),
+        "result": f"{text}\n\n{note}",
+        "cacheable": False,
+    }
 
 
 def _run_web_agent(
@@ -697,12 +711,15 @@ def _run_web_agent(
     if not (isinstance(result, dict) and "status" in result):
         reason = _cut_off_finish_reason(agent)
         if reason is not None:
-            return format_error_payload(
-                ToolExecutionError(
-                    f"Web research reply was cut off ({reason}) before finishing.",
-                    code="WEB_RESEARCH_TRUNCATED",
+            text = result.strip() if isinstance(result, str) else ""
+            if not text or "<tool_call>" in text:
+                return format_error_payload(
+                    ToolExecutionError(
+                        f"Web research reply was cut off ({reason}) before finishing.",
+                        code="WEB_RESEARCH_TRUNCATED",
+                    )
                 )
-            )
+            return _truncated_research_result(text, reason)
     return result
 
 
@@ -725,7 +742,10 @@ def _run_deep_web_research(
 
     parent_client = agent_params.smol_model.api
 
-    def _chat_via(client: Any) -> Callable[[list[dict[str, str]], int], str]:
+    def _chat_via(
+        client: Any,
+        completion_out: dict[str, Any] | None = None,
+    ) -> Callable[[list[dict[str, str]], int], str]:
         # Planning and synthesis stay on this thread, outside the sub-query pool.
         # chat_completion_sync raises USER_STOPPED when the checker fires; an
         # USER_STOPPED must not become an empty cached plan string.
@@ -735,6 +755,7 @@ def _run_deep_web_research(
                 max_tokens=max_tok,
                 prepend_dev_build_system_prefix=False,
                 cancel=agent_params.cancel,
+                completion_out=completion_out,
             )
 
         return chat
@@ -818,9 +839,10 @@ def _run_deep_web_research(
 
     max_rounds = get_config("chatbot.deep_research_max_rounds")
 
+    synthesis_completion: dict[str, Any] = {}
     researched = run_deep_research(
         query_str,
-        llm_chat=_chat_via(parent_client),
+        llm_chat=_chat_via(parent_client, synthesis_completion),
         worker_factory=worker_factory,
         stop_checker=_stop_checker_from_cancel(agent_params.cancel),
         status_callback=agent_params.status_callback,
@@ -832,6 +854,10 @@ def _run_deep_web_research(
         plain_text_format=WEB_RESEARCH_PLAIN_TEXT_FORMAT,
         initial_search_snippet=initial_snippet,
     )
+    if isinstance(researched, str) and researched.strip():
+        reason = synthesis_completion.get("finish_reason")
+        if reason in TRUNCATED_FINISH_REASONS:
+            return _truncated_research_result(researched.strip(), str(reason)), query_str
     return researched, query_str
 
 
