@@ -1163,6 +1163,61 @@ def test_conditional_formatting_undo_keeps_earlier_rule_after_later_id_restore_u
 
 @native_test
 @with_native_doc("calc", reuse=False)
+def test_conditional_formatting_list_omitted_range_and_unreadable_formulas_uno(ctx, doc):
+    """No-range list finds rules on blank cells with per-range indices; unreadable formulas are refused."""
+    doc.getSheets().insertNewByName("Bob's list", 1)
+    cell_styles = doc.getStyleFamilies().getByName("CellStyles")
+
+    bad_f1 = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A3"], "operator": "FORMULA", "formula1": "='Bob's list'!A1>2", "bg_color": "#FF0000"},
+    )
+    assert bad_f1.get("status") == "error" and bad_f1.get("code") == "INVALID_PARAM", bad_f1
+
+    bad_f2 = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A3"], "operator": "BETWEEN", "formula1": "1", "formula2": "='Bob's list'!A1", "bg_color": "#00FF00"},
+    )
+    assert bad_f2.get("status") == "error" and bad_f2.get("code") == "INVALID_PARAM", bad_f2
+    assert not any(str(name).startswith("WA CF") for name in cell_styles.getElementNames())
+
+    good_doubled = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["C3:D6"], "operator": "FORMULA", "formula1": "='Bob''s list'!A1>2", "style": "Good"},
+    )
+    assert good_doubled.get("status") == "ok", good_doubled
+
+    second = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["F1:F5"], "operator": "GREATER", "formula1": "5", "style": "Bad"},
+    )
+    assert second.get("status") == "ok", second
+
+    listed = _execute_calc_tool(doc, ctx, "conditional_formatting_list", {})
+    assert listed.get("status") == "ok", listed
+    by_range = {(r.get("range"), r.get("index")): r for r in listed.get("rules", [])}
+    assert ("C3:D6", 0) in by_range, listed
+    assert ("F1:F5", 0) in by_range, listed
+
+    removed = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_remove",
+        {"range": ["F1:F5"], "rule_index": by_range[("F1:F5", 0)]["index"]},
+    )
+    assert removed.get("status") == "ok", removed
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
 def test_conditional_formatting_add_after_partial_clear_covers_cleared_cells_uno(ctx, doc):
     if lo_version_below(26, 8):
         return
