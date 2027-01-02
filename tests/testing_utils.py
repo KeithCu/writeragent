@@ -1210,8 +1210,22 @@ def _reset_writer_draw_page(doc) -> None:
             pass
 
 
+def _leave_writer_draw_shell(helper, frame) -> None:
+    """Leave Writer's draw shell so the view has a text caret again.
+
+    Selecting a shape marks it in the draw view. ``SwXTextView::select`` of a text
+    cursor then calls ``EnterStdMode``, which does not unmark draw objects
+    (sw/source/uibase/uno/unotxvw.cxx:164, sw/source/uibase/wrtsh/select.cxx:572).
+    After the shapes are gone the view can still report an empty ShapeCollection,
+    and the view cursor raises "no text selection"
+    (sw/source/uibase/uno/unotxvw.cxx:846-860). ``FN_ESCAPE`` leaves draw mode
+    (sw/source/uibase/uiview/view2.cxx:1232-1252).
+    """
+    helper.executeDispatch(frame, ".uno:Escape", "", 0, ())
+
+
 def _writer_pool_is_clean(doc) -> bool:
-    """False if wipe left text, bold, graphics, or draw-page shapes — caller should factory-load."""
+    """False if wipe left text, bold, graphics, draw-page shapes, or no text caret — caller should factory-load."""
     try:
         if (doc.getText().getString() or "").strip():
             return False
@@ -1223,6 +1237,8 @@ def _writer_pool_is_clean(doc) -> bool:
             return False
         if hasattr(doc, "getDrawPage") and doc.getDrawPage().getCount() > 0:
             return False
+        # getStart raises "no text selection" while the view is still in the draw shell.
+        doc.getCurrentController().getViewCursor().getStart()
     except Exception:
         return False
     return True
@@ -1273,6 +1289,11 @@ def _reset_writer_doc(doc, ctx) -> None:
         pass
     try:
         # Clears direct character and paragraph formatting such as leftover bold (CharWeight 150).
+        # SelectAll acts on the draw selection while a shape is marked, so leave that shell first.
+        # After Escape the caret can still sit outside the body, and ResetAttributes then leaves
+        # the empty paragraph's direct CharWeight; gotoStart puts the caret back in the body.
+        _leave_writer_draw_shell(helper, frame)
+        doc.getCurrentController().getViewCursor().gotoStart(False)
         helper.executeDispatch(frame, ".uno:SelectAll", "", 0, ())
         helper.executeDispatch(frame, ".uno:ResetAttributes", "", 0, ())
         cursor = doc.getText().createTextCursor()
@@ -1302,6 +1323,17 @@ def _reset_writer_doc(doc, ctx) -> None:
     _reset_writer_draw_page(doc)
     _reset_writer_style_families(doc)
     _clear_undo(doc)
+    try:
+        # Removing a marked shape can leave an empty ShapeCollection and no text caret.
+        if frame is None:
+            frame = doc.getCurrentController().getFrame()
+        _leave_writer_draw_shell(helper, frame)
+        doc.getCurrentController().getViewCursor().gotoStart(False)
+        cursor = doc.getText().createTextCursor()
+        cursor.gotoStart(False)
+        doc.getCurrentController().select(cursor)
+    except Exception:
+        pass
 
 
 def reset_native_doc(doc, doc_type: str, ctx) -> None:
