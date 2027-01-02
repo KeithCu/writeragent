@@ -297,7 +297,16 @@ class OpenRouterShim(BaseProviderShim):
     ) -> tuple[str, str, bytes, dict[str, str]]:
         control = openrouter_system_cache_control(model_name)
         if control is not None:
-            messages = annotate_anthropic_cache(messages, system_cache_control=control)
+            # Native Anthropic strips system before counting turns, so len >= 2 means a later
+            # turn exists. OpenRouter keeps system in messages; count the other roles so the
+            # first delegate turn stays unmarked. Only anthropic/* gets the last-turn marker.
+            n_turns = sum(1 for msg in messages if msg.get("role") not in ("system", "developer"))
+            raw_model = model_name.strip().lower() if isinstance(model_name, str) else ""
+            messages = annotate_anthropic_cache(
+                messages,
+                system_cache_control=control,
+                mark_last_turn=raw_model.startswith("anthropic/") and not stream and n_turns >= 2 and bool(tools),
+            )
         return super().build_chat_request(
             messages,
             max_tokens,
