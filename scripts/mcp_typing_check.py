@@ -136,10 +136,8 @@ def known_reason(kind: str, tool: str, problem: str, args: dict[str, Any]) -> st
     if what.startswith("answered ") or (mode.endswith("the user's document") and kind != "calc"):
         return None
     key = (kind, tool, mode.partition(",")[0])
-    if key in KNOWN:
-        return KNOWN[key]
-    for known_key, reason in KNOWN.items():
-        if len(known_key) == 4 and known_key[:3] == key and all(args.get(name) == value for name, value in known_key[3]):
+    for (known_kind, known_tool, known_mode, *match), reason in KNOWN.items():
+        if (known_kind, known_tool, known_mode) == key and all(args.get(name) == value for name, value in (match[0] if match else ())):
             return reason
     return None
 

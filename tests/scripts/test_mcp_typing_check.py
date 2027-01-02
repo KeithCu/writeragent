@@ -73,9 +73,11 @@ def test_a_refused_undo_is_checked_and_not_reported_for_the_next_call(monkeypatc
     assert checker.refused == []
 
 
-def test_known_does_not_excuse_the_users_document_or_an_error() -> None:
-    assert known_reason("writer", "image_insert", "background, the user's document: -x", {}) is None
+def test_known_does_not_excuse_the_users_document_or_an_error(monkeypatch: Any) -> None:
     assert known_reason("writer", "image_insert", "background: -x", {"path": "@PNG@"}) is None
+    monkeypatch.setitem(KNOWN, ("writer", "image_insert", "background"), "x")
+    assert known_reason("writer", "image_insert", "background: -x", {}) == "x"
+    assert known_reason("writer", "image_insert", "background, the user's document: -x", {}) is None
     assert known_reason("calc", "sheet_create", 'cursor: answered {"status": "error", "code": "INTERNAL"}', {}) is None
     assert known_reason("calc", "document_undo", "background, the user's document: -x", {}) is not None
 
