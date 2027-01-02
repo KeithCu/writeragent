@@ -2581,14 +2581,14 @@ def test_perform_deferred_spill_sets_and_restores_spill_echo(monkeypatch: pytest
             "Sheet1",
             0,
             0,
-            [[10, 20]],
+            [[None, 20]],
             doc=doc,
             sheet=sheet,
             code=code,
             key=state.key,
             echo={("Sheet1", 5, 5): 5.0},
         )
-        assert snapshots == [{("Sheet1", 5, 5): 5.0, ("Sheet1", 0, 0): 10.0}]
+        assert snapshots == [{("Sheet1", 5, 5): 5.0, ("Sheet1", 0, 0): ""}]
         assert state.spill_echo == {("Sheet1", 9, 9): 9.0}
 
         snapshots.clear()

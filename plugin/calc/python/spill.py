@@ -899,6 +899,10 @@ def perform_deferred_spill(
     The state key, the sheet looked up by name, the origin formula, and target collisions are
     checked again here on purpose: ``SETTLE_DELAY_SEC`` has passed since ``prepare_auto_spill``, and the sheet
     may have been renamed, the formula edited, or a target cell filled in between.
+    ``echo`` holds the cells whose spill writes led to this queued write, mapped to the values
+    their formulas returned; during clears and writes it is installed on ``state.spill_echo``
+    along with this cell's own converted top-left value so LibreOffice's nested re-interpretation
+    does not re-run Python.
     """
     try:
         if not main.is_current():
@@ -1254,6 +1258,8 @@ def queue_deferred_spill_write(state: WorkbookState, doc: Any, prepared: Prepare
     reg_key = (prepared.sheet_name, prepared.formula_row, prepared.formula_col)
     gen = state.queue_pending_spill(reg_key)
     token = _spill_token(*reg_key)
+    # A write queued from inside another cell's spill write must keep that cell's echo entry,
+    # or two volatile spilling cells re-run and re-queue each other forever.
     echo = dict(state.spill_echo)
 
     def _write() -> None:
