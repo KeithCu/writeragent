@@ -668,3 +668,50 @@ def test_docx_save_compares_frame_and_shape_texts_together() -> None:
         "shapes": ({"text": "Frame line one\nFrame line two"}, {"text": "Wrong shape"}),
     }
     assert writer_save_differences([before, after], saved_init, saved_wrong_shape, ".docx") != []
+
+
+def _page_snap(*, height: int, numbering: int = 4) -> dict[str, Any]:
+    snap = _snap([_para("Page body.")])
+    snap["parts"]["page"]["styles"]["Standard"] = {
+        "LeftMargin": 2000,
+        "Height": height,
+        "NumberingType": numbering,
+        "TextColumns": {"count": 1, "columns": ((5000, 100, 100),), "AutomaticDistance": 200},
+    }
+    return snap
+
+
+def test_save_reports_wrong_page_height_when_open_and_file_both_change() -> None:
+    """A save that changes page height to a different value than the open document is reported."""
+    before = _page_snap(height=29700)
+    after = _page_snap(height=25940)
+    saved_ok = _page_snap(height=25940)
+    saved_wrong = _page_snap(height=26440)
+    saved_rounded = _page_snap(height=25941)
+
+    assert writer_save_differences([before, after], before, saved_ok) == []
+    assert writer_save_differences([before, after], before, saved_ok, ".docx") == []
+    lost = writer_save_differences([before, after], before, before)
+    assert lost
+    odt_wrong = writer_save_differences([before, after], before, saved_wrong)
+    assert any("Height" in diff for diff in odt_wrong)
+    docx_wrong = writer_save_differences([before, after], before, saved_wrong, ".docx")
+    assert any("Height" in diff for diff in docx_wrong)
+    assert writer_save_differences([before, after], before, saved_rounded) == []
+    assert writer_save_differences([before, after], before, saved_rounded, ".docx") == []
+
+
+def test_save_allows_docx_letter_page_numbering_readback() -> None:
+    """``.docx`` reads letter page numbering back as the ``_N`` forms; ``.odt`` keeps the open values."""
+    before = _page_snap(height=29700, numbering=4)
+    after_upper = _page_snap(height=29700, numbering=0)
+    saved_upper_n = _page_snap(height=29700, numbering=9)
+    after_lower = _page_snap(height=29700, numbering=1)
+    saved_lower_n = _page_snap(height=29700, numbering=10)
+    saved_arabic = _page_snap(height=29700, numbering=4)
+
+    assert writer_save_differences([before, after_upper], before, after_upper) == []
+    assert writer_save_differences([before, after_upper], before, saved_upper_n, ".docx") == []
+    assert writer_save_differences([before, after_lower], before, saved_lower_n, ".docx") == []
+    assert writer_save_differences([before, after_upper], before, saved_upper_n) != []
+    assert writer_save_differences([before, after_upper], before, saved_arabic, ".docx") != []

@@ -2245,6 +2245,53 @@ def _save_style_diffs(a: Any, b: Any, path: str, out: list[str]) -> None:
     out.append(f"{path}: {a!r} -> {b!r}")
 
 
+def _page_styles_for_save_compare(
+    styles: dict[str, dict[str, Any]],
+    *,
+    docx: bool,
+) -> dict[str, dict[str, Any]]:
+    """Map ``.docx`` letter page-number styles onto the forms a reload writes back.
+
+    Export writes both ``CHARS_UPPER_LETTER`` (0) and ``CHARS_UPPER_LETTER_N`` (9) as
+    ``upperLetter``, and both lower-letter forms as ``lowerLetter``
+    (``DocxAttributeOutput::lcl_ConvertNumberingType``,
+    ``sw/source/filter/ww8/docxattributeoutput.cxx:7384-7388``). Import reads those
+    back as the ``_N`` forms (``ConvertNumberingType``,
+    ``sw/source/writerfilter/dmapper/ConversionHelper.cxx:518-522``).
+    """
+    if not docx:
+        return styles
+    out: dict[str, dict[str, Any]] = {}
+    for name, props in styles.items():
+        numbering = props.get("NumberingType")
+        if numbering == 0 or numbering == 1:
+            out[name] = {**props, "NumberingType": numbering + 9}
+        else:
+            out[name] = props
+    return out
+
+
+def _append_save_page_diffs(
+    open_page: dict[str, Any],
+    saved_page: dict[str, Any],
+    diffs: list[str],
+    *,
+    docx: bool,
+) -> None:
+    """Compare a changed open page part with the saved copy, using save length tolerances."""
+    saved_cmp = _absorb_column_drift(open_page, saved_page) if docx else saved_page
+    if open_page["first"] != saved_cmp["first"]:
+        diffs.extend(
+            roundtrip_differences({"page.first": open_page["first"]}, {"page.first": saved_cmp["first"]})
+        )
+    _save_style_diffs(
+        _page_styles_for_save_compare(open_page["styles"], docx=docx),
+        _page_styles_for_save_compare(saved_cmp["styles"], docx=docx),
+        "page.styles",
+        diffs,
+    )
+
+
 def writer_save_differences(
     history: list[WriterSnap],
     initial_saved: WriterSnap,
@@ -2416,6 +2463,9 @@ def writer_save_differences(
             o_rem, o_add = _counter_delta(_text_lines(open_init_part), _text_lines(open_part))
             s_rem, s_add = _counter_delta(_text_lines(s_init), _text_lines(s_final))
             diffs.extend(_save_delta_diffs("frames", o_rem, o_add, s_rem, s_add))
+        elif part_name == "page":
+            # The open page changed, so the saved copy must hold those same page values.
+            _append_save_page_diffs(open_part, s_final, diffs, docx=docx)
         else:
             if s_final == s_init:
                 diffs.append(f"{part_name}: open document changed but saved file matched unedited baseline")

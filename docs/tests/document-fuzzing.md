@@ -17,7 +17,7 @@ The round trips of [Word files](word-files-round-trip.md) and [Excel files](exce
 1. An **edit** (`Action`) looks at a snapshot of the document and picks a target with a seeded random generator, such as a word, a cell range or a slide. It returns the tool call, what that call may change (`allowed`) and how to see that it worked (`landed`). When the document has no target for it, it is skipped.
 2. The **tool** runs as it would for a model, through WriterAgent's tool registry.
 3. A second **snapshot** is compared with the first. A snapshot holds everything the checks can see: text and its looks, styles, tables, pictures, shapes, charts, headers, notes, comments, names, slide layouts and more.
-4. The document is **saved and reopened** in both formats. What LibreOffice changes when it saves the untouched document is measured first and doesn't count.
+4. The document is **saved and reopened** in both formats. What LibreOffice changes when it saves the untouched document is measured first and doesn't count. When an edit changes a page property, the saved page values are compared with the open document.
 5. **Undo** runs until the document should be back where it started, and is compared again. Calc chains compare after every undone edit with the state before that edit, and stop at the first Undo that differs.
 
 Whether the checks can be trusted is tested too: faults are planted on purpose, such as doing the edit twice, in the wrong place or with an extra undo step, and each must be caught. `blind_spots.py` changes the properties of Writer's objects one by one and lists those a snapshot doesn't notice.
