@@ -57,6 +57,19 @@ def test_write_row_count_meta(tmp_path):
     assert "updated_at" in meta
 
 
+def test_write_row_count_preserves_existing_storage_backend(tmp_path):
+    listing = tmp_path / "project"
+    listing.mkdir()
+    meta_path = embeddings_cache.corpus_meta_path(str(listing))
+    embeddings_cache.CorpusMeta.load(meta_path).update(storage_backend="llama_index").save(meta_path)
+
+    embeddings_cache.CorpusMeta.write_row_count(str(listing), 7, embedding_model="m")
+    assert embeddings_cache.CorpusMeta.load(meta_path).storage_backend == "llama_index"
+
+    embeddings_cache.CorpusMeta.write_row_count(str(listing), 8, storage_backend="sqlite_vec")
+    assert embeddings_cache.CorpusMeta.load(meta_path).storage_backend == "sqlite_vec"
+
+
 def test_write_corpus_meta_atomic_behavior(tmp_path):
     meta_path = tmp_path / "corpus_meta.json"
 
@@ -119,15 +132,42 @@ def test_clear_folder_cache_removes_wal_sidecars(tmp_path):
     db = base / "corpus.db"
     wal = base / "corpus.db-wal"
     shm = base / "corpus.db-shm"
+    journal = base / "corpus.db-journal"
     db.write_text("sqlite", encoding="utf-8")
     wal.write_text("wal", encoding="utf-8")
     shm.write_text("shm", encoding="utf-8")
+    journal.write_text("journal", encoding="utf-8")
 
     embeddings_cache.clear_folder_cache(listing)
 
     assert not db.exists()
     assert not wal.exists()
     assert not shm.exists()
+    assert not journal.exists()
+
+
+def test_clear_folder_cache_keeps_meta_when_store_removal_fails(tmp_path):
+    listing = str(tmp_path / "project")
+    Path(listing).mkdir()
+    base = embeddings_cache.folder_cache_dir(listing)
+    meta = base / "corpus_meta.json"
+    meta.write_text('{"schema_version": "0", "chunk_count": "3"}', encoding="utf-8")
+    zdir = base / "zvec"
+    zdir.mkdir()
+    (zdir / "segment").write_text("rows", encoding="utf-8")
+
+    real_remove = embeddings_cache._remove_path
+
+    def fail_zvec(path: Path) -> bool:
+        if path == zdir:
+            return False
+        return real_remove(path)
+
+    with patch.object(embeddings_cache, "_remove_path", side_effect=fail_zvec):
+        embeddings_cache.clear_folder_cache(listing)
+
+    assert zdir.exists()
+    assert meta.exists()
 
 
 def test_clear_folder_cache_removes_vector_stores_and_evicts_only_this_zvec_handle(tmp_path, monkeypatch):

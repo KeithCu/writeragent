@@ -111,6 +111,60 @@ def test_delete_paragraphs_updates_meta(tmp_path, initial_meta, remaining_count,
     assert json.loads(meta_path.read_text(encoding="utf-8")) == expected_saved
 
 
+def test_delete_paragraphs_real_db_non_default_model(tmp_path):
+    """delete_paragraphs must not fail trying to create a default-model vec table."""
+    pytest.importorskip("sqlite_vec")
+    from plugin.embeddings.venv.embeddings_sqlite import (
+        connect_corpus_db,
+        corpus_chunk_count,
+        ensure_schema,
+        upsert_chunk_with_vector,
+    )
+
+    model = "paraphrase-multilingual-MiniLM-L12-v2"
+    db_path = tmp_path / "corpus.db"
+    meta_path = tmp_path / "corpus_meta.json"
+    meta_path.write_text(json.dumps({"embedding_model": model, "chunk_count": "1", "dim": "4"}), encoding="utf-8")
+
+    conn = connect_corpus_db(db_path)
+    try:
+        ensure_schema(conn, dim=4, with_fts=True, with_vec=True, model=model)
+        upsert_chunk_with_vector(
+            conn,
+            {
+                "doc_url": "file:///a.odt",
+                "para_index": 0,
+                "char_start": 0,
+                "char_end": 5,
+                "content_hash": "h1",
+                "text": "hello",
+                "file_mtime": 1.0,
+            },
+            [1.0, 0.0, 0.0, 0.0],
+            model=model,
+            with_fts=True,
+            with_vec=True,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    result = embeddings_index.delete_paragraphs(
+        str(db_path),
+        str(meta_path),
+        [{"doc_url": "file:///a.odt", "para_index": 0}],
+        model_name=model,
+        build_fts=True,
+        build_vectors=True,
+    )
+    assert result["deleted"] == 1
+    conn = connect_corpus_db(db_path)
+    try:
+        assert corpus_chunk_count(conn) == 0
+    finally:
+        conn.close()
+
+
 def test_is_garbage_hit():
     from plugin.embeddings.venv.embeddings_index import _is_garbage_hit
     assert _is_garbage_hit({"snippet": ""}) is True

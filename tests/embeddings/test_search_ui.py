@@ -171,8 +171,9 @@ class TestSearchDialog:
             dialog = SearchDialog(mock_ctx)
             dialog._run_rebuild(mock_dlg)
 
-        assert env.clear.called
+        assert not env.clear.called
         assert env.maintain.called
+        assert env.maintain.call_args.kwargs["mode"] == "cold"
         assert env.maintain.call_args.kwargs["search_mode"] == "llama_index"
 
         # Test heartbeat callback exception handling
@@ -229,8 +230,9 @@ class TestSearchDialog:
             dialog = SearchDialog(mock_ctx)
             dialog._run_rebuild(mock_dlg)
 
-        assert env.clear.called
+        assert not env.clear.called
         assert env.maintain.called
+        assert env.maintain.call_args.kwargs["mode"] == "cold"
         assert recorded_posts == [None, None]
         assert heartbeat_call_count == 0
 
@@ -285,10 +287,46 @@ class TestSearchDialog:
             ):
                 dialog._run_rebuild(mock_dlg)
 
-        assert env.clear.called
-        assert env.clear.call_args.args[0] == my_docs
+        assert not env.clear.called
         assert env.maintain.called
         assert env.maintain.call_args.args[1] == my_docs
+        assert env.maintain.call_args.kwargs["mode"] == "cold"
+
+    def test_rebuild_failure_does_not_clear_cache_before_maintain(self):
+        dialog, mock_dlg, controls = _make_bare_dialog()
+        controls["CacheStatusLbl"] = MagicMock()
+        dialog._dlg = mock_dlg
+        results_model = controls["ResultsEdit"].getModel()
+
+        with _patched_rebuild_env(
+            maintain_side_effect=RuntimeError("embedder unavailable"),
+            resolve_context=("folder_key", "db_path", "meta_path", "/path/to/listing"),
+        ) as env:
+            dialog._run_rebuild(mock_dlg)
+
+        env.clear.assert_not_called()
+        assert "embedder unavailable" in results_model.Text
+
+    def test_rebuild_skips_when_folder_already_indexing(self):
+        from plugin.embeddings import embeddings_indexer
+
+        dialog, mock_dlg, controls = _make_bare_dialog()
+        controls["CacheStatusLbl"] = MagicMock()
+        dialog._dlg = mock_dlg
+        results_model = controls["ResultsEdit"].getModel()
+
+        embeddings_indexer._inflight.add("busy-key")
+        try:
+            with _patched_rebuild_env(
+                resolve_context=("busy-key", "db_path", "meta_path", "/path/to/listing"),
+            ) as env:
+                dialog._run_rebuild(mock_dlg)
+        finally:
+            embeddings_indexer._inflight.discard("busy-key")
+
+        env.clear.assert_not_called()
+        env.maintain.assert_not_called()
+        assert "already in progress" in results_model.Text
 
     def test_refresh_cache_status_marshals_uno_to_main_thread(self):
         dialog, mock_dlg, _controls = _make_bare_dialog(wire_controls=False)

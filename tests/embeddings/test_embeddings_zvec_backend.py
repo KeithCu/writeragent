@@ -254,3 +254,112 @@ def test_zvec_maintain_broken_embedder_stops_before_delete(tmp_path):
 
     mock_coll.delete_by_filter.assert_not_called()
     mock_ingest.assert_not_called()
+
+
+def test_zvec_maintain_tracks_and_purges_deleted_files(tmp_path):
+    """maintain_folder_zvec records indexed files so deleting a file purges it on the next run."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from plugin.embeddings.embeddings_fs import ParagraphChunk, WriterFileEntry
+    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, get_all_indexed_urls_in_db
+    from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
+
+    meta_dir = tmp_path / "writeragent_embeddings"
+    meta_dir.mkdir(parents=True)
+    (meta_dir / "corpus_meta.json").write_text(
+        json.dumps({"schema_version": EMBEDDINGS_SCHEMA_VERSION, "embedding_model": "m", "chunk_count": 0}),
+        encoding="utf-8",
+    )
+    doc = tmp_path / "gone.odt"
+    doc.write_text("x", encoding="utf-8")
+    entry = WriterFileEntry(path=str(doc), url=doc.as_uri(), modified=10.0, name="gone.odt")
+    chunk = ParagraphChunk(
+        doc_url=entry.url,
+        para_index=0,
+        char_start=0,
+        char_end=5,
+        text="hello",
+        content_hash="abc",
+        file_mtime=10.0,
+        doc_path=str(doc),
+    )
+
+    mock_coll = MagicMock()
+    mock_coll.query.return_value = []
+    mock_coll.stats = SimpleNamespace(doc_count=1)
+    coll_path = str(meta_dir / "zvec_collection")
+
+    with (
+        patch.object(zv, "HAS_ZVEC", True),
+        patch.object(zv, "zvec", MagicMock()),
+        patch.object(zv, "_COLL_CACHE", {coll_path: mock_coll}),
+        patch.object(zv, "_embed_texts", return_value=[[0.1, 0.2]]),
+        patch("plugin.embeddings.embeddings_cache.zvec_collection_path", return_value=meta_dir / "zvec_collection"),
+        patch("plugin.embeddings.embeddings_fs.guess_indexable_paths", return_value=[entry]),
+        patch("plugin.embeddings.embeddings_fs.indexable_chunks_from_path", return_value=(1, [chunk])),
+        patch.object(zv, "zvec_ingest_rows", return_value={"upserted": 1, "indexed": 1}),
+    ):
+        zv.maintain_folder_zvec(str(tmp_path), "m", mode="incremental")
+
+    conn = connect_corpus_db(meta_dir / "corpus.db")
+    try:
+        assert entry.url in get_all_indexed_urls_in_db(conn)
+    finally:
+        conn.close()
+
+    mock_coll.delete_by_filter.reset_mock()
+    with (
+        patch.object(zv, "HAS_ZVEC", True),
+        patch.object(zv, "zvec", MagicMock()),
+        patch.object(zv, "_COLL_CACHE", {coll_path: mock_coll}),
+        patch("plugin.embeddings.embeddings_cache.zvec_collection_path", return_value=meta_dir / "zvec_collection"),
+        patch("plugin.embeddings.embeddings_fs.guess_indexable_paths", return_value=[]),
+    ):
+        zv.maintain_folder_zvec(str(tmp_path), "m", mode="incremental")
+
+    mock_coll.delete_by_filter.assert_called_once_with(f'doc_url == "{entry.url}"')
+    conn = connect_corpus_db(meta_dir / "corpus.db")
+    try:
+        assert entry.url not in get_all_indexed_urls_in_db(conn)
+    finally:
+        conn.close()
+
+
+def test_zvec_ingest_rows_skips_blank_bodies_before_embedding(tmp_path):
+    """Whitespace-only rows are dropped before embedding so vectors align with bodies."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    captured_docs: list[dict] = []
+
+    class _FakeZvec:
+        @staticmethod
+        def Doc(*, id, fields, vectors):
+            item = {"id": id, "fields": fields, "vectors": vectors}
+            captured_docs.append(item)
+            return item
+
+    mock_coll = MagicMock()
+    mock_coll.upsert.return_value = [SimpleNamespace(ok=True), SimpleNamespace(ok=True)]
+    mock_coll.stats = SimpleNamespace(doc_count=2)
+
+    rows = [
+        {"doc_url": "file:///a.odt", "para_index": 0, "content_hash": "b", "text": "   "},
+        {"doc_url": "file:///a.odt", "para_index": 1, "content_hash": "a", "text": "alpha"},
+        {"doc_url": "file:///a.odt", "para_index": 2, "content_hash": "c", "text": "beta"},
+    ]
+
+    with (
+        patch.object(zv, "zvec", _FakeZvec),
+        patch.object(zv, "_get_or_create_collection", return_value=mock_coll),
+        patch.object(zv, "_embed_texts", return_value=[[1.0, 0.0], [0.0, 1.0]]) as mock_embed,
+    ):
+        res = zv.zvec_ingest_rows(str(tmp_path / "zvec"), str(tmp_path / "meta.json"), "m", rows)
+
+    mock_embed.assert_called_once_with("m", ["alpha", "beta"], normalize=True)
+    assert res["indexed"] == 2
+    assert [(d["fields"]["body"], d["vectors"]["embedding"]) for d in captured_docs] == [
+        ("alpha", [1.0, 0.0]),
+        ("beta", [0.0, 1.0]),
+    ]

@@ -92,7 +92,16 @@ def lancedb_ingest_rows(db_path: str, meta_path: str, model_name: str, rows: lis
     if build_vectors and not (model_name or "").strip():
         raise ValueError("embedding model name is required for LanceDB ingestion")
 
-    bodies = [str(r.get("text") or r.get("body") or "") for r in rows]
+    # Drop empty/whitespace-only rows before embedding because embed_texts skips them.
+    non_empty = [
+        (r, str(r.get("text") or r.get("body") or ""))
+        for r in rows
+        if str(r.get("text") or r.get("body") or "").strip()
+    ]
+    if not non_empty:
+        return {"indexed": 0, "upserted": 0, "dim": 0, "storage_backend": "lancedb"}
+    rows = [r for r, _b in non_empty]
+    bodies = [b for _r, b in non_empty]
     vectors: list[list[float]] = []
     dim = 0
     if build_vectors:
@@ -288,10 +297,17 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
         storage_backend="lancedb",
     ).save(meta_path)
 
-    # Purge deleted files
+    # Purge deleted files and track indexed files in corpus.db.
     current_urls = {entry.url for entry in files}
     db_path = str(Path(root) / "writeragent_embeddings" / "corpus.db")
-    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, ensure_schema, file_mtime_is_stale, get_all_indexed_urls_in_db, remove_file_from_index_in_db
+    from plugin.embeddings.venv.embeddings_sqlite import (
+        connect_corpus_db,
+        ensure_schema,
+        file_mtime_is_stale,
+        get_all_indexed_urls_in_db,
+        mark_file_indexed_in_db,
+        remove_file_from_index_in_db,
+    )
 
     conn = connect_corpus_db(db_path)
     try:
@@ -310,70 +326,74 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
             if tbl is not None:
                 try:
                     tbl.delete(f"doc_url = '{url}'")
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.warning("lancedb delete failed for stale %s: %s", url, e)
+                    continue
             remove_file_from_index_in_db(conn, url)
+
+        for idx, entry in enumerate(files):
+            _hb.emit({"phase": "extract", "file": entry.name, "index": idx, "total": total, "mode": mode}, immediate=True)
+
+            try:
+                tbl = _open_for_search(coll_path)
+                file_docs = tbl.search().where(f"doc_url = '{entry.url}'").limit(1).to_list()
+                if file_docs:
+                    mtime = file_docs[0].get("file_mtime")
+                    if mtime is not None and not file_mtime_is_stale(mtime, entry.modified):
+                        mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
+                        continue
+            except Exception as e:
+                # Log a probe failure. Swallowing it falls through to a full re-embed.
+                log.warning("lancedb incremental probe failed for %s: %s", entry.name, e)
+
+            try:
+                paragraph_count, chunks = indexable_chunks_from_path(entry.path, doc_url=entry.url, file_mtime=entry.modified)
+            except Exception as e:
+                log.debug("lancedb extract failed for %s: %s", entry.name, e)
+                continue
+
+            if chunks is None:
+                # Failed extract is not an empty document. Do not purge stored rows.
+                continue
+
+            rows = [{"doc_url": c.doc_url, "para_index": c.para_index, "char_start": c.char_start, "char_end": c.char_end, "content_hash": c.content_hash, "text": c.text, "file_mtime": c.file_mtime} for c in chunks]
+
+            _hb.emit({"phase": "extract", "file": entry.name, "paragraphs": paragraph_count, "chunks": len(rows), "mode": "lancedb"}, immediate=True)
+
+            if rows:
+                # Probe outside the per-file guard so a broken embedder stops before
+                # deleting this file's existing rows and stripping the rest of the index.
+                _embed_texts(embedding_model, ["probe"])
+
+            # For clean per-file refresh, delete previous docs for this doc_url.
+            try:
+                tbl = _open_for_search(coll_path)
+                tbl.delete(f"doc_url = '{entry.url}'")
+            except Exception:
+                pass
+
+            if not rows:
+                mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
+                continue
+
+            try:
+                res = lancedb_ingest_rows(coll_path, str(meta_path), embedding_model, rows, build_fts=True, build_vectors=True)
+            except ImportError:
+                # A missing package breaks every file.
+                raise
+            except Exception:
+                log.exception("lancedb ingest failed for %s", entry.name)
+                failed_files.append(entry.name)
+                # No row with the new mtime was stored, so the mtime check will retry this file on the next run.
+                continue
+            mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
+            up = int(res.get("upserted") or res.get("indexed") or 0)
+            upserted_total += up
+            indexed += len(rows)
+
+            _hb.emit({"phase": "index", "file": entry.name, "paragraphs": paragraph_count, "chunks": up, "upserted": up, "mode": "lancedb"}, immediate=True)
     finally:
         conn.close()
-
-    for idx, entry in enumerate(files):
-        _hb.emit({"phase": "extract", "file": entry.name, "index": idx, "total": total, "mode": mode}, immediate=True)
-
-        try:
-            tbl = _open_for_search(coll_path)
-            file_docs = tbl.search().where(f"doc_url = '{entry.url}'").limit(1).to_list()
-            if file_docs:
-                mtime = file_docs[0].get("file_mtime")
-                if mtime is not None and not file_mtime_is_stale(mtime, entry.modified):
-                    continue
-        except Exception as e:
-            # Log a probe failure. Swallowing it falls through to a full re-embed.
-            log.warning("lancedb incremental probe failed for %s: %s", entry.name, e)
-
-        try:
-            paragraph_count, chunks = indexable_chunks_from_path(entry.path, doc_url=entry.url, file_mtime=entry.modified)
-        except Exception as e:
-            log.debug("lancedb extract failed for %s: %s", entry.name, e)
-            continue
-
-        if chunks is None:
-            # Failed extract is not an empty document. Do not purge stored rows.
-            continue
-
-        rows = [{"doc_url": c.doc_url, "para_index": c.para_index, "char_start": c.char_start, "char_end": c.char_end, "content_hash": c.content_hash, "text": c.text, "file_mtime": c.file_mtime} for c in chunks]
-
-        _hb.emit({"phase": "extract", "file": entry.name, "paragraphs": paragraph_count, "chunks": len(rows), "mode": "lancedb"}, immediate=True)
-
-        if rows:
-            # Probe outside the per-file guard so a broken embedder stops before
-            # deleting this file's existing rows and stripping the rest of the index.
-            _embed_texts(embedding_model, ["probe"])
-
-        # For clean per-file refresh, delete previous docs for this doc_url.
-        try:
-            tbl = _open_for_search(coll_path)
-            tbl.delete(f"doc_url = '{entry.url}'")
-        except Exception:
-            pass
-
-        if not rows:
-            continue
-
-        try:
-            res = lancedb_ingest_rows(coll_path, str(meta_path), embedding_model, rows, build_fts=True, build_vectors=True)
-        except ImportError:
-            # A missing package breaks every file.
-            raise
-        except Exception:
-            log.exception("lancedb ingest failed for %s", entry.name)
-            failed_files.append(entry.name)
-            # No row with the new mtime was stored, so the mtime check will retry this file on the next run.
-            continue
-        up = int(res.get("upserted") or res.get("indexed") or 0)
-        upserted_total += up
-        indexed += len(rows)
-
-        _hb.emit({"phase": "index", "file": entry.name, "paragraphs": paragraph_count, "chunks": up, "upserted": up, "mode": "lancedb"}, immediate=True)
 
     try:
         tbl = _open_for_search(coll_path)

@@ -196,7 +196,16 @@ if llama_index_installed():
         def _get_text_embeddings(self, texts: list[str]) -> list[list[float]]:
             from plugin.embeddings.venv.embeddings_index import embed_texts
 
-            return embed_texts(self._model_name, texts)["vectors"]
+            encoded = embed_texts(self._model_name, texts)
+            vectors = encoded["vectors"]
+            indices = encoded["indices"]
+            if len(indices) == len(texts):
+                return vectors
+            dim = int(encoded["dim"] or 0)
+            aligned: list[list[float]] = [[0.0] * dim for _unused in texts]
+            for idx, vec in zip(indices, vectors):
+                aligned[idx] = vec
+            return aligned
 
         async def _aget_query_embedding(self, query: str) -> list[float]:
             return self._get_query_embedding(query)
@@ -513,7 +522,7 @@ def llama_index_ingest(
     try:
         meta = CorpusMeta.load(meta_path)
         dim = meta.dim if (meta.is_valid and meta.dim > 0) else None
-        ensure_schema(conn, dim=dim, with_fts=build_fts, with_vec=build_vectors and dim is not None)
+        ensure_schema(conn, dim=dim, with_fts=build_fts, with_vec=build_vectors and dim is not None, model=model_name)
 
         if delete_keys:
             delete_paragraph_keys(conn, delete_keys, with_fts=build_fts, with_vec=build_vectors)

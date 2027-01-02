@@ -172,7 +172,11 @@ def embed_and_upsert_batches(state: IngestState) -> dict[str, Any]:
                 texts = [str(c.get("text") or "") for c in window]
                 encoded = embed_texts(model, texts, encode_batch_size=batch_size)
                 dim = int(encoded.get("dim") or dim)
-                vectors = encoded.get("vectors") or []
+                raw_vectors = encoded.get("vectors") or []
+                indices = encoded["indices"]
+                vectors = [[] for _unused in window]
+                for idx, vec in zip(indices, raw_vectors):
+                    vectors[idx] = vec
                 if schema_dim is None and dim > 0:
                     ensure_schema(conn, dim=dim, with_fts=build_fts, with_vec=True, model=model)
                     schema_dim = dim

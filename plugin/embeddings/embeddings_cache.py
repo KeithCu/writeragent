@@ -123,6 +123,13 @@ def _remove_path(path: Path) -> bool:
     return True
 
 
+def _remove_if_present(path: Path) -> bool:
+    """Remove *path* when it exists; return True if absent or removed."""
+    if not path.exists():
+        return True
+    return _remove_path(path)
+
+
 def _load_meta_object(meta_path: Path) -> dict[str, Any] | None:
     """Parse corpus_meta.json as an object.
 
@@ -252,11 +259,21 @@ class CorpusMeta:
         return cls.load(meta_path).update(**fields).save(meta_path)
 
     @classmethod
-    def write_row_count(cls, listing_root: str, row_count: int, *, embedding_model: str = "", dim: int = 0) -> CorpusMeta:
-        """Record row and chunk counts into folder corpus metadata (sqlite-vec backend)."""
+    def write_row_count(
+        cls,
+        listing_root: str,
+        row_count: int,
+        *,
+        embedding_model: str = "",
+        dim: int = 0,
+        storage_backend: str | None = None,
+    ) -> CorpusMeta:
+        """Record row and chunk counts into folder corpus metadata."""
+        path = corpus_meta_path(listing_root)
+        meta = cls.load(path)
         fields: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
-            "storage_backend": STORAGE_BACKEND,
+            "storage_backend": storage_backend or meta.storage_backend or STORAGE_BACKEND,
             "row_count": str(row_count),
             "chunk_count": row_count,
             "updated_at": str(time.time()),
@@ -265,8 +282,7 @@ class CorpusMeta:
             fields["embedding_model"] = embedding_model
         if dim > 0:
             fields["dim"] = dim
-        path = corpus_meta_path(listing_root)
-        return cls.load(path).update(**fields).save(path)
+        return meta.update(**fields).save(path)
 
     def schema_matches(self) -> bool:
         return self.is_valid and self.schema_version == SCHEMA_VERSION
@@ -442,23 +458,34 @@ def clear_folder_cache(listing_root: str) -> None:
     """Remove corpus.db and JSON state for a cold rebuild. Also clears zvec store for the folder."""
     with _folder_cache_lock:
         base = folder_cache_dir(listing_root, create_parent=False)
-        _remove_path(base / CORPUS_DB_FILENAME)
-        # An open WAL connection keeps sidecars after corpus.db is unlinked,
-        # and the next open of a new file at that path raises sqlite3 disk I/O error.
-        _remove_path(base / (CORPUS_DB_FILENAME + "-wal"))
-        _remove_path(base / (CORPUS_DB_FILENAME + "-shm"))
+        store_paths = (
+            base / CORPUS_DB_FILENAME,
+            # An open WAL connection keeps sidecars after corpus.db is unlinked,
+            # and the next open of a new file at that path raises sqlite3 disk I/O error.
+            base / (CORPUS_DB_FILENAME + "-wal"),
+            base / (CORPUS_DB_FILENAME + "-shm"),
+            # Network mounts use DELETE journal mode, which writes a rollback journal.
+            base / (CORPUS_DB_FILENAME + "-journal"),
+            # Side-by-side zvec/lancedb store
+            base / _ZVEC_DIR,
+            base / _LANCEDB_DIR,
+        )
+        all_removed = True
+        for path in store_paths:
+            if not _remove_if_present(path):
+                all_removed = False
         remove_stale_corpus_stores(listing_root)
         _remove_path(base / LEGACY_FILE_INDEX_STATE_FILENAME)
-        # Side-by-side zvec/lancedb store
-        _remove_path(base / _ZVEC_DIR)
-        _remove_path(base / _LANCEDB_DIR)
 
         from plugin.embeddings.venv.embeddings_zvec import zvec_clear_cache
 
         zvec_clear_cache(str(base / _ZVEC_DIR))
 
         # Remove corpus_meta.json last so folder_store keeps hiding the store for the whole delete.
-        _remove_path(base / CORPUS_META_FILENAME)
+        # Keep it when store removal failed: otherwise _vector_backend_is_empty treats a populated
+        # collection directory without meta as a live store.
+        if all_removed:
+            _remove_path(base / CORPUS_META_FILENAME)
 
 
 def maybe_upgrade_legacy_index(listing_root: str) -> None:

@@ -182,7 +182,9 @@ def delete_paragraphs(db_path: str, meta_path: str, keys: list[dict[str, Any]], 
 
     conn = connect_corpus_db(str(db_path))
     try:
-        ensure_schema(conn, with_fts=build_fts, with_vec=build_vectors)
+        # Never create a new vec_chunks table during deletion; delete_paragraph_keys
+        # cleans rows from existing vec_chunks_* tables only.
+        ensure_schema(conn, with_fts=build_fts, with_vec=False)
         deleted = delete_paragraph_keys(conn, keys, with_fts=build_fts, with_vec=build_vectors)
         conn.commit()
         count = corpus_chunk_count(conn)

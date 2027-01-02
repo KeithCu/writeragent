@@ -391,6 +391,7 @@ def missing_vector_chunks(
     """Return chunk rows that have no vector in the active model's vec_chunks table.
 
     When the vec table does not exist yet, every chunk row is returned (cold corpus).
+    Empty or whitespace-only bodies are excluded because ``embed_texts`` skips them.
     """
     tbl_name = _vec_table_if_exists(conn, model)
     if tbl_name:
@@ -406,7 +407,8 @@ def missing_vector_chunks(
             FROM chunks
             """
     rows = conn.execute(sql).fetchall()
-    return [_missing_vector_chunk_row(row) for row in rows]
+    parsed = [_missing_vector_chunk_row(row) for row in rows]
+    return [row for row in parsed if row["text"]]
 
 
 def has_missing_vector_chunks(conn: sqlite3.Connection, model: str) -> bool:
@@ -436,12 +438,13 @@ def delete_chunk_ids(conn: sqlite3.Connection, chunk_ids: list[int], *, with_fts
     chunk_id_params = [(int(cid),) for cid in chunk_ids]
     if with_fts:
         conn.executemany("INSERT INTO passages(passages, rowid) VALUES ('delete', ?)", chunk_id_params)
-    if with_vec:
+    # Always delete from existing vec_chunks_* tables so FTS-only runs or deletes
+    # before dim is known do not leave orphaned vector rows that steal KNN slots.
+    tables = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%vec0%' AND name LIKE 'vec_chunks_%'"
+    ).fetchall()
+    if tables:
         _load_vec_extension(conn)
-        # Find all vec_chunks_* virtual tables (excluding shadow tables)
-        tables = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%vec0%' AND name LIKE 'vec_chunks_%'"
-        ).fetchall()
         for row in tables:
             tbl = row["name"]
             conn.executemany(f"DELETE FROM {tbl} WHERE chunk_id = ?", chunk_id_params)
@@ -918,8 +921,10 @@ def mark_file_indexed_in_db(
 
 
 def get_all_indexed_urls_in_db(conn: sqlite3.Connection) -> list[str]:
-    """Return a list of all doc_url entries in indexed_files."""
-    rows = conn.execute("SELECT doc_url FROM indexed_files").fetchall()
+    """Return all doc_url entries present in indexed_files or chunks."""
+    rows = conn.execute(
+        "SELECT doc_url FROM indexed_files UNION SELECT DISTINCT doc_url FROM chunks"
+    ).fetchall()
     return [str(row["doc_url"] or "") for row in rows]
 
 
