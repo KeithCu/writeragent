@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Any
 
 from com.sun.star.awt import Point
 
-
 from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, WriterCompoundUndo, add_undo_action, is_undo_locked
 from plugin.draw.layouts import BLANK_LAYOUT_ID
 from plugin.framework import async_drain_guard
@@ -1391,7 +1390,8 @@ class DrawBridge:
                 # (svx/source/unodraw/unoshap2.cxx:1626-1705) while inherited
                 # SvxShape::setPosition shifts GetLogicRect (unoshape.cxx:1033-1055).
                 # Calling setPosition with the offset shifts by (unmirrored - logic);
-                # subtracting that measured error moves back and primes maPosition.
+                # subtracting that measured error moves back and primes maPosition
+                # (see _shift in plugin/draw/shapes.py).
                 pos = shape.getPosition()
                 shape.setPosition(pos)
                 after = shape.getPosition()

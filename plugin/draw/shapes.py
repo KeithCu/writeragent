@@ -48,7 +48,7 @@ from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects,
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, apply_character_properties, clear_complex_color, color_param, delete_graphic, flush_writer_layout, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
-from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
+from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, best_effort, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, supports_service, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
@@ -1883,9 +1883,7 @@ def _record_shape_edit_undo(
                 if back != pval:
                     write_shape_property(live, pname, back)
         if box is not None:
-            g = shape_geometry(live)
-            if g is not None:
-                _shift(live, box[0] - g["x"], box[1] - g["y"])
+            _apply_box(live, box[0], box[1])
         if geo_pairs:
             _resync_writer_connectors_for(doc, resolve_live_page(doc, after_ref.page), [live], restyle=False)
 
@@ -2244,14 +2242,15 @@ def _run_upsert_shape(
             if "points" in kwargs:
                 _write_points(shape, kwargs["points"], doc=ctx.doc)
             if is_line and has_size:
-                # Reversed lines have negative dx/dy; getPosition()/getSize() return the snap-rect
-                # top-left and non-negative size, which would flip the line direction.
+                # Treat x, y, width, height as the unsigned box that shape_get_tree reports and keep
+                # the corner the line starts from; a negative width or height flips that axis left/up.
                 (p0x, p0y), (p1x, p1y) = _read_line_endpoints(shape, writer=writer)
-                target_x = kwargs.get("x", p0x)
-                target_y = kwargs.get("y", p0y)
-                target_w = kwargs.get("width", p1x - p0x)
-                target_h = kwargs.get("height", p1y - p0y)
-                box_x, box_y = target_x, target_y
+                dx, dy = p1x - p0x, p1y - p0y
+                box_x, box_y, box_w, box_h = normalize_negative_span(
+                    kwargs.get("x", min(p0x, p1x)), kwargs.get("y", min(p0y, p1y)), kwargs.get("width", abs(dx)), kwargs.get("height", abs(dy))
+                )
+                target_x, target_w = (box_x + box_w, -box_w) if dx < 0 or kwargs.get("width", 0) < 0 else (box_x, box_w)
+                target_y, target_h = (box_y + box_h, -box_h) if dy < 0 or kwargs.get("height", 0) < 0 else (box_y, box_h)
             else:
                 cur_size = shape.getSize() if has_size else None
                 target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
@@ -2297,9 +2296,7 @@ def _run_upsert_shape(
                 else:
                     shape.setSize(Size(target_w, target_h))
             if realign is not None and cur_pos is not None:
-                g = shape_geometry(shape)
-                if g is not None:
-                    _shift(shape, box_x - g["x"], box_y - g["y"])
+                _apply_box(shape, box_x, box_y)
             _apply_rotation(shape, kwargs, failed_props)
 
         if "z" in kwargs:
@@ -2739,14 +2736,14 @@ class GroupShapes(_AnyDocumentShapeTool):
 
 
 def _shape_box(shape: Any) -> tuple[int, int, int, int]:
+    # Align and distribute use the unrotated box reported by shape_get_tree so centre/middle are exact and edges are unrotated edges.
     g = shape_geometry(shape)
     if g is None:
         raise WriterAgentException("Shape position or size could not be read.")
     return (g["x"], g["y"], g["width"], g["height"])
 
 
-def _apply_box(shape: Any, box: tuple[int, int, int, int]) -> None:
-    x, y, _w, _h = box
+def _apply_box(shape: Any, x: int, y: int) -> None:
     g = shape_geometry(shape)
     if g is not None:
         _shift(shape, x - g["x"], y - g["y"])
@@ -2807,13 +2804,13 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
 
     def move() -> None:
         for shape, box in zip(shapes, new_boxes):
-            _apply_box(shape, box)
+            _apply_box(shape, box[0], box[1])
 
     title = _("WriterAgent: Arrange shapes")
     with WriterCompoundUndo(ctx.doc, title):
         writer = is_writer(ctx.doc)
-        finders: list[Any] = [None] * len(shapes)
-        after_write: Any = None
+        finders: list[Callable[[], Any | None] | None] = [None] * len(shapes)
+        after_write: Callable[[], None] | None = None
         if writer:
             page_ref = capture_page_ref(page, actual_idx)
             finders = [
@@ -2822,7 +2819,7 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
             ]
 
             def _after_arrange() -> None:
-                live = [found for finder in finders if (found := uno_read(finder, None)) is not None]
+                live = [found for finder in finders if finder is not None and (found := uno_read(finder, None)) is not None]
                 live_page = resolve_live_page(ctx.doc, page_ref)
                 if live and live_page is not None:
                     _resync_writer_connectors_for(ctx.doc, live_page, live, restyle=False)
@@ -2843,12 +2840,13 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
             if moved:
                 # Restore via _apply_box rather than raw setPosition so flipped custom shapes
                 # in Draw/Impress/Calc keep their unmirrored top-left on Undo and Redo.
-                def _restore(items: tuple[tuple[Any, Any, tuple[int, int, int, int]], ...]) -> None:
+                def _restore(items: tuple[tuple[Any, Callable[[], Any | None] | None, tuple[int, int, int, int]], ...]) -> None:
                     for held, find, box in items:
                         target = held if find is None else uno_read(find, None)
                         if target is None:
                             continue
-                        uno_write(partial(_apply_box, target, box))
+                        # An object the user has deleted by hand must not stop the others from being restored.
+                        best_effort(partial(_apply_box, target, box[0], box[1]), "undo: could not restore shape position")
                     if after_write is not None:
                         after_write()
 

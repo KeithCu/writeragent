@@ -3765,32 +3765,32 @@ def test_shape_align_and_undo_preserve_flipped_custom_shape_position() -> None:
     ctx.doc = doc
     ctx.active_page_index = 0
 
-    def _geom(shape: Any) -> dict[str, Any]:
-        return {"x": shape._logic[0], "y": shape._logic[1], "width": shape._size[0], "height": shape._size[1]}
-
     with (
         patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
-        patch("plugin.draw.shapes.shape_geometry", side_effect=_geom),
         patch("plugin.draw.shapes._outside_page", return_value=False),
     ):
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
         res = AlignShapes().execute(ctx, indices=["Ref", "FY"], alignment="left")
         assert res["status"] == "ok"
-        assert flipped._logic == (2000, 9000)
+        assert (flipped.getPosition().X, flipped.getPosition().Y) == (2000, 7000)
 
         fake_um.undo()
-        assert flipped._logic == (8000, 9000)
+        assert (flipped.getPosition().X, flipped.getPosition().Y) == (4000, 7000)
 
         fake_um.redo()
-        assert flipped._logic == (2000, 9000)
+        assert (flipped.getPosition().X, flipped.getPosition().Y) == (2000, 7000)
 
 
 @pytest.mark.parametrize(
     ("start", "end", "edit_kwargs", "expected_pts"),
     [
         ((1000, 8000), (5000, 5000), {"width": 6000}, ((1000, 8000), (7000, 5000))),
-        ((8000, 14000), (5000, 12000), {"height": 3000}, ((8000, 14000), (5000, 17000))),
-        ((8000, 14000), (5000, 12000), {"x": 9000, "width": 6000}, ((9000, 14000), (15000, 12000))),
+        ((1000, 8000), (5000, 5000), {"height": 4000}, ((1000, 9000), (5000, 5000))),
+        ((8000, 14000), (5000, 12000), {"width": 6000}, ((11000, 14000), (5000, 12000))),
+        ((8000, 14000), (5000, 12000), {"height": 3000}, ((8000, 15000), (5000, 12000))),
+        ((8000, 14000), (5000, 12000), {"x": 5000, "y": 12000, "width": 4000}, ((9000, 14000), (5000, 12000))),
+        ((8000, 14000), (5000, 12000), {"x": 9000, "width": 6000}, ((15000, 14000), (9000, 12000))),
+        ((1000, 5000), (5000, 8000), {"x": 6000, "width": -4000}, ((6000, 5000), (2000, 8000))),
     ],
 )
 def test_shape_upsert_edit_preserves_reversed_line_direction(
