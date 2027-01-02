@@ -1317,3 +1317,79 @@ def test_next_tool_caps_group_after_mcp_call_sets_approval() -> None:
         assert panel._handle_stream_completion(next_item) is False
 
     assert len(started) == 1
+
+
+def test_ensure_llm_client_isolates_consecutive_sends_after_stop() -> None:
+    """Stop + immediate send 2 must isolate transport, config, and cancellation scope."""
+    from plugin.chatbot.tool_loop import _ensure_llm_client
+    from plugin.framework.send_cancellation import SendCancellation, send_scope
+
+    panel, _session = setup_mock_panel()
+    scope1 = SendCancellation()
+    scope2 = SendCancellation()
+    config1 = {"endpoint": "https://api.openai.com/v1", "model": "gpt-4o", "api_key": "sk-send-1"}
+    config2 = {"endpoint": "https://api.openai.com/v1", "model": "gpt-4o-mini"}
+
+    with send_scope(scope1):
+        client1 = _ensure_llm_client(panel, config1)
+
+    scope1.cancel()
+    assert client1.stopped() is True
+
+    with send_scope(scope2):
+        client2 = _ensure_llm_client(panel, config2)
+
+    assert client1 is not client2
+    assert client1._transport is not client2._transport
+    assert client1.config is config1
+    assert client1.config["api_key"] == "sk-send-1"
+    assert client2.config is config2
+    assert client1.stopped() is True
+    assert client2.stopped() is False
+
+    # Unwinding worker 1 closing client1's connection must not touch client2's live socket.
+    conn2 = MagicMock()
+    client2._transport._persistent_conn = conn2
+    client1.close_connection()
+    conn2.close.assert_not_called()
+    assert client2._transport._persistent_conn is conn2
+
+    scope2.cancel()
+    assert client2.stopped() is True
+
+
+def test_ensure_llm_client_carries_anthropic_message_ids_snapshot() -> None:
+    """Fresh per-send clients keep Anthropic diagnostics continuity without sharing a dict."""
+    from plugin.chatbot.tool_loop import _ensure_llm_client
+
+    panel, _session = setup_mock_panel()
+    cfg = {
+        "provider": "anthropic",
+        "endpoint": "https://api.anthropic.com",
+        "model": "claude-sonnet-4-5",
+        "api_key": "sk-ant-1",
+    }
+
+    client1 = _ensure_llm_client(panel, dict(cfg))
+    client1.remember_anthropic_message_id("sess-1", "msg_turn1")
+
+    client2 = _ensure_llm_client(panel, dict(cfg))
+    assert client2 is not client1
+    assert client2.anthropic_previous_message_id("sess-1") == "msg_turn1"
+
+    client2.remember_anthropic_message_id("sess-1", "msg_turn2")
+    client1.remember_anthropic_message_id("sess-1", "msg_late_from_send1")
+    assert client2.anthropic_previous_message_id("sess-1") == "msg_turn2"
+
+
+@patch("plugin.chatbot.tool_loop.run_stream_drain_loop")
+@patch("plugin.chatbot.tool_loop.get_config")
+def test_start_tool_calling_async_closes_client_connection_when_drain_ends(mock_get_config, mock_drain_loop) -> None:
+    """Ending a send's drain closes that send's keep-alive connection."""
+    panel, _session = setup_mock_panel()
+    mock_drain_loop.side_effect = lambda q, toolkit, out, append_fn, on_stream_done=None, **kw: on_stream_done(
+        (StreamQueueKind.STREAM_DONE, {"content": "Done", "tool_calls": []})
+    )
+    client = Mock()
+    panel._start_tool_calling_async(client, model="mock-model", max_tokens=100, execute_tool_fn=Mock(), max_tool_rounds=10)
+    client.close_connection.assert_called_once_with()

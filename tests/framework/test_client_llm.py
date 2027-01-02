@@ -3707,3 +3707,25 @@ def test_streaming_shim_auth_error_releases_caller_cancel_hook(client):
             client._run_streaming_loop("POST", "/v1/chat/completions", b"{}", {}, on_content=None, cancel=caller)
     client.stop()
     assert not caller.is_cancelled()
+
+
+def test_release_request_scope_unregisters_original_owned_after_clear_stop(client):
+    """Unwinding after clear_stop() unregisters from the original owned scope, not the new one."""
+    scope1 = SendCancellation()
+    owned1 = client._owned
+
+    def fake_stream(*_args, **_kwargs):
+        client.clear_stop()
+        # Register scope1.cancel on the replacement owned scope to verify the
+        # unwinding finally block does not unregister from the replacement.
+        client._owned.register_on_cancel(scope1.cancel)
+        return "stop"
+
+    with patch.object(client._transport, "stream", side_effect=fake_stream):
+        client._run_streaming_loop("POST", "/v1/chat/completions", b"{}", {}, on_content=None, cancel=scope1)
+
+    owned1.cancel()
+    assert not scope1.is_cancelled()
+
+    client.stop()
+    assert scope1.is_cancelled()

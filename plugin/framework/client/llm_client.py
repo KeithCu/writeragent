@@ -253,12 +253,22 @@ class LlmClient:
     _transport: LlmHttpTransport
     _owned: SendCancellation
 
-    def __init__(self, config: dict[str, Any], ctx: Any, cancel: SendCancellation | None = None, *, register_with_send: bool = True) -> None:
+    def __init__(
+        self,
+        config: dict[str, Any],
+        ctx: Any,
+        cancel: SendCancellation | None = None,
+        *,
+        register_with_send: bool = True,
+        anthropic_prev_message_ids: dict[str, str] | None = None,
+    ) -> None:
         self.config = config
         self.ctx = ctx
         self._transport = LlmHttpTransport(self.endpoint, self._timeout, openrouter_getter=lambda: bool(self.config.get("is_openrouter")))
         self._shims: dict[str, BaseProviderShim] = {}
-        self._anthropic_prev_message_id: dict[str, str] = {}
+        self._anthropic_prev_message_id: dict[str, str] = (
+            dict(anthropic_prev_message_ids) if anthropic_prev_message_ids else {}
+        )
         # Stop before the first byte: close() alone is a no-op when sock is None;
         # the worker must not open a new connection (B13 / llm_request_lane).
         self._owned = SendCancellation()
@@ -274,26 +284,28 @@ class LlmClient:
     def _stop_latched(self, cancel: SendCancellation | None) -> bool:
         return is_cancelled(cancel) or self.stopped()
 
-    def _request_scope(self, cancel: SendCancellation | None) -> SendCancellation:
+    def _request_scope(self, cancel: SendCancellation | None) -> tuple[SendCancellation, SendCancellation]:
         """Link caller's cancellation scope with this client's owned scope.
 
-        stop() cancels both owned and caller scopes via a hook on _owned, even before _inflight is set.
+        Returns ``(active, owned)`` so ``_release_request_scope`` unregisters
+        from the exact owned scope that was linked, even if ``clear_stop()``
+        replaces ``self._owned`` before the request unwinds.
         """
         owned = self._owned
         if cancel is None or cancel is owned:
-            return owned
+            return owned, owned
         # stop() cancels owned. The hook below cancels the caller's scope in that
         # same cancel(), including when stop() already ran (late hook).
         # Do not register self.stop on cancel: scope.cancel() must not latch the client.
         owned.register_on_cancel(cancel.cancel)
         if owned.is_cancelled():
-            return owned
-        return cancel
+            return owned, owned
+        return cancel, owned
 
-    def _release_request_scope(self, cancel: SendCancellation | None) -> None:
-        """Unregister caller cancellation hook when request ends."""
-        if cancel is not None and cancel is not self._owned:
-            self._owned.unregister_on_cancel(cancel.cancel)
+    def _release_request_scope(self, cancel: SendCancellation | None, owned: SendCancellation) -> None:
+        """Unregister caller cancellation hook from the owned scope it was linked to."""
+        if cancel is not None and cancel is not owned:
+            owned.unregister_on_cancel(cancel.cancel)
 
     def _effort_on_bad_request(self, scope: SendCancellation, slot: dict[str, Any]) -> Callable[[bytes, BaseException], bytes | None]:
         """On HTTP 400 that names effort, return the next fallback body, or None to keep the error."""
@@ -380,7 +392,7 @@ class LlmClient:
         self.close_connection()
 
     def clear_stop(self) -> None:
-        """Allow a reused client to send again (call on the UI thread at send start)."""
+        """Reset the stop latch on a client reused sequentially after the prior call finished."""
         self._owned = SendCancellation()
 
     def endpoint(self) -> str:
@@ -405,6 +417,10 @@ class LlmClient:
     def provider(self) -> str:
         """Get the provider ID from resolved auth."""
         return self.resolve_auth()["provider"]
+
+    def anthropic_message_ids(self) -> dict[str, str]:
+        """Return a snapshot of recorded Anthropic message IDs keyed by cache session ID."""
+        return dict(self._anthropic_prev_message_id)
 
     def anthropic_previous_message_id(self, cache_session_id: str | None) -> str | None:
         """Return the most recent Anthropic message ID recorded for this session ID, or None."""
@@ -526,7 +542,7 @@ class LlmClient:
         failure_log: str = "JSON request failed",
     ) -> dict[str, Any]:
         """One non-streaming JSON exchange with the shared retry budget."""
-        active = self._request_scope(cancel)
+        active, owned = self._request_scope(cancel)
         try:
             if is_cancelled(active):
                 self.close_connection()
@@ -563,7 +579,7 @@ class LlmClient:
                 remember_accepted_effort(self.endpoint(), first_body, slot["body"], parameter_unsupported=slot["unsupported"])
             return parse_provider_envelope(result.body, path, api_key=api_key)
         finally:
-            self._release_request_scope(cancel)
+            self._release_request_scope(cancel, owned)
 
     def _request_json(self, method: str, path: str, body: bytes, headers: dict[str, str], *, cancel: SendCancellation | None = None, status_callback: Any = None) -> dict[str, Any]:
         """Blocking JSON call on the persistent transport.
@@ -751,8 +767,9 @@ class LlmClient:
         log.debug("Request Path: %s", log_target(path))
 
         # Do not clear cancellation here — that races with stop() on another thread
-        # (B13). UI clears via ``clear_stop()`` at the start of a new send.
-        active = self._request_scope(cancel)
+        # (B13). Sidebar sends construct a fresh LlmClient per send; synchronous
+        # reused callers (such as =PROMPT()) call clear_stop() between calls.
+        active, owned = self._request_scope(cancel)
 
         first_body = body
         slot: dict[str, Any] = {"pending": None, "body": body, "used": False, "unsupported": False}
@@ -1093,7 +1110,7 @@ class LlmClient:
                 return "stop"
             _raise_unexpected(e, path, "streaming_loop: Unexpected error")
         finally:
-            self._release_request_scope(cancel)
+            self._release_request_scope(cancel, owned)
 
 
     def stream_chat_response(
@@ -1167,8 +1184,8 @@ class LlmClient:
             fill_api_key(self.config, cancel)
         if self._stop_latched(cancel):
             # Link caller scope briefly so a pre-called client.stop() also cancels it.
-            self._request_scope(cancel)
-            self._release_request_scope(cancel)
+            _active, owned = self._request_scope(cancel)
+            self._release_request_scope(cancel, owned)
             log.debug("request_with_tools: Stop already requested before connect")
             self.close_connection()
             return stopped_result
