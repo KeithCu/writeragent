@@ -85,6 +85,8 @@ log = logging.getLogger("writeragent.writer")
 
 # Vertical positions measured from the page, which do not change with the anchor paragraph.
 _PAGE_RELATIONS = (PAGE_FRAME, PAGE_PRINT_AREA, PAGE_PRINT_AREA_BOTTOM, PAGE_PRINT_AREA_TOP)
+# Sentinel "matches no paragraph" for _moved_shapes; cannot be -1 because _anchor_paragraph returns -1 in a table cell.
+_UNPAIRED_HOST_PARA = -2
 
 
 def _restore_style_numbering_restart(
@@ -373,15 +375,16 @@ def replace_single_range_with_content(
     rep: write_report.WriteReport
     recording = record_changes.is_recording_changes(model)
     whole_text = not recording and range_covers_whole_text(text_obj, text_range)
+    placeholders = image_placeholders.keep_placeholder_images(
+        model,
+        content,
+        ctx=ctx,
+        target_range=text_range,
+        unshown_frames_range=None if whole_text else text_range,
+    )
     with (
         TablesKeptApart(model, content),
-        image_placeholders.keep_placeholder_images(
-            model,
-            content,
-            ctx=ctx,
-            target_range=text_range,
-            unshown_frames_range=None if whole_text else text_range,
-        ) as swapped,
+        placeholders as swapped,
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
         guard = None
@@ -408,12 +411,11 @@ def replace_single_range_with_content(
                 for shape, name in restore_shapes
             ]
             # One-paragraph HTML keeps a floating picture whose wrapper was dropped.
-            # Rebuilt frames are disposed either way so an edited text box is not imported
-            # beside the original.
-            _dispose_replaced_at_para_objects(
-                text_range,
-                prepared,
-                pictures=not html_import.within_one_paragraph(text_range),
+            if not html_import.within_one_paragraph(text_range):
+                _dispose_at_para_pictures(text_range)
+        if not recording:
+            image_placeholders.dispose_rebuilt_frames(
+                text_range, prepared, keep=placeholders.kept_originals,
             )
 
         # Detect a table-cell target up front (the cursor's TextTable property is set inside a cell).
@@ -600,55 +602,23 @@ def replace_single_range_with_content(
         # an AT_PARAGRAPH object on the next paragraph. Carried frames follow
         # their wrapper. Other shapes follow their paragraph's surviving text;
         # the old position is used only when no text survives.
-        elems = list(iter_elements(text_obj.createEnumeration()))
-        pairs = host_para_props.pair_hosts_by_text(elems, old_hosts)
-        text_survived = any(host is not None for _el, host in pairs)
-        restore: list[tuple[Any, str, _ShapeAnchor]] = []
-        moved_against: list[tuple[Any, str, int]] = []
-        for shape, name, old in surviving:
-            if not text_survived:
-                restore.append((shape, name, old))
-                moved_against.append((shape, name, old.para))
-                continue
-            old_host = old_hosts[old.para] if 0 <= old.para < len(old_hosts) else None
-            new_idx = next(
-                (
-                    idx
-                    for idx, (_el, host) in enumerate(pairs)
-                    if host is not None and host is old_host
-                ),
-                None,
-            )
-            if new_idx is None:
-                # The host line was deleted or did not pair. Leave the import's
-                # placement and report the move.
-                moved_against.append((shape, name, -2))
-                continue
-            # In the body the anchor paragraph decides which page the shape is on.
-            restore.append((shape, name, old._replace(para=new_idx, page_positioned=False)))
-            moved_against.append((shape, name, new_idx))
-        _restore_kept_shape_anchors(model, text_obj, restore)
-        rep.moved_shapes = _moved_shapes(text_obj, moved_against)
+        rep.moved_shapes = _restore_kept_shapes_by_text(
+            model, text_obj, surviving, old_hosts, header_footer_write=False
+        )
     return rep
 
 
-def _dispose_replaced_at_para_objects(text_range: Any, prepared: str, *, pictures: bool) -> None:
-    """Dispose rebuilt frames in *text_range*, and ``AT_PARAGRAPH`` pictures when *pictures* is true.
+def _dispose_at_para_pictures(text_range: Any) -> None:
+    """Dispose ``AT_PARAGRAPH`` pictures in *text_range* on a whole multi-paragraph HTML replace.
 
-    ``keep_placeholder_images`` has already captured carried pictures and swapped unchanged frames
-    for markers in *prepared*. Disposing frames whose wrappers remain in *prepared* (rebuilt by
-    the HTML import because their inner text changed) keeps an edited text box from landing
-    beside the original. When *pictures* is true, dropping a picture wrapper also deletes the
-    live picture, and a new ``<img>`` does not leave a duplicate.
+    ``keep_placeholder_images`` has already captured carried pictures, so dropping a picture
+    wrapper deletes the live picture and a new ``<img>`` does not leave a duplicate.
     """
-    rebuilt = image_placeholders.carried_frame_ids(prepared)
     for el in iter_elements(enumerable_range(text_range).createEnumeration()):
         if not supports_service(el, "com.sun.star.text.Paragraph"):
             continue
         for obj in list(iter_elements(el.createContentEnumeration("com.sun.star.text.TextContent"))):
-            if (pictures and is_graphic(obj)) or image_placeholders.carries_frame_object(
-                rebuilt, shape_name(obj)
-            ):
+            if is_graphic(obj):
                 obj.dispose()
 
 
@@ -724,7 +694,6 @@ class _ShapeAnchor(NamedTuple):
 
     para: int
     offset: int
-    anchor_type: Any
     page_positioned: bool
 
 
@@ -762,14 +731,14 @@ def _cursor_at_para_offset(text_obj: Any, para: Any, offset: int) -> Any:
 
 
 def _shape_anchor(text_obj: Any, shape: Any) -> _ShapeAnchor:
-    """Paragraph index, portion-map offset, and anchor type of *shape* in *text_obj*."""
+    """Paragraph index and portion-map offset of *shape* in *text_obj*."""
     para = _anchor_paragraph(text_obj, shape)
     page_positioned = shape.getPropertyValue("VertOrientRelation") in _PAGE_RELATIONS
     offset = 0
     if para >= 0:
         elems = list(iter_elements(text_obj.createEnumeration()))
         offset = _anchor_offset_in_para(elems[para], shape.getAnchor().getStart())
-    return _ShapeAnchor(para, offset, shape.getPropertyValue("AnchorType"), page_positioned)
+    return _ShapeAnchor(para, offset, page_positioned)
 
 
 def _move_shape_to_anchor(shape: Any, para_idx: int, offset: int) -> None:
@@ -786,6 +755,63 @@ def _move_shape_to_anchor(shape: Any, para_idx: int, offset: int) -> None:
         shape.setPropertyValue("TextRange", cursor)
     else:
         shape.attach(cursor)
+
+
+def _restore_kept_shapes_by_text(
+    model: Any,
+    text_obj: Any,
+    kept: Sequence[tuple[Any, str, _ShapeAnchor]],
+    old_hosts: Sequence[host_para_props.HostPara | None],
+    *,
+    header_footer_write: bool,
+) -> list[str]:
+    """Restore *kept* shapes onto the surviving paragraph matching their old text; return moved names.
+
+    When no non-empty paragraph text survives, fall back to the old paragraph index.
+    When the host line was deleted or did not pair, *header_footer_write* (``page_set_header_footer_text``)
+    puts the shape back on its old paragraph index when that index still exists because a
+    header/footer shape's position is measured from its anchor paragraph and the import parks
+    unpaired shapes on the last paragraph; otherwise (whole-text ``apply_content``) the import's
+    placement is left as is. Either way the move is reported against ``_UNPAIRED_HOST_PARA``.
+    *header_footer_write* also keeps page-positioned shapes (such as watermarks) untouched and
+    unreported, while whole-text ``apply_content`` restores them because there the anchor
+    paragraph decides which page the shape sits on.
+    """
+    elems = list(iter_elements(text_obj.createEnumeration()))
+    pairs = host_para_props.pair_hosts_by_text(elems, old_hosts)
+    text_survived = any(host is not None for _el, host in pairs)
+    restore: list[tuple[Any, str, _ShapeAnchor]] = []
+    moved_against: list[tuple[Any, str, int]] = []
+    for shape, name, old in kept:
+        if not text_survived:
+            restore.append((shape, name, old))
+            moved_against.append((shape, name, old.para))
+            continue
+        old_host = old_hosts[old.para] if 0 <= old.para < len(old_hosts) else None
+        new_idx = next(
+            (
+                idx
+                for idx, (_el, host) in enumerate(pairs)
+                if host is not None and host is old_host
+            ),
+            None,
+        )
+        if new_idx is None:
+            # The host line was deleted or did not pair. A header/footer has few lines and
+            # measures the shape from its anchor paragraph, so keep the old index when it
+            # still exists; whole-text apply_content leaves the import's placement. Report either way.
+            if header_footer_write:
+                restore.append((shape, name, old))
+            moved_against.append((shape, name, _UNPAIRED_HOST_PARA))
+            continue
+        target = old._replace(
+            para=new_idx,
+            page_positioned=old.page_positioned if header_footer_write else False,
+        )
+        restore.append((shape, name, target))
+        moved_against.append((shape, name, new_idx))
+    _restore_kept_shape_anchors(model, text_obj, restore)
+    return _moved_shapes(text_obj, moved_against)
 
 
 def _restore_kept_shape_anchors(
@@ -1551,7 +1577,6 @@ def replace_xtext_with_html(
             code="OBJECT_IN_REPLACE_RANGE",
         )
     old_anchors = [_shape_anchor(text_obj, shape) for shape, _name in uncarried]
-    old_paragraphs = [anchor.para for anchor in old_anchors]
     saved_controls = [] if recording or clearing else _snapshot_content_controls(text_obj)
     saved_flat_fields = None if recording or clearing else field_restore.snapshot_flattened_fields(text_obj)
     old_trailing_chars: tuple[tuple[str, Any], ...] = ()
@@ -1603,8 +1628,9 @@ def replace_xtext_with_html(
     if old_table_looks and not has_table:
         _refuse_unmatched_formatted_tables([look for look in old_table_looks if look.formatted])
 
+    hosts = host_para_props.host_paragraphs_from_elements(iter_elements(text_obj.createEnumeration()))
+
     def mutate() -> None:
-        hosts = host_para_props.host_paragraphs_from_elements(iter_elements(text_obj.createEnumeration()))
         old_table_names = (
             [look.name for look in old_table_looks]
             if not recording
@@ -1757,25 +1783,11 @@ def replace_xtext_with_html(
                     ):
                         # To actually remove the trailing break, select from the end of the previous paragraph
                         # to the end of the document, and set String to empty.
-                        # Joining an empty 7pt paragraph onto a trailing empty 12pt paragraph keeps
-                        # the trailing size, so the previous paragraph's direct Char* are saved first.
-                        kept_empty_chars = (
-                            field_restore.direct_char_values(prev) if not prev.getString() else ()
-                        )
+                        html_import.preserve_prev_char_values_on_empty(last, prev)
                         c = text_obj.createTextCursorByRange(prev)
                         c.gotoEndOfParagraph(False)
                         c.gotoRange(last.getEnd(), True)
                         c.setString("")
-                        if kept_empty_chars:
-                            survivor = None
-                            for elem in iter_elements(text_obj.createEnumeration()):
-                                survivor = elem
-                            if (
-                                survivor is not None
-                                and supports_service(survivor, "com.sun.star.text.Paragraph")
-                                and not survivor.getString()
-                            ):
-                                set_para_props(survivor, dict(kept_empty_chars))
             else:
                 if old_style:
                     html_import.restore_trailing_table_para_style(text_obj, old_style)
@@ -1817,16 +1829,19 @@ def replace_xtext_with_html(
     with UndoStepOrRollback(model, title, what="this header or footer rewrite"):
         with TablesKeptApart(model, html):
             mutate()
-        # Compared here because TablesKeptApart adds paragraphs between tables when it exits.
+        # Shapes are restored and compared after TablesKeptApart exits because it adds
+        # paragraphs between tables; while recording, shapes are only compared.
         if not clearing and not recording and uncarried:
-            _restore_kept_shape_anchors(
+            report.moved_shapes = _restore_kept_shapes_by_text(
                 model,
                 text_obj,
                 [(shape, name, old) for (shape, name), old in zip(uncarried, old_anchors)],
+                hosts,
+                header_footer_write=True,
             )
-        if not clearing:
+        elif not clearing:
             report.moved_shapes = _moved_shapes(
                 text_obj,
-                [(shape, name, old) for (shape, name), old in zip(uncarried, old_paragraphs)],
+                [(shape, name, old.para) for (shape, name), old in zip(uncarried, old_anchors)],
             )
     return report

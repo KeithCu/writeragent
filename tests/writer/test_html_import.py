@@ -834,6 +834,9 @@ def test_drop_leftover_paragraph_ignores_markers_but_keeps_real_objects(portion_
     leftover.getString.side_effect = ["", "\n"]
     leftover.createEnumeration.return_value = leftover_enum
     leftover.goLeft.return_value = True
+    leftover.getText.return_value.createTextCursorByRange.return_value.createEnumeration.side_effect = (
+        lambda: MagicMock(hasMoreElements=MagicMock(side_effect=[True, False]), nextElement=MagicMock(return_value=MagicMock()))
+    )
 
     drop_leftover_paragraph(leftover, merge_forward_after_table=False)
     if should_drop:
@@ -970,7 +973,7 @@ def test_insert_html_fragment_finds_added_picture_without_comparing_every_pair()
     cursor.insertDocumentFromURL.side_effect = lambda *_args: idents.insert(10, 99)
 
     with (
-        patch.object(html_import, "store_imported_pictures", side_effect=lambda _m, added, **_kw: [p.ident for p in added]),
+        patch.object(html_import, "store_imported_pictures", side_effect=lambda added, **_kw: [p.ident for p in added]),
         patch.object(html_import, "in_header_footer", return_value=False),
     ):
         assert insert_html_fragment_at_cursor(cursor, "<p>x</p>", model=model) == [99]
@@ -1411,6 +1414,9 @@ def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
         leftover.getString.side_effect = ["", "\n"]
         leftover.goLeft.return_value = True
         leftover.createEnumeration.side_effect = lambda: FakeUnoEnum([para])
+        leftover.getText.return_value.createTextCursorByRange.return_value.createEnumeration.side_effect = (
+            lambda: FakeUnoEnum([MagicMock()])
+        )
         drop_leftover_paragraph(leftover, merge_forward_after_table=False)
         if expect_join:
             leftover.setString.assert_called_once_with("")
@@ -1477,6 +1483,10 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
         "CharWeight": 100.0,
         "CharPosture": 2,
         "CharStrikeout": 1,
+        "CharStyleName": "Emphasis",
+        "CharEscapement": 14000,
+        "CharEscapementHeight": 58,
+        "CharAutoEscapement": True,
     }
     kept = html_import.keep_deleted_inline_char_props(neighbor, deleted, keep_deleted_emphasis=True)
     assert kept["CharFontName"] == "DejaVu Sans"
@@ -1487,6 +1497,10 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
     assert kept["CharUnderline"] == 1
     assert kept["CharPosture"] == 2
     assert kept["CharStrikeout"] == 1
+    assert kept["CharStyleName"] == "Emphasis"
+    assert kept["CharEscapement"] == 14000
+    assert kept["CharEscapementHeight"] == 58
+    assert kept["CharAutoEscapement"] is True
     assert kept["CharLocale"] == "en"
 
     tagged = html_import.keep_deleted_inline_char_props(neighbor, deleted, keep_deleted_emphasis=False)
@@ -1496,6 +1510,34 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
     assert "CharUnderline" not in tagged
     assert "CharPosture" not in tagged
     assert "CharStrikeout" not in tagged
+    assert "CharStyleName" not in tagged
+    assert "CharEscapement" not in tagged
+    assert "CharEscapementHeight" not in tagged
+    assert "CharAutoEscapement" not in tagged
+
+    plain_between_sub = html_import.keep_deleted_inline_char_props(
+        {
+            "CharLocale": "en",
+            "CharEscapement": -14000,
+            "CharEscapementHeight": 58,
+            "CharAutoEscapement": True,
+        },
+        {"CharLocale": "en"},
+        keep_deleted_emphasis=True,
+    )
+    assert "CharEscapement" not in plain_between_sub
+    assert "CharEscapementHeight" not in plain_between_sub
+    assert "CharAutoEscapement" not in plain_between_sub
+
+    mixed_esc = html_import.keep_deleted_inline_char_props(
+        neighbor,
+        {k: v for k, v in deleted.items() if k not in ("CharStyleName", "CharEscapement", "CharEscapementHeight")},
+        keep_deleted_emphasis=True,
+        mixed_names=("CharStyleName", "CharEscapement"),
+    )
+    assert "CharStyleName" not in mixed_esc
+    assert "CharEscapement" not in mixed_esc
+    assert "CharEscapementHeight" not in mixed_esc
 
     mixed_font = html_import.keep_deleted_inline_char_props(
         neighbor,
@@ -1858,6 +1900,16 @@ def test_inject_leading_block_guard(body: str, keep_list: bool, expected: bool) 
         ('<h2 id="bm"></h2>', False),
         ("<!-- costs $$ -->", True),
         ("<!-- <br> -->", True),
+        ("<script>alert(1)</script>", True),
+        ("<style>p{color:red}</style>", True),
+        ("<p><script>x</script></p>", True),
+        ("<p><style>p{}</style></p>", True),
+        ("<script>const x = '$$y$$';</script>", True),
+        ("<style>p{}</style><script>x</script>", True),
+        ("  <script>x</script>  ", True),
+        ("<script>alert(1)</script>Hello", False),
+        ("<style>p{}</style><p>Hello</p>", False),
+        ("<!-- <script> -->Hello", False),
     ],
 )
 def test_content_adds_nothing(content: str, adds_nothing: bool) -> None:

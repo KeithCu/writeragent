@@ -392,21 +392,25 @@ SPLIT_GRID_WIRE_DTYPE = "float64"
 _FLOAT64_BYTES = 8
 
 
-def _deal_product_grid_ok(grid: object) -> bool:
-    """Deal domain for live Calc→worker pack.
+# Contract domain cap only; the limit users meet on results is the IPC frame size.
+PACK_DIM_CAP = 1 << 31
 
-    Caps at Calc sheet bounds. 1D length uses the row cap; each 2D row uses
-    the column cap. Jagged rows are in domain; flatten raises ValueError.
+
+def _deal_product_grid_ok(grid: object) -> bool:
+    """Deal domain for packed grids.
+
+    Uses ``PACK_DIM_CAP`` (a contract domain, not a Calc sheet limit).
+    Jagged rows are in domain; flatten raises ValueError.
     """
     if not isinstance(grid, (list, tuple)):
         return False
-    if len(grid) > DEAL_MAX_ROW_INDEX + 1:
+    if len(grid) > PACK_DIM_CAP:
         return False
     if len(grid) == 0:
         return True
     first = grid[0]
     if isinstance(first, (list, tuple)):
-        max_cols = DEAL_MAX_COL_INDEX + 1
+        max_cols = PACK_DIM_CAP
         for row in grid:
             if not isinstance(row, (list, tuple)) or len(row) > max_cols:
                 return False
@@ -770,8 +774,8 @@ def _uniform_column_kind(kinds: list[str]) -> str | None:
 @deal.pre(
     lambda envelope, *_unused, ncols=0, **__: _deal_wire_dict_ok(envelope)
     and isinstance(ncols, int)
-    # Same Calc column cap as _deal_product_grid_ok (pack), so every width pack accepts is in domain here.
-    and 0 <= ncols <= DEAL_MAX_COL_INDEX + 1
+    # Same contract domain as _deal_product_grid_ok (pack), so every width pack accepts is in domain here.
+    and 0 <= ncols <= PACK_DIM_CAP
 )
 def envelope_column_kinds(envelope: dict[str, Any], *, ncols: int) -> list[str]:
     """Per-column unpack kinds from wire ``column_kinds``."""
@@ -879,15 +883,15 @@ _SHAPE_DIM_CAP = DEAL_MAX_ROW_INDEX + 1
 def _deal_shape_ok(shape: object) -> bool:
     """Tuple shape domain. Rank follows DEAL_MAX_SHAPE_RANK (4 pytest, 2 CrossHair).
 
-    Dim cap is _SHAPE_DIM_CAP: DEAL_MAX_ROW_INDEX + 1, the cells in one Calc
-    column (1_048_576). The CrossHair runner rebinds _SHAPE_DIM_CAP to a small
-    value (_patch_payload_codec in scripts/crosshair_domains.py), so do not
-    branch inside the @deal.pre lambda.
+    Dim cap is ``PACK_DIM_CAP``, a contract domain only; the limit users meet
+    is the IPC frame size. The CrossHair runner rebinds ``PACK_DIM_CAP`` to a
+    small value (_patch_payload_codec in scripts/crosshair_domains.py), so do
+    not branch inside the @deal.pre lambda.
     """
     return (
         isinstance(shape, tuple)
         and len(shape) <= DEAL_MAX_SHAPE_RANK
-        and all(isinstance(d, int) and 0 <= d <= _SHAPE_DIM_CAP for d in shape)
+        and all(isinstance(d, int) and 0 <= d <= PACK_DIM_CAP for d in shape)
     )
 
 

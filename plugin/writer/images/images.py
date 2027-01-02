@@ -35,7 +35,6 @@ from com.sun.star.text import GraphicCrop
 from plugin.framework.errors import (
     NetworkError,
     ToolExecutionError,
-    best_effort,
     make_tool_error,
     name_miss_details,
     reraise_if_disposed,
@@ -46,6 +45,7 @@ from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.tool_schema import page_index_param
+from plugin.framework.uno_context import supports_service
 from ..specialized_base import ToolWriterImageBase, enum_param
 
 from .image_utils import (
@@ -65,7 +65,7 @@ from plugin.doc.paragraph_search import paragraph_entries
 from plugin.doc import visual_helpers
 from plugin.doc.agent_undo import track_tool_undo
 from plugin.doc.compound_undo import edit_with_property_undo, undo_titles
-from plugin.doc.text_helpers import clone_text_range
+from plugin.doc.text_helpers import KeepViewSelection
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.writer.recorded_edit import flag_style_unreviewed, flag_tracked, flag_untracked, record_write
 from plugin.writer.page import (
@@ -647,8 +647,9 @@ class ImageList(ToolWriterImageBase):
         images = []
         skipped: list[dict[str, str]] = []
 
+        ctrl = None
         vc = None
-        saved_vc = None
+        selection_guard: KeepViewSelection | None = None
         vc_saved_attempted = False
 
         try:
@@ -703,20 +704,26 @@ class ImageList(ToolWriterImageBase):
                                 try:
                                     ctrl = doc.getCurrentController()
                                     vc = ctrl.getViewCursor() if ctrl is not None else None
-                                    if vc is not None:
-                                        # The copy keeps both ends of the user's selection, which
-                                        # gotoRange(saved, False) puts back (SwXTextViewCursor::gotoRange
-                                        # in sw/source/uibase/uno/unotxvw.cxx).
-                                        saved_vc = clone_text_range(vc)
+                                    selection = ctrl.getSelection() if ctrl is not None and vc is not None else None
+                                    # Skip a shape selection because select() of a shape ends a text
+                                    # edit inside it (SdrEndTextEdit in SwXTextView::select,
+                                    # sw/source/uibase/uno/unotxvw.cxx), and skip None (e.g. a
+                                    # selected media object or a comment being edited) because there
+                                    # is nothing to put back.
+                                    if selection is not None and not supports_service(
+                                        selection, "com.sun.star.drawing.ShapeCollection"
+                                    ):
+                                        guard = KeepViewSelection(ctrl)
+                                        guard.__enter__()
+                                        selection_guard = guard
                                 except Exception as exc:
                                     reraise_if_disposed(exc)
-                                    saved_vc = None
+                                    selection_guard = None
                             try:
-                                if saved_vc is not None and anchor is not None:
-                                    assert vc is not None
+                                if selection_guard is not None and anchor is not None:
+                                    assert ctrl is not None and vc is not None
                                     start = anchor.getStart()
-                                    if start is not None:
-                                        vc.gotoRange(start, False)
+                                    if start is not None and ctrl.select(start):
                                         try:
                                             p = int(vc.getPage())
                                             # 0 = unset/not laid out; LibreOffice pages are 1-based.
@@ -740,9 +747,8 @@ class ImageList(ToolWriterImageBase):
                     log.exception("image_list: could not read '%s'", name)
                     skipped.append({"name": name, "error": resolve_exception_message(exc)})
         finally:
-            if saved_vc is not None:
-                assert vc is not None
-                best_effort(lambda: vc.gotoRange(saved_vc, False), "image_list: restore view cursor failed")
+            if selection_guard is not None:
+                selection_guard.__exit__(None, None, None)
 
         result: dict[str, Any] = {"status": "ok", "images": images, "count": len(images)}
         if skipped:

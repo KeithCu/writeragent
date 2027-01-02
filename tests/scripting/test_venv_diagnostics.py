@@ -1333,3 +1333,24 @@ def test_vision_tesseract_version_and_langs_rendered(langs, expected_line):
         ],
     )
     assert expected_line in report.render()
+
+
+def test_vision_probe_reports_broken_css_inline_when_inline_call_fails(tmp_path):
+    (tmp_path / "css_inline.py").write_text(
+        'def inline(html):\n    raise RuntimeError("native css_inline boom")\n',
+        encoding="utf-8",
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(tmp_path) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    proc = subprocess.run(
+        [sys.executable, "-c", _VISION_PROBE_SCRIPT],
+        capture_output=True,
+        encoding="utf-8",
+        env=env,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    parsed = _parse_probe_stdout(proc.stdout)
+    assert parsed is not None
+    assert parsed["css_inline"] is None
+    assert "native css_inline boom" in parsed["css_inline_broken"]

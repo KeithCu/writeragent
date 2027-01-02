@@ -12,7 +12,10 @@ routes each position to them.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -240,6 +243,8 @@ def insert_inline_at_cursor(
         # character references here while leaving incomplete ones like "&sect 2o" untouched.
         if not html_import.content_needs_html_import(swapped):
             plain = html_import_styles.decode_complete_character_references(swapped)
+            if not plain:
+                return write_report.WriteReport(added_content=False)
             if "\xa0" in plain:
                 plain = normalize_nbsp_text(plain, prev_char=char_before_range(cursor))
             cursor.getText().insertString(cursor, plain, False)
@@ -265,6 +270,10 @@ def insert_inline_at_cursor(
             bookmark_markers=placed.markers,
             missing_pictures=missing_pictures,
             dropped_datetimes=prepped.dropped_datetimes,
+            # Judged from the HTML rather than cursor movement, because a bookmark or floating
+            # picture can be added without moving the cursor; an unusual fragment LibreOffice
+            # drops (e.g. <img> without src) therefore still counts as added.
+            added_content=not html_import.content_adds_nothing(prepped.html),
         )
 
 
@@ -444,6 +453,8 @@ def _insert_at_end(
     recording: bool,
 ) -> write_report.WriteReport:
     """Insert *content* at the end of the document body."""
+    if html_import.content_adds_nothing(content):
+        return write_report.WriteReport(added_content=False)
     open_edge_paragraph(model, "end")
     text = model.getText()
     cursor = text.createTextCursor()
@@ -473,6 +484,8 @@ def _insert_at_beginning(
     recording: bool,
 ) -> write_report.WriteReport:
     """Insert *content* at the beginning of the document body."""
+    if html_import.content_adds_nothing(content):
+        return write_report.WriteReport(added_content=False)
     text = model.getText()
     created = open_edge_paragraph(model, "beginning")
     cursor = text.createTextCursor()
@@ -518,6 +531,7 @@ def _insert_at_selection(
     *,
     recording: bool,
     trim_boundary_breaks: bool,
+    kept_originals: Sequence[Any] = (),
 ) -> write_report.WriteReport:
     """Insert or replace *content* at the resolved text selection or caret."""
     rng, rng_text, cursor = _resolve_selection_range(model, selection)
@@ -549,6 +563,8 @@ def _insert_at_selection(
     # an inset start/end past a one-character paragraph counts as whole-paragraph and the write
     # never reaches a break that _edit_selection's checks excluded.
     rng = without_trailing_break(rng, trim_boundary_breaks=is_block or trim_boundary_breaks)
+    if not recording:
+        image_placeholders.dispose_rebuilt_frames(rng, content, keep=kept_originals)
     cursor = rng_text.createTextCursorByRange(rng.getStart())
     # Inline content (plain text or inline tags, no newline)
     # replaces the selection in place, like typing over it. Otherwise
@@ -579,7 +595,8 @@ def _insert_at_selection(
         start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms or kept_fields is not None else None
         if needs_import:
             # A selection has no old_content that could ask for emphasis to go, so bold,
-            # italic, underline and strikethrough stay unless the new HTML turns them off.
+            # italic, underline, strikethrough, character style and superscript/subscript stay
+            # (new HTML can turn off direct bold, italic, underline and strikethrough, or switch sup/sub).
             with html_import.IsolateInlineImportCursor(
                 model,
                 cursor.getText(),
@@ -663,16 +680,17 @@ def insert_content_at_position(
                 if block_trim
                 else replaced_range
             )
+    placeholders = image_placeholders.keep_placeholder_images(
+        model,
+        content,
+        ctx=ctx,
+        target_range=replaced_range,
+        unshown_frames_range=unshown_range,
+    )
     with (
         UndoStepOrRollback(model, _("WriterAgent: Insert result"), what="this insert"),
         TablesKeptApart(model, content),
-        image_placeholders.keep_placeholder_images(
-            model,
-            content,
-            ctx=ctx,
-            target_range=replaced_range,
-            unshown_frames_range=unshown_range,
-        ) as swapped,
+        placeholders as swapped,
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
         recording = record_changes.is_recording_changes(model)
@@ -688,5 +706,6 @@ def insert_content_at_position(
                 selection,
                 recording=recording,
                 trim_boundary_breaks=block_trim,
+                kept_originals=placeholders.kept_originals,
             )
         raise ToolExecutionError("Unknown position: %s" % position)

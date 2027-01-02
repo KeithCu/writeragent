@@ -385,7 +385,7 @@ LEFT_OUT: dict[str, str] = {
     "research_search_nearby_files": "needs the embeddings setting, and only reads",
     "mail_merge_register_source": "needs a database and changes LibreOffice's settings",
     "mail_merge_run": "needs a database",
-    "calc:math_run_symbolic": "writes where the user is on purpose",
+    "calc:math_run_symbolic": "writes at the selected cell, which holds the user's word here; test_symbolic_tool.py tests the refusal while typing",
 }
 
 _TYPING = ("cursor", "selection")

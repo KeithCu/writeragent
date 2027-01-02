@@ -39,23 +39,16 @@ def _run(events: list[str], *, start_sticky: bool = False) -> tuple[RecordGestur
     return gesture, records
 
 
-def test_short_press_records_once_and_swallows_action() -> None:
-    gesture, records = _run(["press", "release", "action"])
+def test_action_before_release_records_once() -> None:
+    gesture, records = _run(["press", "action", "release"])
     assert records == 1
     assert gesture.sticky is False
     assert gesture.phase == RecordPhase.IDLE
     assert gesture.holding is False
 
 
-def test_action_before_release_records_once() -> None:
-    gesture, records = _run(["press", "action", "release"])
-    assert records == 1
-    assert gesture.sticky is False
-    assert gesture.phase == RecordPhase.IDLE
-
-
 def test_long_press_sets_sticky_and_records_once() -> None:
-    gesture, records = _run(["press", "hold", "release", "action"])
+    gesture, records = _run(["press", "hold", "action", "release"])
     assert records == 1
     assert gesture.sticky is True
     assert gesture.holding is False
@@ -76,7 +69,7 @@ def test_long_press_action_before_timer_records_once(value, value_2, value_3, ex
 
 
 def test_second_hold_does_not_dispatch_again() -> None:
-    _gesture, records = _run(["press", "hold", "hold", "release", "action"])
+    _gesture, records = _run(["press", "hold", "hold", "action", "release"])
     assert records == 1
 
 
@@ -112,7 +105,7 @@ def test_exit_while_idle_sticky_does_not_swallow_the_next_action() -> None:
 
 def test_exit_lock_keeps_the_next_stop_rec_click() -> None:
     """Stop on a settled locked take must not swallow the Stop Rec that sends it."""
-    gesture, _records = _run(["press", "hold", "release", "action", "exit"])
+    gesture, _records = _run(["press", "hold", "action", "release", "exit"])
     assert gesture.sticky is False
     assert gesture.phase == RecordPhase.IDLE
 
@@ -155,6 +148,38 @@ def test_lost_release_lets_the_next_action_through() -> None:
     lost = gesture_lost_release(suppressed)
     assert lost.gesture.phase == RecordPhase.IDLE
     assert gesture_action(lost.gesture).swallowed_action is False
+
+
+def test_release_without_action_does_not_dispatch_or_suppress_next_action() -> None:
+    """A release with no ActionEvent (drag-off, Escape, focus loss) returns to IDLE."""
+    down = gesture_press(RecordGesture(), label_is_record=True).gesture
+    short_step = gesture_release(down)
+    assert short_step.dispatch_record is False
+    assert short_step.cancel_timer is True
+    assert short_step.gesture.phase == RecordPhase.IDLE
+    assert short_step.gesture.sticky is False
+    assert gesture_action(short_step.gesture).swallowed_action is False
+
+    fired = gesture_hold_elapsed(down).gesture
+    long_step = gesture_release(fired)
+    assert long_step.dispatch_record is False
+    assert long_step.cancel_timer is True
+    assert long_step.gesture.phase == RecordPhase.IDLE
+    assert long_step.gesture.sticky is True
+    assert gesture_action(long_step.gesture).swallowed_action is False
+
+
+def test_exit_sticky_while_held_then_release_clears_suppress_action() -> None:
+    """A press ended by exit_sticky and then released with no ActionEvent returns to IDLE."""
+    down = gesture_press(RecordGesture(), label_is_record=True).gesture
+    fired = gesture_hold_elapsed(down).gesture
+    suppressed = exit_sticky(fired)
+    assert suppressed.phase == RecordPhase.SUPPRESS_ACTION
+    released = gesture_release(suppressed)
+    assert released.dispatch_record is False
+    assert released.cancel_timer is True
+    assert released.gesture.phase == RecordPhase.IDLE
+    assert gesture_action(released.gesture).swallowed_action is False
 
 
 def test_press_while_holding_when_not_record_is_noop() -> None:

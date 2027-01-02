@@ -87,7 +87,7 @@ from plugin.framework.vcl_pumping import focus_preserved, process_events_to_idle
 log = logging.getLogger(__name__)
 
 _CELL_LINK_ANCHOR_RE = re.compile(
-    r"""<a\s+[^>]*href\s*=\s*(["'])(?:cell://|writeragent-cell://)([^"']+)\1[^>]*>(.*?)</a>""",
+    r"""<a\s+[^>]*href\s*=\s*(["'])(?:cell://|writeragent-cell://)((?:(?!\1).)+)\1[^>]*>(.*?)</a>""",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -98,7 +98,7 @@ def extract_cell_links_from_html(html: str) -> list[tuple[str, str]]:
         return []
     links: list[tuple[str, str]] = []
     for match in _CELL_LINK_ANCHOR_RE.finditer(html):
-        addr = normalize_cell_address(match.group(2))
+        addr = normalize_cell_address(unescape(match.group(2)))
         label = HTML_TAG_RE.sub("", match.group(3))
         label = unescape(label).strip()
         if addr and label:

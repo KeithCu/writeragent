@@ -244,20 +244,26 @@ def insert_latex_math_dialog(ctx: Any) -> None:
                 return
             log.info("insert_latex_math_dialog: web editor failed to start; opening native dialog")
 
-        # Otherwise, fall back cleanly to native dialog
-        res = show_latex_input_dialog(
-            ctx, initial_text=last_latex, initial_display=last_display, update=bool(target_name)
-        )
-        if res is None:
-            return  # Cancelled
+        # Native dialog closes before convert/insert. Reopen it with the typed
+        # formula and display-block choice when that step fails, so the text is
+        # still there to edit. Cancel still returns without inserting.
+        while True:
+            res = show_latex_input_dialog(
+                ctx, initial_text=last_latex, initial_display=last_display, update=bool(target_name)
+            )
+            if res is None:
+                return  # Cancelled
 
-        latex, display_block = res
-        if not latex:
-            return  # Empty, do nothing
+            latex, display_block = res
+            if not latex:
+                return  # Empty, do nothing
 
-        ok, status = _apply_latex_to_writer(ctx, doc, latex, display_block, target_name)
-        if not ok:
+            ok, status = _apply_latex_to_writer(ctx, doc, latex, display_block, target_name)
+            if ok:
+                return
             msgbox(ctx, _("LaTeX Conversion Error"), status)
+            last_latex = latex
+            last_display = display_block
 
     except Exception:
         log.exception("insert_latex_math_dialog failed")

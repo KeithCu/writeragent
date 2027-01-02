@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any
+from typing import Any, Callable
 
 import uno
 import unohelper
@@ -34,6 +34,7 @@ from plugin.doc.text_helpers import (
     direct_para_values,
     is_text_table,
     iter_elements,
+    iter_portions,
     iter_xtext_paragraphs,
 )
 from plugin.framework.errors import CalcError, ToolExecutionError, WriterAgentException, best_effort, reraise_if_disposed
@@ -44,7 +45,7 @@ from plugin.framework.scratch_writer import (
     load_scratch_document,
 )
 from plugin.framework.thread_guard import unwrap_uno
-from plugin.framework.uno_context import get_desktop, get_service_manager, uno_same
+from plugin.framework.uno_context import get_desktop, get_service_manager, supports_service, uno_same
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import EMPTY, FORMULA, TEXT, VALUE, PreserveCalcView, merged_areas
 from plugin.calc.manipulator import (
@@ -72,6 +73,8 @@ _GUARD_TEXT = "x"
 _PASTE_MARKER = "\ue000wa-paste\ue000"
 _PARAGRAPH_BREAK = 0  # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK
 _LINE_BREAK = 1  # com.sun.star.text.ControlCharacter.LINE_BREAK
+_TEXT_CONTENT_SERVICE = "com.sun.star.text.TextContent"
+_TEXT_FRAME_SERVICE = "com.sun.star.text.TextFrame"
 _RTF_MIME_TYPES = ("text/rtf", "text/richtext")
 # RtfAttributeOutput::FontAlternateName (sw/source/filter/ww8/rtfattributeoutput.cxx)
 # writes {\*\falt <alt>} in the font table; SvxRTFParser (editeng/source/rtf/svxrtf.cxx)
@@ -267,14 +270,79 @@ class _CleanRtfTransferable(unohelper.Base, XTransferable):  # type: ignore[misc
         return any(f.MimeType == aFlavor.MimeType for f in self._flavors)
 
 
+def _table_frames(para: Any) -> list[list[Any]]:
+    """Element lists of TextFrames anchored to *para* that contain a table.
+
+    ``SwHTMLParser`` sets ``bForceFrame`` in ``SwHTMLParser::BuildTableCell``
+    (``sw/source/filter/html/htmltab.cxx:3297``) for left- or right-aligned
+    tables, wrapping them in a ``TextFrame`` so body and cell enumerations yield
+    only the anchor paragraph.
+    """
+    anchored = list(iter_elements(para.createContentEnumeration(_TEXT_CONTENT_SERVICE)))
+    for portion, kind in iter_portions(para.createEnumeration()):
+        if kind == "Frame":
+            anchored.extend(iter_elements(portion.createContentEnumeration(_TEXT_CONTENT_SERVICE)))
+    frames: list[list[Any]] = []
+    for obj in anchored:
+        if not supports_service(obj, _TEXT_FRAME_SERVICE):
+            continue
+        els = list(iter_elements(obj.getText().createEnumeration()))
+        if any(is_text_table(el) for el in els):
+            frames.append(els)
+    return frames
+
+
 def _top_level_elements(temp_doc: Any) -> list[Any]:
     """Top-level paragraphs and tables in *temp_doc* after the guard paragraph."""
     elements = list(iter_elements(temp_doc.getText().createEnumeration()))[1:]
     # Strip trailing empty paragraphs (e.g. after <b>ok</b>) so the footprint does
-    # not spill into a locked row below the anchor on a protected sheet.
-    while elements and not is_text_table(elements[-1]) and not elements[-1].getString():
+    # not spill into a locked row below the anchor on a protected sheet. Keep one
+    # that anchors a floating table.
+    while (
+        elements
+        and not is_text_table(elements[-1])
+        and not elements[-1].getString()
+        and not _table_frames(elements[-1])
+    ):
         elements.pop()
     return elements
+
+
+def _table_column_edges(table: Any) -> set[int]:
+    """Distinct cell-separator positions across every row of *table*.
+
+    Calc builds one column per distinct right cell edge rather than the widest
+    single row's cell count (``ScRTFParser::NewCellRow`` inserts each
+    ``\\cellx`` into ``aColTwips`` and ``ScRTFParser::ColAdjust`` turns those
+    edges into columns, ``sc/source/filter/rtf/rtfparse.cxx``).
+    """
+    edges: set[int] = set()
+    row_set = table.getRows()
+    # SwXTableColumns::getCount returns only the first row's box count
+    # (sw/source/core/unocore/unotbl.cxx), so read every row's separators.
+    for r_idx in range(int(row_set.getCount())):
+        seps = row_set.getByIndex(r_idx).getPropertyValue("TableColumnSeparators")
+        if seps:
+            edges.update(int(sep.Position) for sep in seps)
+    return edges
+
+
+def _cells_frame_footprint(table: Any) -> tuple[int, int]:
+    """``(cols, rows)`` added by floating tables anchored inside *table*'s cells."""
+    cols = 1
+    rows = 0
+    for name in table.getCellNames():
+        for cel in iter_elements(table.getCellByName(name).createEnumeration()):
+            if is_text_table(cel):
+                ft_cols, ft_rows = _cells_frame_footprint(cel)
+                cols = max(cols, ft_cols)
+                rows += ft_rows
+                continue
+            for frame_els in _table_frames(cel):
+                ft_cols, ft_rows = _elements_footprint(frame_els)
+                cols = max(cols, ft_cols)
+                rows += ft_rows
+    return cols, rows
 
 
 def _cell_row_breaks(cell: Any) -> int:
@@ -297,38 +365,73 @@ def _nested_table_rows(table: Any) -> int:
     )
 
 
-def _paste_footprint(elements: list[Any]) -> tuple[int, int]:
-    """Estimate ``(cols, rows)`` that pasting *elements* into Calc touches.
+def _needs_trailing_break(elements: list[Any]) -> bool:
+    """True when a paste selection would hold only empty anchor paragraphs.
 
-    The estimate drives the array-formula check, the locked-cell check and the
-    unmerge range. A nested table expands into extra rows when it is the first
-    content of the outer table's first cell and the previous top-level element
-    is not a table.
+    Writer treats a selection from an empty anchor paragraph to the start of
+    the following empty paragraph as a Backspace/Delete range and omits the
+    frame from the copy (``IsNotBackspaceHeuristic``,
+    ``sw/source/core/undo/undobj.cxx:1676``; called by
+    ``IsSelectFrameAnchoredAtPara``, ``undobj.cxx:1731``, from
+    ``DocumentContentOperationsManager::CopyFlyInFlyImpl``,
+    ``sw/source/core/doc/DocumentContentOperationsManager.cxx:4101``).
     """
+    return bool(elements) and all(not is_text_table(el) and not el.getString() for el in elements)
+
+
+def _elements_footprint(elements: list[Any], *, top_level: bool = False) -> tuple[int, int]:
+    """Estimate ``(cols, rows)`` occupied by *elements* (top-level body or inside a frame)."""
     cols = 1
     rows = 0
+    run_edges: set[int] = set()
+    run_width: Any = None
     for index, el in enumerate(elements):
         if is_text_table(el):
-            # Writer RTF starts a leading table one row below the anchor.
-            if index == 0:
+            # Writer RTF starts a leading top-level table one row below the anchor.
+            if top_level and index == 0:
                 rows += 1
             rows += int(el.getRows().getCount())
+            table_width = el.getPropertyValue("Width")
+            edges = _table_column_edges(el)
+            # Back-to-back tables with the same width share aColTwips until a
+            # paragraph ends the run (ScRTFParser::ColAdjust, rtfparse.cxx).
+            run_edges = run_edges | edges if run_width is not None and table_width == run_width else edges
+            run_width = table_width
+            cols = max(cols, len(run_edges) + 1)
             first_cell = el.getCellByName(el.getCellNames()[0])
             first_els = list(iter_elements(first_cell.createEnumeration()))
             prev_is_table = index > 0 and is_text_table(elements[index - 1])
-            # Nested rows expand only from the first cell, and only when that
-            # cell starts with a table and this table does not follow another.
+            # Inline nested rows expand only from the first cell, and only when
+            # that cell starts with a table and this table does not follow another.
             if first_els and is_text_table(first_els[0]) and not prev_is_table:
                 rows += _cell_row_breaks(first_cell)
-            row_set = el.getRows()
-            row_count = int(row_set.getCount())
-            # SwXTableColumns::getCount returns only the first row's box count
-            # (sw/source/core/unocore/unotbl.cxx), so widen using every row's separators.
-            for r_idx in range(row_count):
-                seps = row_set.getByIndex(r_idx).getPropertyValue("TableColumnSeparators")
-                cols = max(cols, (len(seps) if seps else 0) + 1)
+            ft_cols, ft_rows = _cells_frame_footprint(el)
+            cols = max(cols, ft_cols)
+            rows += ft_rows
         else:
+            run_width = None
+            for frame_els in _table_frames(el):
+                ft_cols, ft_rows = _elements_footprint(frame_els)
+                cols = max(cols, ft_cols)
+                rows += ft_rows
             rows += 1
+    return cols, rows
+
+
+def _paste_footprint(elements: list[Any]) -> tuple[int, int]:
+    """Estimate ``(cols, rows)`` that pasting *elements* into Calc touches.
+
+    The estimate drives the array-formula check, the locked-cell check, the
+    unmerge range, and where OCR output is placed so an under-count cannot
+    overwrite nearby cells. A nested table expands into extra rows when it is
+    the first content of the outer table's first cell and the previous top-level
+    element is not a table. Floating tables inside ``TextFrame``s are emitted as
+    standalone RTF tables wherever they are anchored, so every element in the
+    frame counts (without a leading-table blank row).
+    """
+    cols, rows = _elements_footprint(elements, top_level=True)
+    if _needs_trailing_break(elements):
+        rows += 1
     return cols, max(1, rows)
 
 
@@ -564,31 +667,15 @@ def _release_clipboard_if_holds(uno_ctx: Any, transferable: Any) -> None:
     best_effort(_release, "release clipboard after rich HTML paste")
 
 
-def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) -> str:
-    """Replace one cell's content with rich text parsed from *html*.
-
-    *cell_address* may include a sheet prefix (resolved via CalcBridge).
-
-    *uno_ctx* is the UNO component context (e.g. ``ToolContext.ctx``).
-
-    Imports HTML using the same StarWriter HTML filter as Writer, then writes
-    paragraphs into the target cells or pastes a table. Images and embedded
-    objects are not supported.
-
-    Returns the cell's prior content (formula text when it held a formula,
-    otherwise its display string; ``""`` when empty).
-    """
+def _insert_html_rich(
+    doc: Any,
+    uno_ctx: Any,
+    html: str,
+    resolve_anchor: Callable[[int], str],
+) -> str:
+    """Import *html* into a hidden Writer, resolve the anchor from its column width, and insert it."""
     if not (html or "").strip():
         raise ToolExecutionError("HTML content is empty")
-
-    # Cell addresses use the bridge so sheet prefixes resolve (same as other cell tools).
-    cell = CalcBridge(doc).get_cell_by_address(cell_address.strip())
-    # Check the anchor before importing HTML; protected sheets also check the paste footprint below.
-    check_editable(doc, cell_range=cell)
-    replaced = cell.getFormula() if cell.getType() == FORMULA else cell.getString()
-    look = _look_of(cell)
-    kept = direct_para_values(cell, _CELL_PROPS)
-    other_cells_look = _look_of(doc.getStyleFamilies().getByName("CellStyles").getByName("Default"))
 
     content = normalize_character_references(html)
     prepared = html_import.ensure_html_linebreaks(content)
@@ -606,10 +693,20 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         text.insertControlCharacter(cursor, _PARAGRAPH_BREAK, False)
         step = "insert HTML into hidden Writer"
         html_import.insert_html_fragment_at_cursor(cursor, prepared, wrap=False, advance=True)
-        step = "apply cell look"
-        _apply_cell_look(temp_doc, look, other_cells_look)
         step = "measure paste footprint"
         elements = _top_level_elements(temp_doc)
+        cols, rows = _paste_footprint(elements)
+        step = "resolve anchor"
+        # Cell addresses use the bridge so sheet prefixes resolve (same as other cell tools).
+        cell = CalcBridge(doc).get_cell_by_address(resolve_anchor(cols).strip())
+        # Check the anchor before editing; protected sheets also check the paste footprint below.
+        check_editable(doc, cell_range=cell)
+        replaced = cell.getFormula() if cell.getType() == FORMULA else cell.getString()
+        look = _look_of(cell)
+        kept = direct_para_values(cell, _CELL_PROPS)
+        other_cells_look = _look_of(doc.getStyleFamilies().getByName("CellStyles").getByName("Default"))
+        step = "apply cell look"
+        _apply_cell_look(temp_doc, look, other_cells_look)
         sheet = cell.getSpreadsheet()
         addr = cell.getCellAddress()
         max_col = int(sheet.getColumns().getCount()) - 1
@@ -619,7 +716,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         arrays = CellManipulator(CalcBridge(doc))
         if (
             direct_elements
-            and all(not is_text_table(el) for el in direct_elements)
+            and all(not is_text_table(el) and not _table_frames(el) for el in direct_elements)
             and _direct_write_allowed(sheet, addr, direct_elements, is_protected)
         ):
             # A one-cell write replaces that cell, including a one-cell array.
@@ -640,8 +737,6 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                     wanted = look if row_offset == 0 else other_cells_look
                     _write_paragraph_into_cell(doc, uno_ctx, target_cell, para, wanted)
             return replaced
-
-        cols, rows = _paste_footprint(elements)
         end_col = min(addr.Column + cols - 1, max_col)
         end_row = min(addr.Row + rows - 1, max_row)
         # Refuse before clearing the anchor or calling insertTransferable.
@@ -671,6 +766,10 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         # it locks the cells it writes, so the re-merge would be refused anyway.
         merged = [] if is_protected else list(merged_areas(sheet, addr.Column, addr.Row, end_col, end_row))
 
+        if _needs_trailing_break(elements):
+            end = text.createTextCursor()
+            end.gotoEnd(False)
+            text.insertControlCharacter(end, _PARAGRAPH_BREAK, False)
         # Hidden Writer docs must not use getViewCursor() — it can crash the
         # process (no real view). Select after the guard paragraph with a text
         # cursor and XSelectionSupplier.select, then getTransferable().
@@ -739,3 +838,27 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         if temp_doc is not None:
             _idle_writers.append(temp_doc)
     return replaced
+
+
+def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) -> str:
+    """Replace one cell's content with rich text parsed from *html*.
+
+    *cell_address* may include a sheet prefix (resolved via CalcBridge).
+
+    *uno_ctx* is the UNO component context (e.g. ``ToolContext.ctx``).
+
+    Imports HTML using the same StarWriter HTML filter as Writer, then writes
+    paragraphs into the target cells or pastes a table. Images and embedded
+    objects are not supported.
+
+    Returns the cell's prior content (formula text when it held a formula,
+    otherwise its display string; ``""`` when empty).
+    """
+    return _insert_html_rich(doc, uno_ctx, html, lambda _cols: cell_address)
+
+
+def insert_html_at_measured_anchor(
+    doc: Any, uno_ctx: Any, html: str, resolve_anchor: Callable[[int], str]
+) -> str:
+    """Import *html*, pass its measured column width to *resolve_anchor*, and insert at the returned cell."""
+    return _insert_html_rich(doc, uno_ctx, html, resolve_anchor)

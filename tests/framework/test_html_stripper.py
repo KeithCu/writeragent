@@ -426,3 +426,38 @@ def test_streaming_stripper_and_markup_detection_handle_long_quoted_values():
     emitted = stripper.feed(f'He said <b "{"z" * 300} <p>next</p>')
     assert emitted.startswith('He said <b "')
     assert "next" in emitted + stripper.finalize()
+
+
+def test_html_comments_with_markup_stay_whole():
+    from plugin.framework.html_stripper import (
+        escape_prose_angle_brackets,
+        html_to_search_text,
+        strip_html_comments_and_raw_bodies,
+    )
+
+    samples = [
+        "<!-- <br> -->",
+        "Hello <!-- <br> --> world",
+        "Hello <!-- don't <br> > --> world",
+        "<!---->",
+        f"<!-- {'x' * 300} <br> -->ok",
+    ]
+    for sample in samples:
+        assert escape_prose_angle_brackets(sample) == sample
+    assert escape_prose_angle_brackets("<!-- unclosed <br>") == "&lt;!-- unclosed <br>"
+    assert html_to_search_text("Hello <!-- <br> --> world") == "Hello world"
+    assert strip_html_comments_and_raw_bodies("<!-- <br> -->") == ""
+    assert strip_html_comments_and_raw_bodies("<!-- <script> -->Hello") == "Hello"
+    assert strip_html_comments_and_raw_bodies("<script>'<!--'</script>Hello") == "<script></script>Hello"
+    assert strip_html_comments_and_raw_bodies("<style>p{color:red}</style>") == "<style></style>"
+    assert strip_html_comments_and_raw_bodies("  <!-- c -->  ") == "    "
+    assert strip_html_comments_and_raw_bodies("<!--> Hello <!-- x -->") == " Hello "
+    assert text_has_real_html_tag("<!-- don't -->") is True
+    assert text_has_real_html_tag("Hello <!-- x <b>bold</b>") is True
+    assert text_has_real_html_tag("Use a <!--> b <i>it</i>") is True
+    assert text_has_real_html_tag('He typed <" and <b>left</b>') is True
+    assert text_has_real_html_tag("a <' b <b>bold</b>") is True
+    s = StreamingHTMLStripper()
+    emitted = [s.feed(part) for part in ("Start <!-- ", "x" * 300, " end.")]
+    assert "".join(emitted) == "Start <!-- " + "x" * 300 + " end."
+    assert s.finalize() == ""

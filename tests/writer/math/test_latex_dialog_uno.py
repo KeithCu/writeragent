@@ -39,7 +39,7 @@ def test_insert_latex_math_dialog_success(ctx: Any, doc: Any) -> None:
     latex_input = r"a^2 + b^2 = c^2"
     with patch("plugin.writer.math.latex_dialog.get_active_document", return_value=doc), \
          patch("plugin.writer.math.latex_dialog.monaco_editor_available", return_value=(None, False)), \
-         patch("plugin.writer.math.latex_dialog.show_latex_input_dialog", return_value=(latex_input, True)):
+         patch("plugin.writer.math.latex_dialog.show_latex_input_dialog", side_effect=[(latex_input, True), None]):
         # Call the dialog insertion entry point
         insert_latex_math_dialog(ctx)
 
@@ -172,7 +172,7 @@ def test_insert_latex_dialog_update_path_does_not_add_embed(ctx: Any, doc: Any) 
     with patch("plugin.writer.math.latex_dialog.get_active_document", return_value=doc), \
          patch("plugin.writer.math.latex_dialog.monaco_editor_available", return_value=(None, False)), \
          patch("plugin.writer.math.math_mml_export.selected_math_embeds", return_value=[embed]), \
-         patch("plugin.writer.math.latex_dialog.show_latex_input_dialog", return_value=(latex_input, False)):
+         patch("plugin.writer.math.latex_dialog.show_latex_input_dialog", side_effect=[(latex_input, False), None]):
         insert_latex_math_dialog(ctx)
 
     assert _embed_count(doc) == 1
@@ -228,7 +228,7 @@ def test_update_formula_with_display_block_leaves_config_unchanged(ctx: Any, doc
     with patch("plugin.writer.math.latex_dialog.get_active_document", return_value=doc), \
          patch("plugin.writer.math.latex_dialog.monaco_editor_available", return_value=(None, False)), \
          patch("plugin.writer.math.math_mml_export.selected_math_embeds", return_value=[embed]), \
-         patch("plugin.writer.math.latex_dialog.show_latex_input_dialog", return_value=(r"x + y", True)):
+         patch("plugin.writer.math.latex_dialog.show_latex_input_dialog", side_effect=[(r"x + y", True), None]):
         insert_latex_math_dialog(ctx)
 
     assert _embed_count(doc) == 1

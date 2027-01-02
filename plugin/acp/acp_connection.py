@@ -187,7 +187,6 @@ class ACPConnection:
         self._lock = threading.Lock()
         self._request_id = 0
         self._pending: dict[Any, _Pending] = {}
-        self._reader_thread: BackgroundHandle | None = None
         self._stderr_drain: StderrTail | None = None
         self._running = False
         # Set when the writer runs a stop item. A later enqueue must not
@@ -227,7 +226,7 @@ class ACPConnection:
         # One thread owns stdin for the life of the child. Request writes,
         # notifications, and the kill all go through it.
         self._ensure_writer()
-        self._reader_thread = run_in_background(self._reader_loop, name="acp-reader", dedicated=True)
+        run_in_background(self._reader_loop, name="acp-reader", dedicated=True)
 
     def _wake_pending(self, message: str) -> None:
         """Fail in-flight ``send_request`` calls that have no response yet.

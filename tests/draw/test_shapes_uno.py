@@ -21,6 +21,7 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, 
 from plugin.doc.compound_undo import UndoLock, undo_titles
 from plugin.doc.text_helpers import iter_elements, iter_portions
 from plugin.doc.undo import Undo
+from plugin.draw import shapes as shapes_module
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.pages import AddSlide
 from plugin.draw.tables import insert_draw_table
@@ -1381,7 +1382,13 @@ def test_new_connector_has_its_size_uno(ctx):
         with TestingFactory.native_doc(ctx, doc_type=doc_type) as doc:
             tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
             page = DrawBridge(doc).get_pages().getByIndex(0)
-            for name, width, height in (("Down", 4000, 1000), ("Back", -2000, -1000)):
+            for name, width, height in (
+                ("Down", 4000, 1000),
+                ("Back", -2000, -1000),
+                ("Horiz", 4000, 0),
+                ("Vert", 0, 2500),
+                ("NegHoriz", -4000, 0),
+            ):
                 res = UpsertShape().execute(
                     tctx, action="create", shape_type="connector", name=name, page=0, x=5000, y=5000, width=width, height=height
                 )
@@ -1481,6 +1488,58 @@ def test_shape_connect_arrowhead_uno(ctx, doc):
     conn_node = tree[res_conn["index"]]
     assert conn_node["style"]["LineEndName"] == "Arrow"
     assert "LineStartName" not in conn_node["style"]
+
+
+@native_test
+@with_native_doc("draw")
+def test_shape_create_diagram_glue_sides_uno(ctx, doc):
+    from plugin.draw.tree import build_shape_tree
+    from plugin.framework.tool import prepare_tool_call
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    tool = CreateDiagram()
+
+    bad = prepare_tool_call(
+        tool,
+        tctx,
+        "shape_create_diagram",
+        {
+            "layout": "horizontal_flow",
+            "nodes": [{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
+            "connections": [{"from": "a", "to": "b", "start_side": "bogus"}],
+        },
+    )
+    assert bad.error is None
+    res_bad = tool.execute(tctx, **bad.kwargs)
+    assert res_bad.get("status") == "error" and res_bad.get("code") == "INVALID_PARAM", res_bad
+    assert page.getCount() == 0
+
+    prep = prepare_tool_call(
+        tool,
+        tctx,
+        "shape_create_diagram",
+        {
+            "layout": "horizontal_flow",
+            "nodes": [{"id": "a", "text": "A"}, {"id": "b", "text": "B"}, {"id": "c", "text": "C"}],
+            "connections": [
+                {"from": "a", "to": "b", "start_side": "bottom", "end_side": "top"},
+                {"from": "b", "to": "c"},
+            ],
+        },
+    )
+    assert prep.error is None, prep.error
+    out = tool.execute(tctx, **prep.kwargs)
+    assert out.get("status") == "ok", out
+
+    explicit_idx = out["connections"][0]["index"]
+    auto_idx = out["connections"][1]["index"]
+    settled_shape(page, explicit_idx)
+    tree = build_shape_tree(page)
+    assert tree[explicit_idx]["start_side"] == "bottom"
+    assert tree[explicit_idx]["end_side"] == "top"
+    assert "start_side" not in tree[auto_idx]
+    assert "end_side" not in tree[auto_idx]
 
 
 @native_test
@@ -3658,7 +3717,7 @@ def test_shape_delete_then_edit_undo_keeps_deleted_uno(ctx, doc):
     moved = upsert.execute(tctx, action="edit", page=0, name="ToMove", x=9000, y=6000)
     assert moved.get("status") == "ok", moved
 
-    undone = Undo().execute(tctx, steps=1, user_asked=True)
+    undone = Undo().execute(tctx, steps=1, include_user_edits=True)
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
 
     names = [settled_shape(page, i).Name for i in range(page.getCount())]
@@ -4480,6 +4539,105 @@ def test_writer_vertical_connectors_and_page2_anchor_uno(ctx, doc):
             TestingFactory.close_doc(reloaded)
             if os.path.exists(path):
                 os.unlink(path)
+
+
+@native_test
+def test_writer_upsert_vertical_connector_docx_roundtrip_uno(ctx):
+    """Vertical Writer connectors from shape_upsert survive .docx export and keep margin placement across Undo/Redo and moves."""
+
+    def _bound_rects_by_name(target_doc):
+        ctrl = target_doc.getCurrentController()
+        if ctrl is not None:
+            ctrl.getPropertyValue("PageCount")
+        dp = target_doc.getDrawPage()
+        out = {}
+        for i in range(dp.getCount()):
+            s = dp.getByIndex(i)
+            br = s.getPropertyValue("BoundRect")
+            out[str(s.getName())] = (int(br.X), int(br.Y), int(br.Width), int(br.Height))
+        return out
+
+    for origin in ("margin", "page"):
+        with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+            tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+            upsert = UpsertShape()
+            for name, x, height in (("Down", 3000, 2500), ("Up", 5000, -2500)):
+                res = upsert.execute(
+                    tctx,
+                    action="create",
+                    shape_type="connector",
+                    name=name,
+                    page=0,
+                    x=x,
+                    y=5000,
+                    width=0,
+                    height=height,
+                    origin=origin,
+                )
+                assert res["status"] == "ok", f"{origin} {name}: {res!r}"
+
+            live = _bound_rects_by_name(doc)
+            reloaded, path = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+            try:
+                reopened = _bound_rects_by_name(reloaded)
+                for name in ("Down", "Up"):
+                    lx, ly, lw, lh = live[name]
+                    rx, ry, rw, rh = reopened[name]
+                    assert rw < rh, f"{origin} {name} reopened not upright: {reopened[name]} (live {live[name]})"
+                    assert all(abs(got - want) <= 20 for got, want in zip((rx, ry, rw, rh), (lx, ly, lw, lh))), (
+                        f"{origin} {name}: reopened {reopened[name]} != live {live[name]}"
+                    )
+            finally:
+                TestingFactory.close_doc(reloaded)
+                if os.path.exists(path):
+                    os.unlink(path)
+
+            if origin == "margin":
+                dp = doc.getDrawPage()
+                count_before = dp.getCount()
+                up_before = live["Up"]
+                um = doc.getUndoManager()
+                um.undo()
+                assert dp.getCount() == count_before - 1, f"undo did not remove Up: {dp.getCount()} != {count_before - 1}"
+                um.redo()
+                assert dp.getCount() == count_before, f"redo did not restore Up: {dp.getCount()} != {count_before}"
+                up_after = _bound_rects_by_name(doc)["Up"]
+                assert all(abs(got - want) <= 20 for got, want in zip(up_after, up_before)), (
+                    f"redo moved Up: {up_after} != {up_before}"
+                )
+
+                down_before = live["Down"]
+                edit_res = upsert.execute(tctx, action="edit", name="Down", page=0, x=3500, y=5500)
+                assert edit_res["status"] == "ok", edit_res
+                down_after = _bound_rects_by_name(doc)["Down"]
+                expected = (down_before[0] + 500, down_before[1] + 500, down_before[2], down_before[3])
+                assert all(abs(got - want) <= 20 for got, want in zip(down_after, expected)), (
+                    f"edit moved Down unexpectedly: {down_after} != {expected}"
+                )
+
+
+@native_test
+@with_native_doc("writer")
+def test_writer_upright_connector_keeps_margin_position_while_layout_is_pending_uno(ctx, doc):
+    """An upright connector lands where it was asked to even when Writer has not laid it out before the position re-apply."""
+    reapply = shapes_module._try_writer_reapply_position_after_anchor
+
+    def _reapply_before_layout(shape, position, size):
+        # Locked controllers hold the layout back, as a busy LibreOffice does now and then.
+        doc.lockControllers()
+        try:
+            reapply(shape, position, size)
+        finally:
+            doc.unlockControllers()
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    with patch.object(shapes_module, "_try_writer_reapply_position_after_anchor", _reapply_before_layout):
+        res = UpsertShape().execute(
+            tctx, action="create", shape_type="connector", name="Down", page=0, x=3000, y=5000, width=0, height=2500, origin="margin"
+        )
+    assert res["status"] == "ok", res
+    pos = settled_shape(doc.getDrawPage(), res["index"]).getPosition()
+    assert abs(pos.X - 3000) <= 20 and abs(pos.Y - 5000) <= 20, (pos.X, pos.Y)
 
 
 @native_test
@@ -6223,7 +6381,7 @@ def test_impress_text_box_edit_keeps_autogrow_and_undo_uno(ctx, doc):
     assert shape.getPropertyValue("TextAutoGrowHeight") is True
     assert shape.getSize().Height > before_h, f"expected height > {before_h}, got {shape.getSize().Height}"
 
-    undone = Undo().execute(tctx, steps=1, user_asked=True)
+    undone = Undo().execute(tctx, steps=1, include_user_edits=True)
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     assert shape.getString() == "One line"
     assert shape.getSize().Height == before_h, f"expected Undo height {before_h}, got {shape.getSize().Height}"
@@ -6285,7 +6443,7 @@ def test_impress_text_box_edit_undo_keeps_min_height_uno(ctx, doc):
     assert res["status"] == "ok", res
     assert shape.getSize().Height > before_h
 
-    undone = Undo().execute(tctx, steps=1, user_asked=True)
+    undone = Undo().execute(tctx, steps=1, include_user_edits=True)
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     assert shape.getPropertyValue("TextMinimumFrameHeight") == 100
     shape.setString("x")
@@ -6325,7 +6483,7 @@ def test_writer_centered_text_box_edit_undo_position_uno(ctx, doc):
     assert res["status"] == "ok", res
     assert shape.getSize().Height > before_h
 
-    undone = Undo().execute(tctx, steps=1, user_asked=True)
+    undone = Undo().execute(tctx, steps=1, include_user_edits=True)
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     after_pos = shape.getPosition()
     assert (after_pos.X, after_pos.Y) == (before_pos.X, before_pos.Y), (

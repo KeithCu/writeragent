@@ -27,7 +27,18 @@ from tests.edit_checks.writer import (
 )
 from tests.edit_checks.writer_catalog import ACTIONS_BY_NAME
 from tests.edit_checks.writer_types import Allowed
-from tests.writer.roundtrip import CHART_CLSID, SnapshotParts, _SnapshotState, _table, is_range_anchor, visible
+from tests.writer.roundtrip import (
+    CHART_CLSID,
+    SnapshotParts,
+    _SnapshotState,
+    _VISIBLE_PARA,
+    _VISIBLE_TEXT_PARA,
+    _collect_runs,
+    _table,
+    is_range_anchor,
+    visible,
+    visible_elements,
+)
 
 
 def _set_cell_text(snap: dict[str, Any], table_name: str, cell_name: str, text: str) -> None:
@@ -668,3 +679,190 @@ def test_docx_save_compares_frame_and_shape_texts_together() -> None:
         "shapes": ({"text": "Frame line one\nFrame line two"}, {"text": "Wrong shape"}),
     }
     assert writer_save_differences([before, after], saved_init, saved_wrong_shape, ".docx") != []
+
+
+def _page_snap(*, height: int, numbering: int = 4) -> dict[str, Any]:
+    snap = _snap([_para("Page body.")])
+    snap["parts"]["page"]["styles"]["Standard"] = {
+        "LeftMargin": 2000,
+        "Height": height,
+        "NumberingType": numbering,
+        "TextColumns": {"count": 1, "columns": ((5000, 100, 100),), "AutomaticDistance": 200},
+    }
+    return snap
+
+
+def test_save_reports_wrong_page_height_when_open_and_file_both_change() -> None:
+    """A save that changes page height to a different value than the open document is reported."""
+    before = _page_snap(height=29700)
+    after = _page_snap(height=25940)
+    saved_ok = _page_snap(height=25940)
+    saved_wrong = _page_snap(height=26440)
+    saved_rounded = _page_snap(height=25941)
+
+    assert writer_save_differences([before, after], before, saved_ok) == []
+    assert writer_save_differences([before, after], before, saved_ok, ".docx") == []
+    lost = writer_save_differences([before, after], before, before)
+    assert any("Height" in diff for diff in lost)
+    odt_wrong = writer_save_differences([before, after], before, saved_wrong)
+    assert any("Height" in diff for diff in odt_wrong)
+    docx_wrong = writer_save_differences([before, after], before, saved_wrong, ".docx")
+    assert any("Height" in diff for diff in docx_wrong)
+    assert writer_save_differences([before, after], before, saved_rounded) == []
+    assert writer_save_differences([before, after], before, saved_rounded, ".docx") == []
+
+
+def test_save_allows_docx_letter_page_numbering_readback() -> None:
+    """``.docx`` reads letter page numbering back as the ``_N`` forms; ``.odt`` keeps the open values."""
+    before = _page_snap(height=29700, numbering=4)
+    after_upper = _page_snap(height=29700, numbering=0)
+    saved_upper_n = _page_snap(height=29700, numbering=9)
+    after_lower = _page_snap(height=29700, numbering=1)
+    saved_lower_n = _page_snap(height=29700, numbering=10)
+    saved_arabic = _page_snap(height=29700, numbering=4)
+
+    assert writer_save_differences([before, after_upper], before, after_upper) == []
+    assert writer_save_differences([before, after_upper], before, saved_upper_n, ".docx") == []
+    assert writer_save_differences([before, after_lower], before, saved_lower_n, ".docx") == []
+    assert writer_save_differences([before, after_upper], before, saved_upper_n) != []
+    assert writer_save_differences([before, after_upper], before, saved_arabic, ".docx") != []
+
+
+def _page_styles_snap(
+    styles: dict[str, dict[str, Any]],
+    *,
+    first: str = "Standard",
+) -> dict[str, Any]:
+    snap = _page_snap(height=29700)
+    base = snap["parts"]["page"]["styles"]["Standard"]
+    snap["parts"]["page"]["styles"] = {name: {**base, **props} for name, props in styles.items()}
+    snap["parts"]["page"]["first"] = (first, None)
+    snap["first_page_style"] = first
+    return snap
+
+
+def test_save_docx_page_edit_survives_converted_style_rename() -> None:
+    """A ``.docx`` reload may rename an edited page style to ``Converted1``; the new value still counts."""
+    wide = {"Height": 21000}
+    before = _page_styles_snap({"Standard": {}, "Landscape": wide})
+    after = _page_styles_snap({"Standard": {}, "Landscape": {**wide, "LeftMargin": 3000}})
+    saved_init = _page_styles_snap({"Standard": {}, "Converted1": wide})
+    saved_ok = _page_styles_snap({"Standard": {}, "Converted1": {**wide, "LeftMargin": 3000}})
+    assert writer_save_differences([before, after], saved_init, saved_ok, ".docx") == []
+
+
+def test_save_docx_page_edit_reports_wrong_value_after_rename() -> None:
+    """A renamed saved page style that holds the wrong new value is still reported."""
+    wide = {"Height": 21000}
+    before = _page_styles_snap({"Standard": {}, "Landscape": wide})
+    after = _page_styles_snap({"Standard": {}, "Landscape": {**wide, "LeftMargin": 3000}})
+    saved_init = _page_styles_snap({"Standard": {}, "Converted1": wide})
+    saved_wrong = _page_styles_snap({"Standard": {}, "Converted1": {**wide, "LeftMargin": 2500}})
+    diffs = writer_save_differences([before, after], saved_init, saved_wrong, ".docx")
+    assert any("LeftMargin" in diff for diff in diffs)
+
+
+def test_save_docx_page_edit_survives_first_page_role_swap() -> None:
+    """``.docx`` always names the first section ``Standard``, so an edit on ``First Page`` lands there."""
+    before = _page_styles_snap(
+        {"First Page": {"LeftMargin": 1000}, "Standard": {"LeftMargin": 2000}},
+        first="First Page",
+    )
+    after = _page_styles_snap(
+        {"First Page": {"LeftMargin": 0}, "Standard": {"LeftMargin": 2000}},
+        first="First Page",
+    )
+    saved_init = _page_styles_snap({"Standard": {"LeftMargin": 1000}, "Converted1": {"LeftMargin": 2000}})
+    saved_ok = _page_styles_snap({"Standard": {"LeftMargin": 0}, "Converted1": {"LeftMargin": 2000}})
+    assert writer_save_differences([before, after], saved_init, saved_ok, ".docx") == []
+
+
+def test_save_docx_page_edit_survives_when_two_saved_styles_change() -> None:
+    """One open page style used by two sections can come back as ``Standard`` and ``Converted1``."""
+    before = _page_styles_snap({"Standard": {"LeftMargin": 2000}})
+    after = _page_styles_snap({"Standard": {"LeftMargin": 3000}})
+    saved_init = _page_styles_snap({"Standard": {"LeftMargin": 2000}, "Converted1": {"LeftMargin": 2000}})
+    saved_ok = _page_styles_snap({"Standard": {"LeftMargin": 3000}, "Converted1": {"LeftMargin": 3000}})
+    assert writer_save_differences([before, after], saved_init, saved_ok, ".docx") == []
+
+
+def _fake_enum(items: list[Any]) -> Any:
+    it = iter(items)
+    nxt: dict[str, Any] = {"ready": True, "val": None}
+
+    def _has_more() -> bool:
+        if not nxt["ready"]:
+            return nxt["val"] is not None
+        nxt["ready"] = False
+        nxt["val"] = next(it, None)
+        return nxt["val"] is not None
+
+    def _next() -> Any:
+        assert _has_more()
+        val = nxt["val"]
+        nxt["ready"] = True
+        nxt["val"] = None
+        return val
+
+    enum = MagicMock()
+    enum.hasMoreElements.side_effect = _has_more
+    enum.nextElement.side_effect = _next
+    return enum
+
+
+def test_collect_runs_descends_into_all_nested_containers() -> None:
+    def _text_portion(text: str) -> Any:
+        p = MagicMock()
+        p.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else None
+        p.getString.return_value = text
+        p.getPropertyValues.side_effect = lambda names: [None] * len(names)
+        return p
+
+    def _container_portion(kind: str, inner_text: str) -> Any:
+        container = MagicMock()
+        container.createEnumeration.side_effect = lambda: _fake_enum([_text_portion(inner_text)])
+        p = MagicMock()
+        p.getPropertyValue.side_effect = lambda name: kind if name == "TextPortionType" else container
+        return p
+
+    meta_field = MagicMock()
+    meta_field.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.MetadataField"
+    meta_field.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.MetadataField"]
+    # SwXMetaField::getPresentation(false) returns prefix + content + suffix.
+    meta_field.getPresentation.return_value = "meta-field"
+    meta_field.getPropertyValue.side_effect = lambda _name: None
+    meta_field.createEnumeration.side_effect = lambda: _fake_enum([_text_portion("meta-field")])
+    meta_field_portion = MagicMock()
+    meta_field_portion.getPropertyValue.side_effect = lambda name: "TextField" if name == "TextPortionType" else meta_field
+
+    state = _SnapshotState(named_lists=frozenset(), include_direct=False, cell_content=False)
+    with patch("tests.writer.roundtrip._plain", side_effect=lambda v: v):
+        runs = _collect_runs(
+            _fake_enum([
+                _container_portion("ContentControl", "cc"),
+                _container_portion("InContentMetadata", "meta"),
+                meta_field_portion,
+                _text_portion("after"),
+            ]),
+            state,
+        )
+    texts = [run[2] for run in runs if run[0] == "text"]
+    assert texts == ["cc", "meta", "meta-field", "after"]
+    assert not any(run[0] == "TextField" for run in runs)
+    assert ("ContentControl", "", True, None) in runs
+    assert ("ContentControl", "", False, None) in runs
+    assert ("InContentMetadata", "", True, None) in runs
+    assert ("InContentMetadata", "", False, None) in runs
+    assert ("MetadataField", "", True, None) in runs
+    assert ("MetadataField", "", False, None) in runs
+
+    para = {
+        **{name: 0 for name in (*_VISIBLE_PARA, *_VISIBLE_TEXT_PARA)},
+        "text": "ccmeta",
+        "ListLabelString": "",
+        "runs": runs,
+        "anchored": [],
+    }
+    with patch("tests.writer.roundtrip._visible_look", return_value=()):
+        vis_runs = visible_elements([para])[0]["runs"]
+    assert all(run[0] not in ("ContentControl", "InContentMetadata", "MetadataField") for run in vis_runs)

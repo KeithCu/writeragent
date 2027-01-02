@@ -802,6 +802,124 @@ def test_insert_merge_split_keep_other_table_totals_after_rename_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_column_insert_keeps_other_table_total_uno(ctx, doc):
+    """After a column insert, another table's total stays 60 once fields refresh, including Undo."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+
+    doc.getText().setString("Lead\n")
+    src, other = _src_other_after_rename(doc, "SrcCol", "OtherCol")
+    um.clear()
+
+    def _insert():
+        out = ManageTableStructure().execute(tool_ctx, action="insert", axis="column", name="SrcCol", index=0)
+        doc.getTextFields().refresh()
+        return (
+            out,
+            other.getCellByName("A1").getFormula(),
+            other.getCellByName("A1").getString(),
+            [src.getCellByName(n).getString() for n in ("C2", "C3", "C4")],
+        )
+
+    res, formula, value, costs = run_on_vcl_main(ctx, _insert)
+    assert res["status"] == "ok", res
+    assert costs == ["10", "20", "30"], costs
+    assert value == "60", (formula, value)
+
+    def _undo_insert():
+        um.undo()
+        doc.getTextFields().refresh()
+        return other.getCellByName("A1").getFormula(), other.getCellByName("A1").getString()
+
+    undo_formula, undo_value = run_on_vcl_main(ctx, _undo_insert)
+    assert undo_value == "60", (undo_formula, undo_value)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_row_insert_merge_split_keep_other_table_total_uno(ctx, doc):
+    """After a row insert, merge, or split, another table's total stays 60 once fields refresh."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    def _across_row(src_name, other_name):
+        src = insert_named_table(
+            doc,
+            src_name,
+            3,
+            4,
+            {"A2": "q", "B2": "10", "C2": "20", "D2": "30"},
+        )
+        other = insert_named_table(doc, other_name, 1, 1)
+        other.getCellByName("A1").setFormula("sum <%s.B2:D2>" % src_name)
+        doc.getTextFields().refresh()
+        return src, other
+
+    doc.getText().setString("Lead\n")
+    src_row, other_row = _across_row("SrcRowTot", "OtherRowTot")
+
+    def _insert_row():
+        out = ManageTableStructure().execute(tool_ctx, action="insert", axis="row", name="SrcRowTot", index=1)
+        doc.getTextFields().refresh()
+        return (
+            out,
+            other_row.getCellByName("A1").getFormula(),
+            other_row.getCellByName("A1").getString(),
+            [src_row.getCellByName(n).getString() for n in ("B3", "C3", "D3")],
+        )
+
+    res_row, formula_row, value_row, costs_row = run_on_vcl_main(ctx, _insert_row)
+    assert res_row["status"] == "ok", res_row
+    assert costs_row == ["10", "20", "30"], costs_row
+    assert value_row == "60", (formula_row, value_row)
+
+    doc.getText().setString("Lead\n")
+    src_spl, other_spl = _across_row("SrcSplTot", "OtherSplTot")
+
+    def _split_rows():
+        out = TableSplitCell().execute(tool_ctx, name="SrcSplTot", cell="B2", direction="rows", parts=2)
+        doc.getTextFields().refresh()
+        return (
+            out,
+            other_spl.getCellByName("A1").getFormula(),
+            other_spl.getCellByName("A1").getString(),
+            [src_spl.getCellByName(n).getString() for n in ("B2", "C2", "D2")],
+        )
+
+    res_spl, formula_spl, value_spl, costs_spl = run_on_vcl_main(ctx, _split_rows)
+    assert res_spl["status"] == "ok", res_spl
+    assert costs_spl == ["10", "20", "30"], costs_spl
+    assert value_spl == "60", (formula_spl, value_spl)
+
+    doc.getText().setString("Lead\n")
+    src_mrg = insert_named_table(
+        doc,
+        "SrcMrgTot",
+        5,
+        2,
+        {"B2": "10", "B3": "20", "B4": "30"},
+    )
+    other_mrg = insert_named_table(doc, "OtherMrgTot", 1, 1)
+    other_mrg.getCellByName("A1").setFormula("sum <SrcMrgTot.B2:B4>")
+    doc.getTextFields().refresh()
+
+    def _merge():
+        out = TableMergeCells().execute(tool_ctx, name="SrcMrgTot", cell_range="A2:A4")
+        doc.getTextFields().refresh()
+        return (
+            out,
+            other_mrg.getCellByName("A1").getFormula(),
+            other_mrg.getCellByName("A1").getString(),
+            [src_mrg.getCellByName(n).getString() for n in ("B2", "B3", "B4")],
+        )
+
+    res_mrg, formula_mrg, value_mrg, costs_mrg = run_on_vcl_main(ctx, _merge)
+    assert res_mrg["status"] == "ok", res_mrg
+    assert costs_mrg == ["10", "20", "30"], costs_mrg
+    assert value_mrg == "60", (formula_mrg, value_mrg)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_refused_middle_row_delete_keeps_unrelated_word_amounts_uno(ctx, doc):
     """Protect-then-merge refuses a covered-row delete and keeps Word amounts; merge-then-protect lets LibreOffice delete that row."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -884,6 +1002,8 @@ def test_refused_table_edits_name_zeroed_word_totals_uno(ctx):
             ("Merge", lambda: TableMergeCells().execute(tool_ctx, name="Src", cell_range="A1:B1")),
             ("Split", lambda: TableSplitCell().execute(tool_ctx, name="Src", cell="A1", direction="rows", parts=2)),
             ("Delete", lambda: ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name="Src", index=0)),
+            ("InsertRow", lambda: ManageTableStructure().execute_safe(tool_ctx, action="insert", axis="row", name="Src", index=0)),
+            ("InsertCol", lambda: ManageTableStructure().execute_safe(tool_ctx, action="insert", axis="column", name="Src", index=0)),
         )
 
         def _refuse(name, op, native_formula, auto_update):
@@ -898,6 +1018,8 @@ def test_refused_table_edits_name_zeroed_word_totals_uno(ctx):
         for label, op in ops:
             res, shown = run_on_vcl_main(ctx, lambda: _refuse("Plain" + label, op, False, True))
             assert res["status"] == "error" and "now 0" not in res["message"], (label, res)
+            if label.startswith("Insert"):
+                assert res["code"] == "TABLE_BAND_NOT_INSERTED" and "DDE" in res["message"], (label, res)
             assert shown == "$1,500.50", (label, shown)
 
         for label, op in ops:

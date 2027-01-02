@@ -29,7 +29,6 @@ from plugin.ppt_master.pptx_build import ensure_project_pptx, find_project_pptx
 
 log = logging.getLogger(__name__)
 
-SVG_NS = "http://www.w3.org/2000/svg"
 DEFAULT_DIFF_THRESHOLD = 0.12
 DEFAULT_DPI = 150
 

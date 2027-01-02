@@ -45,7 +45,7 @@ def test_editor_shell_stays_dirty_when_edited_during_save(edit_during_save: str)
         """
     )
     assert out["dirty"] is True
-    assert out["sent"][out["sent"].index("save") + 1 :] == [True]
+    assert out["sent"][out["sent"].index("save") + 1 :] == []
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -76,7 +76,7 @@ def test_editor_shell_run_edited_during_run_stays_dirty() -> None:
         """
     )
     assert out["dirty"] is True
-    assert out["sent"][out["sent"].index("run") + 1 :] == [True]
+    assert out["sent"][out["sent"].index("run") + 1 :] == []
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -1724,6 +1724,88 @@ def test_run_stored_then_save_list_in_one_poll_keeps_saved_text() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_delete_error_keeps_newer_selection() -> None:
+    sections = [
+        {"id": "user", "title": "My Scripts", "scripts": {"B": "b0"}},
+        {"id": "document", "title": "This Document", "scripts": {"[Doc] A": "a0"}},
+    ]
+    switch_out = _run_shell_scenario(
+        f"""
+        ctx.confirm = () => true;
+        backend.focus = () => {{}};
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "[Doc] A", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", document_available: true, sections: {json.dumps(sections)}, selected_script_name: "[Doc] A"}});
+        el("btn-delete-script").click();
+        const delReq = lastReq;
+        el("script-select").value = "B";
+        el("script-select").trigger("change");
+        await deliver({{type: "error", reply_to: delReq, message: "Delete failed", session_id: "s1"}});
+        // Save As's attach checkbox reflects currentOrigin; Save itself reads scriptIndex.
+        el("btn-save-as").click();
+        sent.push({{shown: win.waShownScript(), attach: el("new-script-attach-check").checked}});
+        el("btn-new-script-cancel").click();
+        type("b_edit");
+        el("btn-save").click();
+        """,
+        include_scripts_manager=True,
+    )
+    assert {"shown": "B", "attach": False} in switch_out["sent"]
+    assert switch_out["selectValue"] == "B"
+    assert [m for m in switch_out["sent"] if isinstance(m, dict) and m.get("type") == "save_script"] == [
+        {"type": "save_script", "name": "B", "code": "b_edit", "origin": "user", "requested": False}
+    ]
+
+    sections_ab = [{"id": "user", "title": "My Scripts", "scripts": {"A": "a0", "B": "b0"}}]
+    save_as_out = _run_shell_scenario(
+        f"""
+        ctx.confirm = () => true;
+        backend.focus = () => {{}};
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}});
+        el("btn-delete-script").click();
+        const delReq = lastReq;
+        el("btn-save-as").click();
+        el("new-script-name-input").value = "X";
+        el("btn-new-script-create").click();
+        await deliver({{type: "error", reply_to: delReq, message: "Delete failed", session_id: "s1"}});
+        sent.push({{shown: win.waShownScript()}});
+        type("x_edit");
+        el("btn-save").click();
+        """,
+        include_scripts_manager=True,
+    )
+    assert {"shown": "X"} in save_as_out["sent"]
+    saves = [m for m in save_as_out["sent"] if isinstance(m, dict) and m.get("type") == "save_script"]
+    assert saves[-1] == {"type": "save_script", "name": "X", "code": "x_edit", "origin": "user", "requested": False}
+
+    both_fail_out = _run_shell_scenario(
+        f"""
+        ctx.confirm = () => true;
+        backend.focus = () => {{}};
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}});
+        el("btn-delete-script").click();
+        const delReq = lastReq;
+        el("btn-save-as").click();
+        el("new-script-name-input").value = "X";
+        el("btn-new-script-create").click();
+        const saveReq = lastReq;
+        await deliver({{type: "error", reply_to: delReq, message: "Delete failed", session_id: "s1"}});
+        sent.push({{afterDeleteError: win.waShownScript()}});
+        await deliver({{type: "error", reply_to: saveReq, message: "Save failed", session_id: "s1"}});
+        sent.push({{afterSaveAsError: win.waShownScript()}});
+        type("edit");
+        el("btn-save").click();
+        """,
+        include_scripts_manager=True,
+    )
+    assert {"afterDeleteError": "X"} in both_fail_out["sent"]
+    assert {"afterSaveAsError": "A"} in both_fail_out["sent"]
+    both_fail_saves = [m for m in both_fail_out["sent"] if isinstance(m, dict) and m.get("type") == "save_script"]
+    assert both_fail_saves[-1] == {"type": "save_script", "name": "A", "code": "edit", "origin": "user", "requested": False}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_delete_error_then_list_in_one_poll_keeps_shown_script() -> None:
     sections_ab = [{"id": "user", "title": "My Scripts", "scripts": {"A": "a0", "B": "b0"}}]
     out = _run_shell_scenario(
@@ -1770,3 +1852,91 @@ def test_save_as_during_delete_keeps_new_name_across_older_list() -> None:
     assert {"shown_after_old_list": "X"} in out["sent"]
     saves = [m for m in out["sent"] if isinstance(m, dict) and m.get("type") == "save_script"]
     assert saves[-1] == {"type": "save_script", "name": "X", "code": "x_more", "origin": "user", "requested": False}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_earlier_save_reply_does_not_clear_dirty_or_unlock() -> None:
+    out = _run_shell_scenario(
+        """
+        win.pywebview.api.notify_save = (code, _plain, _binding, _action, _sid, _mode, _target, _name, req) => {
+          sent.push({type: "save", code, req});
+        };
+        await deliver({type: "load", mode: "calc_cell", code: "a", session_id: "s"});
+        type("ab");
+        el("btn-save").click();
+        type("abc");
+        await deliver({type: "request_save", session_id: "s"});
+        const req1 = sent.find((m) => typeof m === "object" && m.type === "save").req;
+        const req2 = sent.filter((m) => typeof m === "object" && m.type === "save")[1].req;
+        await deliver({type: "saved", session_id: "s", reply_to: req1});
+        snap("after_first_reply");
+        await deliver({type: "error", session_id: "s", reply_to: req2, message: "failed"});
+        snap("after_second_error");
+        """
+    )
+    assert out["snaps"]["after_first_reply"]["readOnly"] is True
+    assert out["dirty"] is True
+    assert out["snaps"]["after_second_error"]["readOnly"] is False
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_notify_dirty_carries_increasing_seq() -> None:
+    out = _run_shell_scenario(
+        """
+        win.pywebview.api.notify_dirty = (dirty, _sid, _mode, _target, seq) => {
+          sent.push({dirty, seq});
+        };
+        await deliver({type: "load", mode: "calc_cell", code: "a", session_id: "s"});
+        type("ab");
+        el("btn-save").click();
+        await deliver({type: "saved", session_id: "s"});
+        type("abc");
+        """
+    )
+    dirty_events = [m for m in out["sent"] if isinstance(m, dict) and "seq" in m]
+    assert dirty_events == [{"dirty": True, "seq": 1}, {"dirty": False, "seq": 2}, {"dirty": True, "seq": 3}]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_shell_save_error_does_not_collide_with_save_as_request_id() -> None:
+    out = _run_shell_scenario(
+        """
+        backend.focus = () => {};
+        win.pywebview.api.notify_dirty = (dirty) => sent.push({type: "dirty", dirty});
+        win.pywebview.api.notify_save_script = (code, _sid, _mode, _target, name, req) => {
+          sent.push({type: "shell_save", name, req});
+        };
+        win.pywebview.api.save_script = (name, code, origin, requested, _sid, request) => {
+          lastReq = request;
+          sent.push({type: "save_script", name, code, request});
+        };
+        await deliver({type: "load", mode: "run_script", code: "", selected_script_name: "", session_id: "s1"});
+        await deliver({type: "scripts_list", session_id: "s1", sections: [], selected_script_name: ""});
+        type("mine");
+        el("btn-save").click();
+        el("btn-save-as").click();
+        el("new-script-name-input").value = "X";
+        el("btn-new-script-create").click();
+        const shellReq = sent.find((m) => m.type === "shell_save").req;
+        await deliver({type: "error", session_id: "s1", action: "save", reply_to: shellReq, message: "No script is selected."});
+        sent.push({type: "after_error", shown: win.waShownScript()});
+        await deliver({
+          type: "scripts_list",
+          session_id: "s1",
+          reply_to: lastReq,
+          sections: [{"id": "user", "title": "My Scripts", "scripts": {"X": "mine"}}],
+          selected_script_name: "X",
+          status_ok_text: "Saved",
+        });
+        sent.push({type: "after_list", value: win.editor.getValue(), shown: win.waShownScript(), dirty: win.waEditorUi.isDirty()});
+        """,
+        include_scripts_manager=True,
+    )
+    dicts = [m for m in out["sent"] if isinstance(m, dict)]
+    shell_save = next(m for m in dicts if m.get("type") == "shell_save")
+    save_as = next(m for m in dicts if m.get("type") == "save_script")
+    after_error = next(m for m in dicts if m.get("type") == "after_error")
+    after_list = next(m for m in dicts if m.get("type") == "after_list")
+    assert shell_save["req"] != save_as["request"]
+    assert after_error == {"type": "after_error", "shown": "X"}
+    assert after_list == {"type": "after_list", "value": "mine", "shown": "X", "dirty": False}

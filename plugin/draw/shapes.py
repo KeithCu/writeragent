@@ -67,6 +67,7 @@ from .tree import (
     custom_shape_geometry,
     ensure_shape_name,
     find_shape_on_page,
+    GLUE_SIDES,
     is_group,
     is_index_ref,
     iter_children,
@@ -221,10 +222,16 @@ def _try_writer_at_page_shape_finalize(shape: Any, page_idx: int = 0, relation: 
 
 
 def _try_writer_reapply_position_after_anchor(shape: Any, position: Any, size: Any) -> None:
-    """Writer: setting ``AnchorPageNo`` / orient can reset placement; re-apply ``Position``/``Size``."""
+    """Writer: setting ``AnchorPageNo`` / orient can reset placement; re-apply ``Size``, then ``Position``.
+
+    The position goes last because ``setSize`` can move an upright connector whose layout is still
+    pending: ``SvxShape::setSize`` (``svx/source/unodraw/unoshape.cxx``) resizes the logic rect, which
+    can lie a page margin away from the drawn track, and ``SwDrawContact::Changed_``
+    (``sw/source/core/draw/dcontact.cxx``) adds that shift to the stored position.
+    """
     def _apply() -> None:
-        shape.setPosition(position)
         shape.setSize(size)
+        shape.setPosition(position)
     if uno_write(_apply):
         log.debug("shape_upsert writer_reapply_pos: pos=(%s,%s) size=(%sx%s)", position.X, position.Y, size.Width, size.Height)
     else:
@@ -803,14 +810,19 @@ def _is_valid_size(size: Any, shape_type: str | None = None) -> bool:
 
     A ``LineShape`` may have one zero side (horizontal or vertical) and
     may have negative width or height (applied via ``PolyPolygon`` after
-    insertion so direction is preserved in all apps). Other shapes need
+    insertion so direction is preserved in all apps). A ``ConnectorShape``
+    may also have one zero side (horizontal or vertical). Other shapes need
     both sides positive. Both sides zero is always invalid.
     """
     width = size.Width
     height = size.Height
     if width == 0 and height == 0:
         return False
-    return _is_point_shape(shape_type) or (width > 0 and height > 0)
+    if _is_point_shape(shape_type):
+        return True
+    if shape_type and shape_type.endswith("ConnectorShape"):
+        return width >= 0 and height >= 0
+    return width > 0 and height > 0
 
 
 def create_shape(doc: Any, page: Any, shape_type: str, position: Any, size: Any, custom_shape_type: str | None = None, *, writer: bool) -> Any:
@@ -1458,6 +1470,11 @@ _ARROWHEAD_PROPERTIES: dict[str, Any] = {
     },
 }
 
+_GLUE_SIDE_PROPERTIES: dict[str, Any] = {
+    "start_side": {"type": "string", "enum": list(GLUE_SIDES), "description": "StartGluePointIndex side. Omit to auto-route."},
+    "end_side": {"type": "string", "enum": list(GLUE_SIDES), "description": "EndGluePointIndex side. Omit to auto-route."},
+}
+
 
 class UpsertShape(_AnyDocumentShapeTool):
     name: str | None = "shape_upsert"
@@ -2010,6 +2027,17 @@ def _run_upsert_shape(
                 # (SdXMLConnectorShapeContext::startFastElement, xmloff/source/draw/ximpshap.cxx).
                 shape.setPropertyValue("StartPosition", Point(kwargs["x"], kwargs["y"]))
                 shape.setPropertyValue("EndPosition", Point(kwargs["x"] + kwargs["width"], kwargs["y"] + kwargs["height"]))
+                if writer:
+                    # Switch upright connectors to LINE and write their track back before
+                    # _apply_shape_properties so .docx export keeps them vertical while the final
+                    # position re-apply preserves origin='margin' (see _sync_writer_connector).
+                    shape.getPropertyValue("BoundRect")
+                    if _runs_upright(shape):
+                        shape.setPropertyValue("EdgeKind", _drawing_enum("ConnectorType", "LINE"))
+                        shape.getPropertyValue("BoundRect")
+                        poly = shape.getPropertyValue("PolyPolygonBezier")
+                        if poly is not None and poly.Coordinates:
+                            shape.setPropertyValue("PolyPolygonBezier", poly)
             props = {**_CUSTOM_SHAPE_TEXT_DEFAULTS, **kwargs} if custom_shape_type else kwargs
             failed_props = _apply_shape_properties(shape, props)
             shape_name = ensure_shape_name(page, shape, names=taken_names)
@@ -2290,10 +2318,6 @@ def _run_upsert_shape(
     return make_tool_error("Unknown action: '%s'. Must be 'create' or 'edit'" % action)
 
 
-# SdrObject::GetVertexGluePoint (svx/source/svdraw/svdobj.cxx) numbers the default glue points.
-_GLUE_SIDES = {"top": 0, "right": 1, "bottom": 2, "left": 3}
-
-
 class ConnectShapes(_AnyDocumentShapeTool):
     """Connect two shapes with a connector."""
 
@@ -2311,8 +2335,7 @@ class ConnectShapes(_AnyDocumentShapeTool):
             "line_color": color_param("Color of the connector line"),
             "line_width": {"type": "integer", "description": "Line width, 1/100 mm"},
             **_ARROWHEAD_PROPERTIES,
-            "start_side": {"type": "string", "enum": list(_GLUE_SIDES), "description": "StartGluePointIndex side. Omit to auto-route."},
-            "end_side": {"type": "string", "enum": list(_GLUE_SIDES), "description": "EndGluePointIndex side. Omit to auto-route."},
+            **_GLUE_SIDE_PROPERTIES,
             "LineStyle": {"type": "string", "enum": ["SOLID", "DASH"], "description": "Connector LineStyle."},
         },
         "required": ["start", "end"],
@@ -2361,9 +2384,9 @@ def _run_connect_shapes(ctx: ToolContext, *, inserted: list[Any], **kwargs: Any)
         for side_param, glue_prop in (("start_side", "StartGluePointIndex"), ("end_side", "EndGluePointIndex")):
             side = kwargs.get(side_param)
             if side is not None:
-                shape.setPropertyValue(glue_prop, _GLUE_SIDES[side])
+                shape.setPropertyValue(glue_prop, GLUE_SIDES[side])
         start_side, end_side = kwargs.get("start_side"), kwargs.get("end_side")
-        if start_side is not None and end_side is not None and abs(_GLUE_SIDES[start_side] - _GLUE_SIDES[end_side]) == 2:
+        if start_side is not None and end_side is not None and abs(GLUE_SIDES[start_side] - GLUE_SIDES[end_side]) == 2:
             # SdrEdgeObj::ImpCalcEdgeTrack (svx/source/svdraw/svdoedge.cxx) grows each box by its
             # node distance (5 mm in Draw). Across a narrow gap the grown boxes overlap and the
             # connector loops around a box. Same-side routes keep the distance to clear the boxes.
@@ -2860,6 +2883,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                         "to": {"type": "string"},
                         "line_color": color_param("Color of the connector line"),
                         **_ARROWHEAD_PROPERTIES,
+                        **_GLUE_SIDE_PROPERTIES,
                     },
                     "required": ["from", "to"],
                 },
@@ -2886,12 +2910,13 @@ class CreateDiagram(_AnyDocumentShapeTool):
         for conn in connections:
             if str(conn.get("from")) not in known_ids or str(conn.get("to")) not in known_ids:
                 return self._tool_error("Unknown connection endpoint: %s -> %s" % (conn.get("from"), conn.get("to")))
-            # validate() does not check nested enums, and _set_arrowhead reads any other text as "none".
-            for key, spec in _ARROWHEAD_PROPERTIES.items():
-                marker = conn.get(key)
-                if marker is not None and marker not in spec["enum"]:
+            # validate() does not check nested enums; _set_arrowhead reads any other text as "none",
+            # and _run_connect_shapes indexes GLUE_SIDES directly.
+            for key, spec in (*_ARROWHEAD_PROPERTIES.items(), *_GLUE_SIDE_PROPERTIES.items()):
+                value = conn.get(key)
+                if value is not None and value not in spec["enum"]:
                     return self._tool_error(
-                        f"Invalid value for connections {key}: {marker!r}. Valid options: {', '.join(spec['enum'])}",
+                        f"Invalid value for connections {key}: {value!r}. Valid options: {', '.join(spec['enum'])}",
                         code="INVALID_PARAM",
                     )
 
@@ -2938,7 +2963,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                             src = id_to_index[str(conn.get("from"))]
                             dst = id_to_index[str(conn.get("to"))]
                             conn_kwargs = {"start": src, "end": dst, "page": actual_idx}
-                            for key in ("line_color", *_ARROWHEAD_PROPERTIES):
+                            for key in ("line_color", *_ARROWHEAD_PROPERTIES, *_GLUE_SIDE_PROPERTIES):
                                 if conn.get(key) is not None:
                                     conn_kwargs[key] = conn[key]
                             result = _execute_connect_shapes(ctx, **conn_kwargs, inserted=inserted)

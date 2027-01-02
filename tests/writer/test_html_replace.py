@@ -342,6 +342,9 @@ def test_trailing_paragraph_still_deleted_when_walk_is_empty_text():
         def getEnd(self):
             return object()
 
+        def getPropertySetInfo(self):
+            return None
+
     deleted = []
 
     class _Text:
@@ -929,3 +932,81 @@ def test_replace_single_range_passes_unshown_frames_range_only_for_partial_range
 
     expected_unshown = None if covers_whole else text_range
     assert keep_imgs.call_args.kwargs["unshown_frames_range"] is expected_unshown
+
+
+def test_restore_kept_shapes_by_text_pairs_and_respects_page_positioned() -> None:
+    """Kept shapes follow surviving text, fall back to index when none survives, and respect header_footer_write."""
+    from plugin.writer import host_para_props
+
+    def _para(text: str) -> MagicMock:
+        p = MagicMock()
+        p.getString.return_value = text
+        p.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.Paragraph"
+        return p
+
+    old_hosts = (
+        host_para_props.HostPara("Standard", {}, "Hdr1"),
+        host_para_props.HostPara("Standard", {}, "Hdr2"),
+        host_para_props.HostPara("Standard", {}, "Hdr3"),
+    )
+    shape = MagicMock()
+    anchor = html_replace._ShapeAnchor(para=1, offset=0, page_positioned=False)
+    page_anchor = html_replace._ShapeAnchor(para=1, offset=0, page_positioned=True)
+    text_obj = MagicMock()
+    model = MagicMock()
+
+    # 1. Prepended line: Hdr2 moves from index 1 to 2.
+    text_obj.createEnumeration.return_value = FakeUnoEnum(
+        [_para("NEW hdr"), _para("Hdr1"), _para("Hdr2"), _para("Hdr3")]
+    )
+    with (
+        patch("plugin.writer.html_replace._restore_kept_shape_anchors") as restore_mock,
+        patch("plugin.writer.html_replace._moved_shapes", return_value=[]) as moved_mock,
+    ):
+        assert html_replace._restore_kept_shapes_by_text(
+            model, text_obj, [(shape, "Box", anchor)], old_hosts, header_footer_write=True
+        ) == []
+    assert restore_mock.call_args.args[2] == [(shape, "Box", anchor._replace(para=2))]
+    assert moved_mock.call_args.args[1] == [(shape, "Box", 2)]
+
+    # 2. Deleted host line while other lines survive: header/footer puts it back on its old index,
+    # while whole-text apply_content leaves the import's placement. Both report against _UNPAIRED_HOST_PARA.
+    for header_footer_write, expected_restore in ((True, [(shape, "Box", anchor)]), (False, [])):
+        text_obj.createEnumeration.return_value = FakeUnoEnum([_para("Hdr1"), _para("Hdr3")])
+        with (
+            patch("plugin.writer.html_replace._restore_kept_shape_anchors") as restore_mock,
+            patch("plugin.writer.html_replace._moved_shapes", return_value=["Box"]) as moved_mock,
+        ):
+            assert html_replace._restore_kept_shapes_by_text(
+                model, text_obj, [(shape, "Box", anchor)], old_hosts, header_footer_write=header_footer_write
+            ) == ["Box"]
+        assert restore_mock.call_args.args[2] == expected_restore
+        assert moved_mock.call_args.args[1] == [(shape, "Box", html_replace._UNPAIRED_HOST_PARA)]
+
+    # 3. No text survives: fall back to the original paragraph index (1).
+    text_obj.createEnumeration.return_value = FakeUnoEnum([_para("Totally"), _para("Different")])
+    with (
+        patch("plugin.writer.html_replace._restore_kept_shape_anchors") as restore_mock,
+        patch("plugin.writer.html_replace._moved_shapes", return_value=[]) as moved_mock,
+    ):
+        html_replace._restore_kept_shapes_by_text(
+            model, text_obj, [(shape, "Box", anchor)], old_hosts, header_footer_write=True
+        )
+    assert restore_mock.call_args.args[2] == [(shape, "Box", anchor)]
+    assert moved_mock.call_args.args[1] == [(shape, "Box", 1)]
+
+    # 4. Page-positioned shape stays page_positioned in headers, becomes False in whole-text apply_content.
+    for header_footer_write, expected_page_pos in ((True, True), (False, False)):
+        text_obj.createEnumeration.return_value = FakeUnoEnum(
+            [_para("NEW hdr"), _para("Hdr1"), _para("Hdr2"), _para("Hdr3")]
+        )
+        with (
+            patch("plugin.writer.html_replace._restore_kept_shape_anchors") as restore_mock,
+            patch("plugin.writer.html_replace._moved_shapes", return_value=[]),
+        ):
+            html_replace._restore_kept_shapes_by_text(
+                model, text_obj, [(shape, "Wm", page_anchor)], old_hosts, header_footer_write=header_footer_write
+            )
+        restored_anchor = restore_mock.call_args.args[2][0][2]
+        assert restored_anchor.para == 2
+        assert restored_anchor.page_positioned is expected_page_pos

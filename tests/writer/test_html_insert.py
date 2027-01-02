@@ -367,3 +367,45 @@ def test_insert_content_at_position_caret_block_applies_styles(at_start, at_end,
     else:
         mock_import.assert_called_once()
         assert mock_import.call_args.kwargs["apply_styles"] is True
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_added", "writes_string"),
+    [
+        ("", False, False),
+        (" ", True, True),
+        ("<!-- comment -->", False, False),
+        ("<!-- <br> -->", False, False),
+        ("<script>alert(1)</script>", False, False),
+        ("<style>p{color:red}</style>", False, False),
+        ("<span></span>", False, False),
+        ("<b></b>", False, False),
+        ('<a id="bm1"></a>', True, False),
+    ],
+)
+def test_insert_inline_at_cursor_added_content(content, expected_added, writes_string):
+    from plugin.writer import field_restore, html_import
+
+    cursor = MagicMock()
+    text = cursor.getText.return_value
+    text.getString.return_value = ""
+    with (
+        patch.object(html_import, "insert_html_fragment_at_cursor"),
+        patch.object(field_restore, "find_tokens", return_value=[]),
+    ):
+        report = html_insert.insert_inline_at_cursor(MagicMock(), MagicMock(), cursor, content)
+    assert report.added_content is expected_added
+    if writes_string:
+        text.insertString.assert_called_once_with(cursor, content, False)
+    else:
+        text.insertString.assert_not_called()
+
+
+@pytest.mark.parametrize("position", ["beginning", "end"])
+@pytest.mark.parametrize("content", ["<!-- <br> -->", "<script>alert(1)</script>", "<style>p{color:red}</style>"])
+def test_insert_at_edge_skips_content_that_adds_nothing(position, content):
+    fn = html_insert._insert_at_beginning if position == "beginning" else html_insert._insert_at_end
+    with patch.object(html_insert, "open_edge_paragraph") as mock_open:
+        report = fn(MagicMock(), MagicMock(), content, recording=False)
+    assert report.added_content is False
+    mock_open.assert_not_called()

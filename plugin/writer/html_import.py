@@ -73,7 +73,13 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, uno_write
-from plugin.framework.html_stripper import HTML_TAG_RE, escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
+from plugin.framework.html_stripper import (
+    HTML_TAG_RE,
+    escape_prose_angle_brackets,
+    html_to_search_text,
+    strip_html_comments_and_raw_bodies,
+    text_has_real_html_tag,
+)
 from plugin.framework.uno_context import create_property_value, supports_service
 from . import (
     field_restore,
@@ -536,7 +542,7 @@ def insert_html_fragment_at_cursor(
         _restore_link_styles(model, link_marks, added, imported)
     if tail is not None and advance:
         cursor.gotoRange(tail.getStart(), False)
-    return store_imported_pictures(model, added, in_header_footer=in_header_footer(cursor.getText()))
+    return store_imported_pictures(added, in_header_footer=in_header_footer(cursor.getText()))
 
 
 def _math_attempt_entry(
@@ -1410,8 +1416,8 @@ def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]
 # Western, Asian and complex-script items are separate in LibreOffice
 # (sw/inc/hintids.hxx:215,226,231). Font, size, colour, highlight, background,
 # shading and small caps always come from the deleted text. Bold, italic,
-# underline and strikethrough come from it only when old_content and the
-# anchors were plain.
+# underline, strikethrough, character style and superscript/subscript come from
+# it only when old_content and the anchors were plain.
 _DELETED_OWN_LOOK = (
     ("CharFont",),
     ("CharHeight",),
@@ -1426,6 +1432,8 @@ _DELETED_EMPHASIS_LOOK = (
     ("CharWeight",),
     ("CharPosture",),
     ("CharStrikeout",),
+    ("CharStyleName",),
+    ("CharEscapement", "CharAutoEscapement"),
 )
 
 
@@ -1577,6 +1585,67 @@ def _apply_missing_char_props(
         log.exception("apply surviving neighbor char props failed")
 
 
+# LibreOffice Undo bug: https://github.com/KeithCu/EngineBugs/issues/37
+def _isolate_marker_char_formatting(model: Any, span: Any, keep: Mapping[str, Any]) -> None:
+    """Match *span* to *keep* and clear extra run formatting without losing paragraph ``Char*`` on Undo.
+
+    ``setPropertiesToDefault`` on a partial paragraph calls ``SwTextNode::FormatToTextAttr``
+    (``sw/source/core/doc/docfmt.cxx:369-383``). When the paragraph node itself holds direct
+    ``Char*`` items (``aCharFormatSetRange``, ``sw/source/core/txtnode/thints.cxx:2575``), that
+    helper clears them via ``ClearItemsFromAttrSet`` (``sw/source/core/docnode/node.cxx:1787``)
+    without notifying ``SwRegHistory``, so undoing a preceding delete loses the paragraph's font
+    and size. In that case, write each differing property directly onto *span* instead of calling
+    ``setPropertiesToDefault``: ``"Standard"`` maps to the default character style in every UI
+    language (``SwStyleNameMapper::FillUIName``, ``sw/source/core/doc/SwStyleNameMapper.cxx:311-312``),
+    which ``SwTextNode::SetAttr`` turns into ``RstTextAttr`` for ``RES_TXTATR_CHARFMT``
+    (``sw/source/core/txtnode/thints.cxx:2006-2011``), and other direct run properties take the
+    paragraph node, paragraph style, or pool default value. When the paragraph node holds no
+    direct ``Char*`` items, ``FormatToTextAttr`` is a no-op and ``reset_direct_char_formatting``
+    avoids leaving zero-length autoformat hints at the markers.
+    """
+    raw_names = writable_char_names(span)
+    assert raw_names is not None
+    names = tuple(n for n in raw_names if n not in _SKIP_DIRECT_CHAR_PROPS)
+    para = next(iter_elements(span.createEnumeration()))
+    para_states = para.getPropertyStates(names)
+    if not any(st.value == "DIRECT_VALUE" for st in para_states):
+        reset_direct_char_formatting(span, keep)
+        return
+
+    # Applying a character style removes the direct attributes that style also sets
+    # (SwpHints::BuildPortions, sw/source/core/txtnode/thints.cxx:817-853), so a kept style is
+    # set even when the markers already have it. Otherwise a direct value from the neighbouring
+    # text would stay on top of the style.
+    want_style = keep.get("CharStyleName") or "Standard"
+    if want_style != "Standard" or span.getPropertyValue("CharStyleName") or span.getPropertyValue("CharStyleNames"):
+        span.setPropertyValue("CharStyleName", want_style)
+
+    p_style = model.getStyleFamilies().getByName("ParagraphStyles").getByName(
+        span.getPropertyValue("ParaStyleName")
+    )
+    keep_style_alive(p_style)
+    style_info = p_style.getPropertySetInfo()
+    span_states = span.getPropertyStates(names)
+    defaults = span.getPropertyDefaults(names)
+
+    for name, ss, ps, default_val in zip(names, span_states, para_states, defaults):
+        if name == "CharStyleName":
+            continue
+        if name in keep:
+            target = keep[name]
+        elif ss.value == "DIRECT_VALUE":
+            if ps.value == "DIRECT_VALUE":
+                target = para.getPropertyValue(name)
+            elif style_info.hasPropertyByName(name):
+                target = p_style.getPropertyValue(name)
+            else:
+                target = default_val
+        else:
+            continue
+        if target is not None and span.getPropertyValue(name) != target:
+            span.setPropertyValue(name, target)
+
+
 @final
 class IsolateInlineImportCursor:
     """Bracket *cursor* with two markers matching surviving neighbours so HTML import does not inherit run formatting.
@@ -1586,15 +1655,17 @@ class IsolateInlineImportCursor:
     (``sw/source/filter/html/swhtml.cxx:570-596``) reads ``GetParaAttr`` at the split point,
     spreading bold or italic onto plain text in the imported fragment. Resetting a collapsed
     cursor expands to the surrounding word or URL (``SwDoc::ResetAttrs``,
-    ``sw/source/core/doc/docfmt.cxx:280-325``), so a 2-char non-collapsed selection is reset
-    to the surviving neighbour's direct look instead, applied to un-overridden imported runs,
-    and both markers are removed afterward. *deleted_keep* is the uniform direct look of
-    the deleted range: a partial-paragraph replace writes its own character look over the
-    neighbour intersection, and a deletion that emptied the whole paragraph uses it alone
-    with no markers. *deleted_mixed* names properties that the deleted runs do not share,
-    so those groups keep the neighbour look for that script. *keep_deleted_emphasis* is false when
-    ``old_content`` or an anchor had HTML tags, so bold, italic, underline and
-    strikethrough then stay with the neighbour rule.
+    ``sw/source/core/doc/docfmt.cxx:280-325``), and resetting a partial paragraph with
+    ``setPropertiesToDefault`` loses paragraph-node ``Char*`` attributes across Undo, so a
+    2-char non-collapsed selection is matched to the kept direct look by direct property writes
+    instead, applied to un-overridden imported runs, and both markers are removed afterward.
+    *deleted_keep* is the uniform direct look of the deleted range: a partial-paragraph replace
+    writes its own character look over the neighbour intersection, and a deletion that emptied
+    the whole paragraph uses it alone with no markers. *deleted_mixed* names properties that
+    the deleted runs do not share, so those groups keep the neighbour look for that script.
+    *keep_deleted_emphasis* is false when ``old_content`` or an anchor had HTML tags, so bold,
+    italic, underline, strikethrough, character style and superscript/subscript then stay with
+    the neighbour rule.
     Implemented as a class rather than ``@contextmanager`` because generator
     context managers rewrite PyUNO exceptions via ``exc.__traceback__``
     (``docs/framework/exception-policy.md``, enforced by
@@ -1651,7 +1722,7 @@ class IsolateInlineImportCursor:
         self._text_obj.insertString(self._cursor, "\u200b\u200b", False)
         span = self._text_obj.createTextCursorByRange(self._cursor.getEnd())
         span.goLeft(2, True)
-        reset_direct_char_formatting(span, self._keep)
+        _isolate_marker_char_formatting(self._model, span, self._keep)
         right_mark = self._text_obj.createTextCursorByRange(span.getEnd())
         right_mark.goLeft(1, True)
         self._right_mark = right_mark
@@ -2453,22 +2524,49 @@ def insert_mixed_or_plain_html(
 PARAGRAPH_BREAKS = ("\n", "\r\n")
 
 
-def delete_preceding_break(cursor: Any) -> bool:
-    """Delete a paragraph break immediately before *cursor*; return True if one was deleted."""
+def select_preceding_break(cursor: Any) -> bool:
+    """Select a paragraph break immediately before *cursor*; return True if one was selected."""
     cursor.collapseToStart()
     if not cursor.goLeft(1, True):
         return False
     if cursor.getString() in PARAGRAPH_BREAKS:
-        cursor.setString("")
         return True
     cursor.collapseToEnd()
     return False
+
+
+def delete_preceding_break(cursor: Any) -> bool:
+    """Delete a paragraph break immediately before *cursor*; return True if one was deleted."""
+    if not select_preceding_break(cursor):
+        return False
+    cursor.setString("")
+    return True
 
 
 def starts_new_page(cursor: Any) -> bool:
     """True when *cursor*'s paragraph carries a direct page or column break or a direct page style."""
     para = next(iter_elements(cursor.createEnumeration()), None)
     return direct_page_break(para if para is not None else cursor) is not None
+
+
+def preserve_prev_char_values_on_empty(empty_para: Any, prev_para: Any) -> None:
+    """Copy *prev_para*'s direct Char* values onto empty *empty_para* before joining.
+
+    When *prev_para* is non-empty, joining it onto an empty paragraph without direct Char*
+    hits case 3 of ``SwTextNode::FormatToTextAttr``
+    (``sw/source/core/txtnode/thints.cxx:2573-2655``), moving *prev_para*'s paragraph-level
+    Char* onto its runs. When *prev_para* is empty, ``sw_JoinText``
+    (``sw/source/core/doc/docedt.cxx``, the ``else`` branch of ``if( pTextNd->Len() )``)
+    resets its character attributes and copies the joined paragraph's own. Copying
+    *prev_para*'s direct Char* onto *empty_para* first hits case 4 in the non-empty case
+    and preserves the same values in the empty case, leaving mixed run formatting untouched.
+    """
+    # Drop None entries: SvxBoxItem::QueryValue (editeng/source/items/frmitems.cxx) returns None
+    # for Char*BorderComplexColor on borderless sides, and writing None back raises
+    # IllegalArgumentException (the matching Char*Border already carries that side).
+    kept_chars = {n: v for n, v in field_restore.direct_char_values(prev_para) if v is not None}
+    if kept_chars:
+        set_para_props(empty_para, kept_chars)
 
 
 def drop_leftover_paragraph(
@@ -2533,7 +2631,15 @@ def drop_leftover_paragraph(
     # Join the leftover onto the last imported block by deleting that block's break.
     # While recording, the break belongs to our own tracked insertion, so deleting it
     # removes it rather than adding a Delete redline.
-    joined = delete_preceding_break(leftover)
+    joined = select_preceding_break(leftover)
+    if joined:
+        if at_paragraph_start:
+            text_obj = leftover.getText()
+            empty_para = paragraph_at(text_obj, leftover.getEnd())
+            prev_para = paragraph_at(text_obj, leftover.getStart())
+            if empty_para is not None and prev_para is not None:
+                preserve_prev_char_values_on_empty(empty_para, prev_para)
+        leftover.setString("")
     if joined and crossref_bms and model is not None:
         # Deleting the preceding break spans two paragraphs, so Writer's isDeleteMark
         # (sw/source/core/doc/docbm.cxx:1025-1029) drops CrossRefHeadingBookmark /
@@ -3111,7 +3217,6 @@ def content_needs_html_import(content: str | None) -> bool:
     return content_has_markup(content) or (content is not None and html_fragment_contains_tex_math(content))
 
 
-_HTML_COMMENT_RE = re.compile(r"<!--(?:(?!-->)[\s\S])*-->")
 # Tags and attributes whose import adds a paragraph, object, field, or bookmark even
 # when the fragment has no visible text. A lone ``<li>`` is included: StarWriter
 # still opens a list item for it. ``id`` on any element becomes a bookmark
@@ -3130,21 +3235,23 @@ _IGNORABLE_IMPORT_WS = frozenset(" \r\n\f\v")
 def content_adds_nothing(content: str | None) -> bool:
     """Return True when importing *content* would add no text, paragraph, object, or bookmark.
 
-    StarWriter drops empty blocks such as ``<p></p>``, empty wrappers, and HTML comments,
-    but ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx:571-574``) still
-    splits the host paragraph. Insert callers skip that import so the document and undo
-    stack stay unchanged. Comments are removed first so a tag or ``$$`` inside them does
-    not count as content. Remaining prose angle brackets are escaped the same way the
-    import path does, so text such as ``<Client>`` is kept. A no-break space, tab, list
-    item, line break, table, picture, field, formula, or bookmark still counts as content.
-    Spaces around a comment stay content: the inline path writes them as text.
+    StarWriter drops empty blocks such as ``<p></p>``, empty wrappers, HTML comments,
+    and ``<script>`` / ``<style>`` bodies, but ``SwHTMLParser::CallParser``
+    (``sw/source/filter/html/swhtml.cxx:571-574``) still splits the host paragraph.
+    Insert callers skip that import so the document and undo stack stay unchanged.
+    Comments and ``<script>`` / ``<style>`` bodies are removed first so a tag or ``$$``
+    inside them does not count as content. Remaining prose angle brackets are escaped
+    the same way the import path does, so text such as ``<Client>`` is kept. A no-break
+    space, tab, list item, line break, table, picture, field, formula, or bookmark still
+    counts as content. Spaces around a comment stay content: the inline path writes them
+    as text.
     """
     if not content:
         return True
-    without_comments = _HTML_COMMENT_RE.sub("", content)
-    if without_comments == "":
+    cleaned = strip_html_comments_and_raw_bodies(content)
+    if cleaned == "":
         return True
-    escaped = escape_prose_angle_brackets(without_comments)
+    escaped = escape_prose_angle_brackets(cleaned)
     if (
         _IMPORT_ADDS_MARKUP_RE.search(escaped)
         or html_fragment_contains_tex_math(escaped)

@@ -86,7 +86,7 @@ from plugin.framework.errors import (
     uno_read,
 )
 from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements, range_contains_table
-from plugin.framework.html_stripper import text_has_real_html_tag
+from plugin.framework.html_stripper import strip_html_comments_and_raw_bodies, text_has_real_html_tag
 from plugin.framework.uno_context import supports_service, uno_same
 from plugin.writer import (
     edit_locks,
@@ -680,11 +680,18 @@ def _edit_insert_at(
             return rep
 
         report = session.record_mutation(mutate, proposed_preview=plain)
-    msg = "Inserted content at end." if target == "end" else "Inserted content at beginning."
+    if html_import.content_adds_nothing(content):
+        res: dict[str, Any] = {
+            "status": "ok",
+            "message": "Nothing was inserted (content is empty or adds nothing; document left unchanged).",
+            "inserted": False,
+        }
+    else:
+        msg = "Inserted content at end." if target == "end" else "Inserted content at beginning."
+        res = {"status": "ok", "message": msg}
     # Re-read the edge after the insert: SwXText::getStart/getEnd return live cursors that shift with edits.
     after = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
-    res = attach_edited_context(
-        {"status": "ok", "message": msg}, ctx.doc, collapsed_anchor(after))
+    res = attach_edited_context(res, ctx.doc, collapsed_anchor(after))
     return write_report.attach_write_report(res, report)
 
 def _cell_untracked_refusal(doc: Any, cell: Any) -> dict[str, Any] | None:
@@ -1942,7 +1949,9 @@ class ApplyDocumentContent(ToolBase):
                 return self._tool_error("old_content is empty after normalization.", code="INVALID_PARAM")
 
         plain = decoded if use_preserve else self._replacement_plain(content)
-        has_table = not use_preserve and bool(re.search(r"<table\b", content, re.IGNORECASE))
+        has_table = not use_preserve and bool(
+            re.search(r"<table\b", strip_html_comments_and_raw_bodies(content), re.IGNORECASE)
+        )
         all_matches = bool(kwargs.get("all_matches", False))
 
         if target == "search" and not has_anchors:
@@ -2410,45 +2419,49 @@ class ApplyDocumentContent(ToolBase):
             edge = found.getStart() if position == "before" else found.getEnd()
             insert_cursor, snapped = text_obj.createTextCursorByRange(edge), False
 
-        report = write_report.WriteReport()
-
-        def _insert_next_to_match() -> None:
+        def _insert_next_to_match() -> write_report.WriteReport:
             if not is_block:
-                report.extend(html_insert.insert_inline_at_cursor(doc, ctx.ctx, insert_cursor, content))
-            elif position != "after":
+                return html_insert.insert_inline_at_cursor(doc, ctx.ctx, insert_cursor, content)
+            if position != "after":
                 # A block import at the start of the match's paragraph adds paragraphs before it
                 # without merging, the same as target='beginning'.
                 rep = html_insert.insert_html_at_cursor(
                     doc, ctx.ctx, insert_cursor, content, exit_list=True
                 )
-                if has_table:
-                    html_import.raise_if_no_table_added(rep.tables_added)
-                report.extend(rep)
             else:
                 # Importing at a paragraph end merges into it; insert_html_after_paragraph
                 # opens a fresh paragraph after it and cleans up the leftover break.
                 rep = html_insert.insert_html_after_paragraph(
                     doc, ctx.ctx, text_obj, insert_cursor, content, apply_styles=True
                 )
-                if has_table:
-                    html_import.raise_if_no_table_added(rep.tables_added)
-                report.extend(rep)
+            if has_table:
+                html_import.raise_if_no_table_added(rep.tables_added)
+            return rep
 
         anchor = collapsed_anchor(found)
         # The insert lands at the end of a match the user often has selected; Writer
         # stretches the view selection over text inserted at its end, so put it back.
         with KeepViewSelection(uno_read(lambda: doc.getCurrentController(), None)), session:
-            session.record_mutation(_insert_next_to_match, proposed_preview=plain)
-        where = ("%s the paragraph that contains the match (block content cannot go mid-paragraph "
-                 "without splitting it)" % position) if snapped else "%s the old_content match" % position
-        insert_resp: dict[str, object] = {
-            "status": "ok",
-            "message": "Inserted content %s (matched text left untouched)." % where,
-            "inserted": True,
-            "position": position,
-        }
-        if snapped:
-            insert_resp["snapped_to_paragraph"] = True
+            report = session.record_mutation(_insert_next_to_match, proposed_preview=plain)
+        insert_resp: dict[str, object]
+        if not report.added_content:
+            insert_resp = {
+                "status": "ok",
+                "message": "Nothing was inserted (content is empty or adds nothing; matched text left untouched).",
+                "inserted": False,
+                "position": position,
+            }
+        else:
+            where = ("%s the paragraph that contains the match (block content cannot go mid-paragraph "
+                     "without splitting it)" % position) if snapped else "%s the old_content match" % position
+            insert_resp = {
+                "status": "ok",
+                "message": "Inserted content %s (matched text left untouched)." % where,
+                "inserted": True,
+                "position": position,
+            }
+            if snapped:
+                insert_resp["snapped_to_paragraph"] = True
         if occurrence is not None:
             insert_resp["occurrence"] = occurrence
         write_report.attach_write_report(insert_resp, report)

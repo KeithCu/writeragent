@@ -349,6 +349,7 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
     total = len(files)
     indexed = 0
     upserted_total = 0
+    failed_files: list[str] = []
 
     _hb.emit({"phase": "start", "mode": mode, "listing_root": root, "files": total}, immediate=True)
 
@@ -381,7 +382,7 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
     # Purge deleted files
     current_urls = {entry.url for entry in files}
     db_path = str(Path(root) / "writeragent_embeddings" / "corpus.db")
-    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, ensure_schema, get_all_indexed_urls_in_db, remove_file_from_index_in_db
+    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, ensure_schema, file_mtime_is_stale, get_all_indexed_urls_in_db, remove_file_from_index_in_db
 
     conn = connect_corpus_db(db_path)
     try:
@@ -417,7 +418,7 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
             if file_docs:
                 d = file_docs[0]
                 mtime = d.field("file_mtime") if hasattr(d, "field") else (getattr(d, "fields", None) or (d if isinstance(d, dict) else {})).get("file_mtime")
-                if mtime is not None and abs(mtime - entry.modified) < 1.0:
+                if mtime is not None and not file_mtime_is_stale(mtime, entry.modified):
                     continue
         except Exception as e:
             # zvec Doc has .field() or .fields, not .get(). Calling .get()
@@ -439,6 +440,11 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
 
         _hb.emit({"phase": "extract", "file": entry.name, "paragraphs": paragraph_count, "chunks": len(rows), "mode": "zvec"}, immediate=True)
 
+        if rows:
+            # Probe outside the per-file guard so a broken embedder stops before
+            # deleting this file's existing rows and stripping the rest of the index.
+            _embed_texts(embedding_model, ["probe"])
+
         # For clean per-file refresh, remove any previous docs for this doc_url.
         if coll_path in _COLL_CACHE or Path(coll_path).exists():
             try:
@@ -454,7 +460,16 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
             # Nothing to index for this file; still "touch" it in meta sense by ensuring collection exists.
             continue
 
-        res = zvec_ingest_rows(coll_path, str(meta_path), embedding_model, rows, build_fts=True, build_vectors=True)
+        try:
+            res = zvec_ingest_rows(coll_path, str(meta_path), embedding_model, rows, build_fts=True, build_vectors=True)
+        except ImportError:
+            # A missing package breaks every file.
+            raise
+        except Exception:
+            log.exception("zvec ingest failed for %s", entry.name)
+            failed_files.append(entry.name)
+            # No row with the new mtime was stored, so the mtime check will retry this file on the next run.
+            continue
         up = int(res.get("upserted") or res.get("indexed") or 0)
         upserted_total += up
         indexed += len(rows)
@@ -483,7 +498,7 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
 
     _hb.emit({"phase": "done", "mode": mode, "indexed_paragraphs": indexed, "upserted": upserted_total}, immediate=True)
 
-    return {"mode": "zvec", "indexed_paragraphs": indexed, "files": total, "upserted": upserted_total, "row_count": final_count, "storage_backend": "zvec"}
+    return {"mode": "zvec", "indexed_paragraphs": indexed, "files": total, "upserted": upserted_total, "row_count": final_count, "storage_backend": "zvec", "failed_files": failed_files}
 
 
 def zvec_clear_cache(collection_path: str) -> None:

@@ -252,11 +252,11 @@ def test_bad_content_length_quiet_follow_up_passes(
     assert _check_one_rough_record(tmp_path, rec) == []
 
 
-def test_bad_content_length_vision_smaller_html_400_passes(
+def test_bad_content_length_vision_smaller_http_400_passes(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Leftover multipart bytes on /v1/vision trigger stdlib's bare HTML 400 and close."""
+    """Leftover multipart bytes on /v1/vision receive a full HTTP/1.1 400 and close."""
     with _rough_server(monkeypatch, ocr_workers=1) as (_server, port, _mirror, _rst_started):
         rec = run_rough_action(
             "bad_content_length",
@@ -270,6 +270,10 @@ def test_bad_content_length_vision_smaller_html_400_passes(
             reply_timeout_sec=3.0,
         )
     assert rec["cl_mode"] == "smaller"
+    assert len(rec["replies"]) == 2
+    assert rec["replies"][1]["well_formed"] is True
+    assert rec["replies"][1]["http_version"] == "HTTP/1.1"
+    assert rec["replies"][1]["status"] == 400
     assert _check_one_rough_record(tmp_path, rec) == []
 
 

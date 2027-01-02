@@ -436,6 +436,11 @@ def _user_traceback(exc: BaseException, code: str, handled: BaseException | None
     return _gates._format_user_traceback(exc, code, frames_of)
 
 
+def format_user_traceback(exc: BaseException, code: str) -> str:
+    """CPython-style traceback of *exc*'s user frames (and its cause chain), with no host paths."""
+    return _user_traceback(exc, code, None)
+
+
 def _rejection(message: str, code: str, filename: str) -> InterpreterError:
     """The error for a script that is refused before it runs, with the refused line as its traceback."""
     error = InterpreterError(message)

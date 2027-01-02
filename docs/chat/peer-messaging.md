@@ -22,7 +22,7 @@ Recorded 2026-09-08. Implement these; do not implement the older “don’t Read
 | **Sender** | Derived from `ToolContext.doc` (`get_runtime_uid`, display name, file URL). Not authored in `message`. `ToolContext` has no frame. |
 | **Ready** | After `ok`/`accepted`, the caller **Readys** (local work first is OK). Do **not** teach “don’t Ready until the reply.” Reply is a **follow-up user turn** when the caller is idle. SAR/GMP are **two caller turns**. |
 | **Drain** | One UI thread; each send is a blocking drain. **Queue now, write and start later.** Do not start the peer drain from caller `execute()` or via `QueueExecutor.post` while `get_drain_owner()` is set — that nests (`"stream"` same-owner is allowed) and freezes the caller (A1 becomes accidental A2). Kick pending starts when drain depth hits 0. |
-| **Busy** | Queue-on-listener for **all** busy targets (outbound and replies). Not fail-fast. Policy in [§4.3](#43-live-panel--busy--queue--deck). |
+| **Busy** | Queue-on-listener for **all** busy targets (outbound and replies). Not fail-fast. Policy in [§4.3](#43-live-panel-busy-queue-deck). |
 | **Kind** | Which tool was called stamps the envelope: work → `[Peer work from: …]`, result → `[Peer result from: …]`. No correlation id. Host does **not** splice the reply onto the originating tool result. Routing is `document_url` → that session, like any other send. |
 | **Discoverability** | `document_list_open` stays `tier="mcp"` (off the chat wire). When this tool is visible, bake the open-peer catalog (name / uid / url / type) into the tool description and a short prompt block. |
 | **Impress** | In v1. Research catalog `doc_type: "draw"` still folds Impress (`doc_type_family_label`). Peer catalog uses an explicit `type: "impress"` from `PresentationDocument` on the **resolved model** (checked before `DrawingDocument` so Draw-only stays `draw`). |
@@ -33,7 +33,7 @@ Recorded 2026-09-08. Implement these; do not implement the older “don’t Read
 
 **Specialized-inner (#814 on master):** outer/main schemas never list peer send tools (even when peers are open). Outer prompt is a thin DO: delegate `document_research` for sibling work. After that inner send is accepted (or the answer says waiting for a peer reply), the **outer Readys** — do not start more `document_research` / python / query tools in the same turn. On a `[Peer work from: …]` envelope: do local work (nested domains like `ranges` OK), then you **MUST** still `{delegate}(domain="document_research")` to deliver via `peer_send_result` — finishing `ranges`/`sheets`/… alone is not delivery. Work envelopes append a fixed delivery footer; specialize returns may stamp `PEER_OUTER_DELIVERY_STILL_REQUIRED` when a Peer-work turn finished without `peer_send_result`. On a `[Peer result from: …]` envelope: information for the requester; insert into the document only if the user asked, then stop — no ack specialize. Inner ask vs reply is selected **only** by a `[Peer work from: …]` envelope in the specialize task (asker never `peer_send_result` / never silent `research_delegate_read` on an open peer). The document_research subagent is the only loop that calls `peer_send_work` / `peer_send_result`. After `ok`/`accepted` it **must** `workflow_finished` immediately — waiting deadlocks the peer. MCP stays refused.
 
-**Still later (kept, not v1):** A2 blocking `ask_*` / silent fallback; multiplexed drain + mid-loop `PEER_REPLY`; waiting chrome; last-sender default; MCP exposure; spawn; PDF/AcroForm. See [§3](#3-candidate-designs) and [§3.1](#31-alternatives-considered--kept). Do **not** sneak Ready-hold back in — that deadlocks the queue.
+**Still later (kept, not v1):** A2 blocking `ask_*` / silent fallback; multiplexed drain + mid-loop `PEER_REPLY`; waiting chrome; last-sender default; MCP exposure; spawn; PDF/AcroForm. See [§3](#3-candidate-designs) and [§3.1](#31-alternatives-considered-kept). Do **not** sneak Ready-hold back in — that deadlocks the queue.
 
 ```mermaid
 sequenceDiagram
@@ -72,7 +72,7 @@ They already share the process: one `ToolRegistry` (`plugin.app.get_tools()`), o
 - Switching Writer ↔ Calc ↔ Draw tools inside one agent loop.
 - Unioning peer write tools onto the caller’s wire schemas.
 - Turning `document_research` into a writer. Sibling reads stay read-only (`ToolContext.read_only_target`, `READ_ONLY_TARGET`).
-- A new inter-process or in-process message bus (queues, sockets, `storeToURL`, udprops-as-mail, file-drop). The listener queue in [§4.3](#43-live-panel--busy--queue--deck) is “pending user turns on a sidebar,” not a product mailbox.
+- A new inter-process or in-process message bus (queues, sockets, `storeToURL`, udprops-as-mail, file-drop). The listener queue in [§4.3](#43-live-panel-busy-queue-deck) is “pending user turns on a sidebar,” not a product mailbox.
 - Opening, creating, or spawning a peer mid-session. No matching open peer → **error**, not a silent create.
 - Product PDF editing or an AcroForm API. See [§4.7](#47-gmp-staging--not-a-pdf-product).
 - An MCP tool. External hosts keep using MCP `tools/call` on **that** document; they do not drive peer-to-peer sidebar turns.
@@ -101,9 +101,9 @@ This is user-send equivalence.
 | Frame → model | `get_document_model` → `get_document_from_frame` | Sidebar stays on **its** window. Envelope sender uses `ctx.doc` (same model). |
 | FSM | `next_state` in [`plugin/chatbot/tool_loop_state.py`](../../plugin/chatbot/tool_loop_state.py) | Pure. Success is `status == "ok"` or `success is True`. No inject-user-message event. |
 | Schema filter | `ToolRegistry.get_schemas("openai", doc_type=…)` | Default excludes `specialized`, `specialized_control`, `mcp`. Precedent: `filter_unavailable_delegate_domains` in [`plugin/vision/vision_availability.py`](../../plugin/vision/vision_availability.py). |
-| Live panels | Production uid → weakref list in [`plugin/doc/live_panels.py`](../../plugin/doc/live_panels.py); debug `WeakSet` remains for tests | Register after `_wire_buttons`. Tool reads the map — [§4.3](#43-live-panel--busy--queue--deck). |
+| Live panels | Production uid → weakref list in [`plugin/doc/live_panels.py`](../../plugin/doc/live_panels.py); debug `WeakSet` remains for tests | Register after `_wire_buttons`. Tool reads the map — [§4.3](#43-live-panel-busy-queue-deck). |
 
-Draw already registers a sidebar deck (`DrawingDocument` in `extension/registry/.../Sidebar.xcu`; Impress is also on that ContextList). A1 needs that deck **constructed** so a live panel exists; a send constructs it when it is missing ([§4.3](#43-live-panel--busy--queue--deck)).
+Draw already registers a sidebar deck (`DrawingDocument` in `extension/registry/.../Sidebar.xcu`; Impress is also on that ContextList). A1 needs that deck **constructed** so a live panel exists; a send constructs it when it is missing ([§4.3](#43-live-panel-busy-queue-deck)).
 
 ### 2.2 Open-doc addressing (already shipped)
 
@@ -144,7 +144,7 @@ Keep both peer send tools **`is_async=False`** so `execute()` runs on the caller
 
 **Two sidebars cannot drain in parallel** on today’s pump. [`run_stream_drain_loop`](../../plugin/framework/async_stream.py) takes [`drain_owner_scope("stream")`](../../plugin/framework/async_drain_guard.py). Same owner name **nests** (depth++); a different name **raises**. `pump_ui_idle` always pumps VCL. If caller `execute()` starts (or posts into the live pump) the peer’s `_run_send_drain` → `_do_send_chat_with_tools` → `_start_tool_calling_async`, the inner drain runs to completion **before** `execute()` returns. That is accidental A2.
 
-v1: **enqueue** the wrapped envelope + body on the peer listener queue on RED; **schedule** the peer extracted send; return. When drain depth hits 0, start at most one pending send; that start writes the user row onto the session and UI. If that target is busy, it stays on that listener’s queue ([§4.3](#43-live-panel--busy--queue--deck)).
+v1: **enqueue** the wrapped envelope + body on the peer listener queue on RED; **schedule** the peer extracted send; return. When drain depth hits 0, start at most one pending send; that start writes the user row onto the session and UI. If that target is busy, it stays on that listener’s queue ([§4.3](#43-live-panel-busy-queue-deck)).
 
 Do **not** nest `_do_send_chat_with_tools` / `_start_tool_calling_async` on the **caller** listener. Do not reuse the caller’s `SendCancellation` for the peer (Stop on Writer must not cancel Calc HTTP). Each listener has its own `QueueExecutor` + `LlmClient` + `ChatSession`. Process-wide `llm_request_lane` serializes overlapping HTTP; less of an issue if peer work starts after the caller Readys.
 
@@ -220,11 +220,11 @@ Layout: `[Peer work from: Name | uid=… | url=…]` for `peer_send_work` (gatew
 **Outbound `execute` (immediate, RED, `is_async=False`):**
 
 1. Refuse MCP/script. Allow `caller=="chat"` or `active_domain=="document_research"`.
-2. Resolve **target** from required `document_url`. Fail if missing / none / ambiguous / unsupported ([§4.2](#42-tool-visibility), [§4.4](#44-addressing)). Do not default to a last sender.
+2. Resolve **target** from required `document_url`. Fail if missing / none / ambiguous / unsupported ([§4.2](#42-tool-visibility), [§4.4](#44-addressing-open-docs-only)). Do not default to a last sender.
 3. Look up the live panel by uid. Missing → try once to open the peer’s WriterAgent deck, then look again. Still missing → `PEER_SIDEBAR_NOT_OPEN`. No A2.
 4. Stamp envelope kind from which tool was called (`work` vs `result`). No correlation id — concurrent peers use explicit `document_url`.
 5. Derive sender from `ctx.doc`. Prepend the envelope to `message`. Enqueue the turn (`schedule_peer_turn`). The user row is not written yet; it is appended when the turn starts, so queued peer turns and user-typed questions keep their actual turn order.
-6. Kick pending peer starts if the process drain is free and the listener is idle. Starting the turn appends the wrapped message once to the session and UI, then runs chat-with-tools with `skip_append_user=True`. If the sidebar has no usable document or is not in Chat mode, the turn ends with an error followed by the message text, and no user row is stored. If a start raises before the listener is busy, the turn stays queued and the tool is still accepted. Do **not** wait for it to finish. Do **not** start a drain on this stack.
+6. Kick pending peer starts if the process drain is free and the listener is idle. Starting the turn appends the wrapped message once to the session and UI, then runs chat-with-tools with `skip_append_user=True`. If the sidebar has no usable document or is not in Chat mode, the turn ends with an error followed by the message text, and no user row is stored. If setup fails inside `_do_send_chat_with_tools` after the user row is stored, `_fail_before_user_row` also records the error as an assistant reply so the next turn does not send the peer message as unanswered. If a start raises before the listener is busy, the turn stays queued and the tool is still accepted. Do **not** wait for it to finish. Do **not** start a drain on this stack.
 7. Return `{"status": "ok", "accepted": true, "envelope_kind": "work"|"result"}` to the **caller** tool (same turn). This is not a compact task result.
 
 **No last-sender default.** Do not store `last_peer_from` or accept `reply=true` to omit `document_url`. With three (or more) open docs, fan-in means “whoever messaged last” is often the wrong peer. The inbound envelope already has name / uid / url. The model copies uid/url into `peer_send_result`. Missing `document_url` → tool error (do not guess).
@@ -383,7 +383,7 @@ Concrete touch points so this is implementable without rediscovering the review.
 | Extracted send | `SendButtonListener` / `ToolCallingMixin` | Set peer busy FSM + **new** `SendCancellation` + `agent_session`; `refresh_document_context`; `add_user_message` **once** when the turn starts; `_append_response` user line; force chat-with-tools (`skip_append_user=True`); **do not** read/clear Ask, `setFocus`, or route librarian/image (error if peer mode is not chat). |
 | Pending start | [`async_drain_guard.py`](../../plugin/framework/async_drain_guard.py) or drain `finally` | When depth hits 0, start next scheduled extracted send. Never `post(_run_send_drain)` while owned. |
 | Prompts | [`plugin/framework/prompts.py`](../../plugin/framework/prompts.py) | Outer: thin `PEER_OUTER_DELEGATE_HINT` (idle-after-send + reply-only-when-asked). Inner: short `PEER_INNER_CHOICE_RULES`. No #672 PEER SIDEBARS dump on main. Specialize return may append `PEER_OUTER_IDLE_AFTER_SEND` only when that inner send returned accepted, not when the model merely called the tool. Inner catalog (`list_v1_peers` / `RuntimeUID`) is gathered on the UI thread before the async specialize worker builds the smol prompt (`specialized_base._fetch_domain_tools`); `get_peer_inner_choice_block` also marshals if called off-main. |
-| Errors | `self._tool_error(...)` | Codes in [§4.4](#44-addressing). |
+| Errors | `self._tool_error(...)` | Codes in [§4.4](#44-addressing-open-docs-only). |
 
 **Tests (required):**
 
@@ -422,7 +422,7 @@ Concrete touch points so this is implementable without rediscovering the review.
 | **From-url in body** | Prompt + schema: `message` is body only. If the model pastes a source URL anyway, still wrap with the **`ctx.doc`** envelope; do not parse the body for identity. |
 | **GMP gold PDF** | Staged Draw/Writer stand-in only. |
 | **Peer not in Chat mode** | Extracted send errors (do not silently flip librarian/image to chat). |
-| **Waiting chrome / multiplex / mid-loop inject** | Later. See [§3.1](#31-alternatives-considered--kept). |
+| **Waiting chrome / multiplex / mid-loop inject** | Later. See [§3.1](#31-alternatives-considered-kept). |
 | **Wrong tool on reply (both on wire)** | Open. Separate work/result tools help teach polarity but do not force the right call — see [§5.1](#51-headed-status-and-open-issue-2026-09-20). **Prefer single-tool auto-detect kind** (collapse to `send_peer_message`); context gating is demoted (blocks fan-out). |
 
 ---

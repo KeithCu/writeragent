@@ -93,7 +93,7 @@ def test_non_dict_pickle_raises():
 def test_write_message_reports_payload_byte_count():
     buf = io.BytesIO()
     msg = {"code": "x" * (DEFAULT_MAX_PAYLOAD_BYTES + 1)}
-    with pytest.raises(ValueError, match=r"Pickle frame exceeds maximum payload size: \d+") as exc_info:
+    with pytest.raises(ValueError, match=r"too large to send \([\d,]+ bytes; limit is [\d,]+ bytes\)") as exc_info:
         write_message(buf, msg)
     assert isinstance(exc_info.value.__cause__, IpcPayloadSizeError)
 

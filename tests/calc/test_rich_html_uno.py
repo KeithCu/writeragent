@@ -657,7 +657,7 @@ def test_insert_cell_html_protected_sheet_keeps_unlocked_and_merged_uno(ctx, doc
     h4.setString("keep")
     h4.setPropertyValue("CellProtection", unlocked)
 
-    # Estimated 2x3 footprint unlocked; real pasted width of the staggered colspan table reaches column L (locked).
+    # J4:K6 unlocked; column L is locked, and the staggered colspan table measures 3 columns wide (J:L).
     j4 = sheet.getCellRangeByName("J4")
     j4.setString("keep")
     sheet.getCellRangeByName("J4:K6").setPropertyValue("CellProtection", unlocked)
@@ -767,7 +767,7 @@ def test_insert_cell_html_protected_sheet_keeps_unlocked_and_merged_uno(ctx, doc
         assert h5_i5.getIsMerged() is True
         assert sheet.getCellRangeByName("H5").getString() == "lockedmerge"
 
-        # A staggered colspan table whose real range exceeds the 2x3 estimate is caught after paste without clearing J4.
+        # The staggered colspan table measures 3 columns wide (J:L), so locked column L is refused before paste.
         staggered = "<table><tr><td colspan=2>a</td><td>b</td></tr><tr><td>c</td><td colspan=2>d</td></tr></table>"
         r_over = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "J4", "html": staggered})
         assert r_over.get("status") == "error" and r_over.get("code") == "CELLS_PROTECTED", r_over
@@ -973,6 +973,110 @@ def test_insert_html_nested_table_array_footprint_uno(ctx, doc):
             assert sheet.getCellRangeByName("A1").getString() == "keep"
         else:
             assert res.get("status") == "ok", res
+        assert sheet.getCellRangeByName(array_range).getFormulaArray() == before, array_range
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_aligned_table_keeps_content_and_refuses_array_uno(ctx, doc):
+    """Top-level aligned tables take the paste path, preserve rows, and guard arrays."""
+    sheet = doc.getSheets().getByIndex(0)
+    for align, cells in (("left", ("L1", "L2")), ("right", ("R1", "R2"))):
+        sheet.getCellRangeByName("A1:D10").clearContents(1023)
+        html = f'<table align="{align}"><tr><td>{cells[0]}</td></tr><tr><td>{cells[1]}</td></tr></table><p>z</p>'
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+        note_windows_html_paste_leftover()
+        assert res.get("status") == "ok", res
+        assert [sheet.getCellByPosition(0, r).getString() for r in range(3)] == [cells[0], cells[1], "z"]
+
+    sheet.getCellRangeByName("A1:D10").clearContents(1023)
+    res_last = _execute_calc_tool(
+        doc,
+        ctx,
+        "insert_html",
+        {"cell": "A1", "html": '<p>a</p><table align="left"><tr><td>L1</td></tr><tr><td>L2</td></tr></table>'},
+    )
+    assert res_last.get("status") == "ok", res_last
+    assert [sheet.getCellByPosition(0, r).getString() for r in range(3)] == ["a", "L1", "L2"]
+
+    sheet.getCellRangeByName("A1:D10").clearContents(1023)
+    sheet.getCellRangeByName("A1").setString("keep")
+    sheet.getCellRangeByName("A2:A3").setArrayFormula("=1+1")
+    doc.calculateAll()
+    before = sheet.getCellRangeByName("A2:A3").getFormulaArray()
+    res = _execute_calc_tool(
+        doc, ctx, "insert_html", {"cell": "A1", "html": '<table align="left"><tr><td>L1</td></tr><tr><td>L2</td></tr></table><p>z</p>'}
+    )
+    assert res.get("status") == "error", res
+    assert "is part of array" in (res.get("message") or ""), res
+    assert sheet.getCellRangeByName("A1").getString() == "keep"
+    assert sheet.getCellRangeByName("A2:A3").getFormulaArray() == before
+
+    sheet.getCellRangeByName("A1:D10").clearContents(1023)
+    sheet.getCellRangeByName("A1").setString("keep")
+    sheet.getCellRangeByName("C2:C3").setArrayFormula("=1+1")
+    doc.calculateAll()
+    before_wide = sheet.getCellRangeByName("C2:C3").getFormulaArray()
+    wide_html = (
+        '<table align="left"><tr><td>a</td><td>b</td><td>c</td></tr>'
+        "<tr><td>d</td><td>e</td><td>f</td></tr></table><p>z</p>"
+    )
+    res_wide = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": wide_html})
+    assert res_wide.get("status") == "error", res_wide
+    assert "is part of array" in (res_wide.get("message") or ""), res_wide
+    assert sheet.getCellRangeByName("A1").getString() == "keep"
+    assert sheet.getCellRangeByName("C2:C3").getFormulaArray() == before_wide
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_lone_aligned_table_keeps_content_uno(ctx, doc):
+    """A lone aligned table is not dropped by Writer's Backspace copy heuristic."""
+    sheet = doc.getSheets().getByIndex(0)
+    left = '<table align="left"><tr><td>L1</td></tr><tr><td>L2</td></tr></table>'
+    right = '<table align="right"><tr><td>R1</td></tr><tr><td>R2</td></tr></table>'
+    for html, expected in (
+        (left, ["L1", "L2"]),
+        (right, ["R1", "R2"]),
+        (left + right, ["L1", "L2", "R1", "R2"]),
+    ):
+        sheet.getCellRangeByName("A1:D10").clearContents(1023)
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+        note_windows_html_paste_leftover()
+        assert res.get("status") == "ok", (html, res)
+        assert [sheet.getCellByPosition(0, r).getString() for r in range(len(expected))] == expected
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_aligned_nested_table_refuses_array_below_uno(ctx, doc):
+    """Aligned nested tables inside cells are counted in the paste footprint."""
+    sheet = doc.getSheets().getByIndex(0)
+    left_nested = '<table align="left"><tr><td>n1</td></tr><tr><td>n2</td></tr><tr><td>n3</td></tr></table>'
+    right_nested = '<table align="right"><tr><td>n1</td></tr><tr><td>n2</td></tr><tr><td>n3</td></tr></table>'
+    wide_nested = '<table align="left"><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr></table>'
+    caption_aligned = '<table align="left"><caption>cap</caption><tr><td>L1</td></tr><tr><td>L2</td></tr></table><p>z</p>'
+    float_inline_nested = '<table align="left"><tr><td><table><tr><td>n1</td></tr><tr><td>n2</td></tr></table></td></tr></table><p>z</p>'
+    cases = (
+        (f"<table><tr><td>{left_nested}</td></tr></table>", "A4:A5"),
+        (f"<table><tr><td>{right_nested}</td></tr></table>", "A4:A5"),
+        (f"<table><tr><td>host{left_nested}</td></tr></table>", "A4:A5"),
+        (f"<table><tr><td>t1</td></tr></table><table><tr><td>{left_nested}</td></tr></table>", "A5:A6"),
+        (f"<table><tr><td>{wide_nested}</td></tr></table>", "C2:C3"),
+        (caption_aligned, "A4"),
+        (float_inline_nested, "A3"),
+    )
+    for html, array_range in cases:
+        sheet.getCellRangeByName("A1:D10").clearContents(1023)
+        sheet.getCellRangeByName("A1").setString("keep")
+        sheet.getCellRangeByName(array_range).setArrayFormula("=1+1")
+        doc.calculateAll()
+        before = sheet.getCellRangeByName(array_range).getFormulaArray()
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+        note_windows_html_paste_leftover()
+        assert res.get("status") == "error", (html, res)
+        assert "is part of array" in (res.get("message") or ""), (html, res)
+        assert sheet.getCellRangeByName("A1").getString() == "keep"
         assert sheet.getCellRangeByName(array_range).getFormulaArray() == before, array_range
 
 

@@ -252,6 +252,53 @@ def test_sheet_copy_is_one_undo_step_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("calc", hidden=False, reuse=False)
+def test_sheet_copy_redo_restores_conditional_format_refs_uno(ctx, doc):
+    """Redo of sheet_copy replays the conditional-format restore (visible doc needed for ScUndoCopyTab::Redo)."""
+    sheets = doc.getSheets()
+    sheets.getByIndex(0).setName("Sales")
+    sheets.insertNewByName("Costs", 1)
+    costs = sheets.getByName("Costs")
+    cond_formula = uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")
+    for rng_str, col, formula in (("B1:B2", 1, "Sales.A1>1"), ("D1:D2", 3, "$Sales.A1>0")):
+        rng = costs.getCellRangeByName(rng_str)
+        cf = rng.getPropertyValue("ConditionalFormat")
+        cf.addNew(
+            (
+                create_property_value("Operator", cond_formula),
+                create_property_value("Formula1", formula),
+                create_property_value("StyleName", "Accent"),
+                create_property_value(
+                    "SourcePosition",
+                    uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=col, Row=0),
+                ),
+            )
+        )
+        rng.setPropertyValue("ConditionalFormat", cf)
+
+    um = doc.getUndoManager()
+    um.clear()
+    res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "Copy", "position": 0})
+    assert res.get("status") == "ok", res
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    def _copy_rules() -> tuple[str, str]:
+        copied = sheets.getByName("Copy")
+        return (
+            str(copied.getCellRangeByName("B1:B2").getPropertyValue("ConditionalFormat").getByIndex(0).getFormula1()),
+            str(copied.getCellRangeByName("D1:D2").getPropertyValue("ConditionalFormat").getByIndex(0).getFormula1()),
+        )
+
+    assert _copy_rules() == ("Sales.A1>1", "$Sales.A1>0")
+    um.undo()
+    assert not sheets.hasByName("Copy")
+    um.redo()
+    assert sheets.hasByName("Copy")
+    assert _copy_rules() == ("Sales.A1>1", "$Sales.A1>0")
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+
+@native_test
 @with_native_doc("calc")
 def test_delete_sheet_referenced_by_chart_and_pivot_requires_confirm_uno(ctx, doc):
     sheets = doc.getSheets()
@@ -416,6 +463,19 @@ def test_sheet_copy_preserves_cross_sheet_refs_at_end_and_position_zero_uno(ctx,
     )
     rng_cf2.setPropertyValue("ConditionalFormat", cf2)
 
+    e1_pos = uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=4, Row=0)
+    rng_cf3 = costs.getCellRangeByName("E1:E2")
+    cf3 = rng_cf3.getPropertyValue("ConditionalFormat")
+    cf3.addNew(
+        (
+            create_property_value("Operator", cond_formula),
+            create_property_value("Formula1", "$Sales.A1>0"),
+            create_property_value("StyleName", "Accent"),
+            create_property_value("SourcePosition", e1_pos),
+        )
+    )
+    rng_cf3.setPropertyValue("ConditionalFormat", cf3)
+
     # Validations including ';' argument separators (cross-sheet and self-sheet).
     val_list = uno.Enum("com.sun.star.sheet.ValidationType", "LIST")
     val_whole = uno.Enum("com.sun.star.sheet.ValidationType", "WHOLE")
@@ -500,6 +560,8 @@ def test_sheet_copy_preserves_cross_sheet_refs_at_end_and_position_zero_uno(ctx,
         assert copied_cf1.getByIndex(1).getFormula1() == f"Sales.A1+{copy_name}.A1>10", copy_name
         copied_cf2 = copied.getCellRangeByName("D1:D2").getPropertyValue("ConditionalFormat")
         assert copied_cf2.getByIndex(0).getFormula1() == "IF(Sales.A1>1;1;0)", copy_name
+        copied_cf3 = copied.getCellRangeByName("E1:E2").getPropertyValue("ConditionalFormat")
+        assert copied_cf3.getByIndex(0).getFormula1() == "$Sales.A1>0", copy_name
 
         v1 = copied.getCellRangeByName("F1").getPropertyValue("Validation")
         v2 = copied.getCellRangeByName("F2").getPropertyValue("Validation")
@@ -865,7 +927,7 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
         finally:
             TestingFactory.close_doc(doc)
 
-        # Excel A1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; external-file rule; apostrophe copy name.
+        # Excel A1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; non-overlapping $Sales.A1>0 at 0; external-file rule; apostrophe copy name.
         _set_grammar(1)
         doc, sheets, costs = _new_book()
         try:
@@ -873,6 +935,7 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
             _add_overlapping_formula_cf(
                 doc, costs, 10, api_formula=f"'{ext_uri}'#$Sheet1.A1+Costs.A1>0"
             )
+            _add_cf_entries(doc, costs, "E1:E2", [("Sales!A1>0", "Accent")])
             for name, extra in (("CopyEnd", {}), ("CopyZero", {"position": 0})):
                 res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": name, **extra})
                 assert res.get("status") == "ok", res
@@ -880,6 +943,7 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
                 got = _cf_formulas_by_row(sheets.getByName(name))
                 assert got[0] == f"SUM(Sales!A1:B2)+{name}!A1>1", (name, got[0])
                 assert got[10] == f"['{ext_uri}']Sheet1!A1+{name}!A1>0", (name, got[10])
+                assert _cf_formula_by_range_str(sheets.getByName(name), "E1:E2") == "Sales!A1>0", name
 
             res_ap = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "Costs' copy"})
             assert res_ap.get("status") == "ok", res_ap
@@ -890,12 +954,13 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
         finally:
             TestingFactory.close_doc(doc)
 
-        # Excel R1C1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; R1C1 position 0 and Sales:Costs span named.
+        # Excel R1C1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; non-overlapping Sales!RC[-4]>0 at end & 0; R1C1 position 0 and Sales:Costs span named.
         _set_grammar(2)
         doc, sheets, costs = _new_book()
         try:
             r0 = _add_overlapping_formula_cf(doc, costs, 0, api_formula="SUM(Sales.A1:B2)+Costs.A1>1")
             r_span = _add_overlapping_formula_cf(doc, costs, 10, api_formula="SUM(Sales.A11:Costs.A11)>1")
+            _add_cf_entries(doc, costs, "E1:E2", [("Sales!RC[-4]>0", "Accent")])
             res_end = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyEnd"})
             assert res_end.get("status") == "ok", res_end
             assert r_span in res_end.get("message", ""), res_end
@@ -904,6 +969,7 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
             assert got_end[0] == "SUM(Sales!RC:R[1]C[1])+CopyEnd!RC>1", got_end[0]
             # A formula that cannot be adjusted keeps the text LibreOffice's own copy gave it.
             assert got_end[10] == "SUM(Third:CopyEnd!RC:RC)>1", got_end[10]
+            assert _cf_formula_by_range_str(sheets.getByName("CopyEnd"), "E1:E2") == "Sales!RC[-4]>0"
 
             res_zero = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyZero", "position": 0})
             assert res_zero.get("status") == "ok", res_zero
@@ -912,6 +978,7 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
             got_zero = _cf_formulas_by_row(sheets.getByName("CopyZero"))
             assert got_zero[0] == "SUM(#REF!!RC:R[1]C[1])+CopyZero!RC>1", got_zero[0]
             assert got_zero[10] == "SUM(#REF!:CopyZero!RC:RC)>1", got_zero[10]
+            assert _cf_formula_by_range_str(sheets.getByName("CopyZero"), "E1:E2") == "Sales!RC[-4]>0"
         finally:
             TestingFactory.close_doc(doc)
 
@@ -952,3 +1019,78 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
         restore.commitChanges()
         if os.path.exists(ext_path):
             os.unlink(ext_path)
+
+
+@native_test
+def test_sheet_copy_excel_syntax_plain_conditional_formats_keep_sheets_uno(ctx):
+    """Plain rules in Excel A1 and R1C1 documents keep multi-sheet spans and ``$Sheet`` references."""
+    grammar_raw = calc_formula_grammar_access(ctx, False).getPropertyValue("Grammar")
+    grammar_before = 0 if grammar_raw is None else int(grammar_raw)
+
+    def _set_grammar(code: int) -> None:
+        upd = calc_formula_grammar_access(ctx, True)
+        upd.setPropertyValue("Grammar", code)
+        upd.commitChanges()
+
+    formulas = {
+        "A11:A13": "SUM(Sales.A11:Costs.A11)>1",
+        "A21:A23": "SUM(Costs.A21:Third.A21)>1",
+        "A31:A33": "$Costs.A31+Sales.A31>1",
+        "A41:A43": "SUM(Sales.A41:Costs.B42)+Costs.C1>1",
+        "A51:A53": "Sales.A51+Costs.A51>1",
+    }
+    # Only a relative self-reference outside a span follows the copy.
+    expected = {**formulas, "A41:A43": "SUM(Sales.A41:Costs.B42)+Copy.C1>1", "A51:A53": "Sales.A51+Copy.A51>1"}
+    try:
+        for code in (1, 2):
+            _set_grammar(code)
+            # Visible: ScUndoCopyTab::Redo needs a view.
+            doc = get_desktop(ctx).loadComponentFromURL("private:factory/scalc", "_blank", 0, ())
+            try:
+                sheets = doc.getSheets()
+                sheets.getByIndex(0).setName("Sales")
+                sheets.insertNewByName("Costs", 1)
+                sheets.insertNewByName("Third", 2)
+                costs = sheets.getByName("Costs")
+                for rng_str, formula in formulas.items():
+                    rng = costs.getCellRangeByName(rng_str)
+                    start = rng.getRangeAddress()
+                    cf = rng.getPropertyValue("ConditionalFormat")
+                    cf.addNew(
+                        (
+                            create_property_value("Operator", uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")),
+                            create_property_value("Formula1", formula),
+                            create_property_value("StyleName", "Accent"),
+                            create_property_value(
+                                "SourcePosition",
+                                uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=0, Row=int(start.StartRow)),
+                            ),
+                        )
+                    )
+                    rng.setPropertyValue("ConditionalFormat", cf)
+
+                def _rules(name: str) -> dict[str, str]:
+                    sheet = sheets.getByName(name)
+                    return {
+                        r: str(sheet.getCellRangeByName(r).getPropertyValue("ConditionalFormat").getByIndex(0).getFormula1())
+                        for r in formulas
+                    }
+
+                um = doc.getUndoManager()
+                # Position 1 is the source's own index; 3 appends, which shifts Third past the last sheet.
+                for position in (1, 3):
+                    um.clear()
+                    res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "Copy", "position": position})
+                    assert res.get("status") == "ok", res
+                    assert "Could not adjust" not in res.get("message", ""), (code, position, res)
+                    assert _rules("Copy") == expected, (code, position, _rules("Copy"))
+                    um.undo()
+                    um.redo()
+                    assert _rules("Copy") == expected, (code, position, _rules("Copy"))
+                    assert len(undo_titles(doc) or ()) == 1, (code, position, undo_titles(doc))
+                    um.undo()
+                    assert not sheets.hasByName("Copy"), (code, position)
+            finally:
+                TestingFactory.close_doc(doc)
+    finally:
+        _set_grammar(grammar_before)

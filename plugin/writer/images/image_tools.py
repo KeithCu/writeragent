@@ -1022,7 +1022,7 @@ def get_selected_image_base64(model: Any, ctx: Any = None) -> str | None:
     return base64.b64encode(png_bytes).decode("utf-8")
 
 
-def store_imported_pictures(model: Any, pictures: Iterable[Any], *, in_header_footer: bool) -> list[str]:
+def store_imported_pictures(pictures: Iterable[Any], *, in_header_footer: bool) -> list[str]:
     """Store the linked ones of the *pictures* an HTML import added; return the addresses of files not loaded.
 
     ``SwHTMLParser::InsertImage`` (``sw/source/filter/html/htmlgrin.cxx``) links an

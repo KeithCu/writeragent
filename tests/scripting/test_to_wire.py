@@ -638,11 +638,58 @@ def test_list_like_results_convert_to_lists(make_value: Any, expected: Any) -> N
         pytest.param(lambda pd: pd.DataFrame({"a": [1, 2], "b": [3, 4]}).index, [0, 1], id="index"),
         pytest.param(lambda pd: pd.DataFrame({"a": ["x", "x", "y"]}).a.value_counts().index, ["x", "y"], id="value_counts_index"),
         pytest.param(lambda pd: pd.MultiIndex.from_tuples([("a", 1), ("b", 2)]), [["a", 1], ["b", 2]], id="multiindex"),
+        pytest.param(
+            lambda pd: (
+                df := pd.DataFrame(
+                    {"d": pd.to_datetime(["2024-01-15", "2024-02-10", "2024-01-20"]), "v": [1, 2, 3]}
+                )
+            )
+            .groupby(df.d.dt.to_period("M"))
+            .v.sum()
+            .index,
+            ["2024-01", "2024-02"],
+            id="period_index",
+        ),
+        pytest.param(
+            lambda pd: pd.cut([1, 5, 15], bins=[0, 10, 20]).value_counts().index,
+            ["(0, 10]", "(10, 20]"],
+            id="interval_index",
+        ),
     ],
 )
 def test_pandas_index_results_convert_to_lists(make_value: Any, expected: Any) -> None:
     pd = pytest.importorskip("pandas")
     assert to_wire(make_value(pd)) == expected
+
+
+def test_pandas_period_and_interval_convert_to_str() -> None:
+    pd = pytest.importorskip("pandas")
+
+    assert to_wire(pd.Period("2024-01", freq="M")) == "2024-01"
+    assert to_wire(pd.Period("NaT", freq="M")) is None
+    assert to_wire(pd.Interval(0, 10)) == "(0, 10]"
+    assert to_wire(pd.Interval(0, 10, closed="both")) == "[0, 10]"
+
+    assert to_wire(pd.PeriodIndex(["2024-01", pd.NaT], freq="M")) == ["2024-01", None]
+
+    interval_with_nan = to_wire(pd.IntervalIndex([pd.Interval(0, 10), float("nan")]))
+    assert interval_with_nan[0] == "(0.0, 10.0]"
+    assert math.isnan(interval_with_nan[1])
+
+    df = pd.DataFrame(
+        {
+            "p": pd.Series([pd.Period("2024-01", freq="M"), pd.NaT]),
+            "b": pd.cut(pd.Series([1, 15]), bins=[0, 10, 20]),
+        }
+    )
+    assert to_wire(df) == {
+        "__wa_payload__": PAYLOAD_DATAFRAME,
+        "columns": ["p", "b"],
+        "data": [["2024-01", "(0, 10]"], [None, "(10, 20]"]],
+    }
+
+    large_periods = pd.period_range("2020-01", periods=120, freq="M")
+    assert host_unpack_data(to_wire(large_periods)) == [str(p) for p in large_periods]
 
 
 def test_list_like_inside_list_converts() -> None:
@@ -703,3 +750,23 @@ def test_endless_iterator_raises_unsupported_result_type_error(make_iterator: An
 def test_iterator_error_keeps_exception_type() -> None:
     with pytest.raises(ValueError, match="KeyError"):
         to_wire(map(lambda k: {}[k], ["x"]))
+
+
+def test_oversized_list_like_matches_release_without_deal_error() -> None:
+    over = 1_048_577
+    packed_list = to_wire([0] * over)
+    assert is_split_grid(packed_list)
+    assert packed_list["shape"] == [over]
+    assert len(host_unpack_data(packed_list)) == over
+
+    assert to_wire(range(over))["shape"] == [over]
+
+    wide = to_wire([[0] * 18_279])
+    assert is_split_grid(wide)
+    assert wide["shape"] == [1, 18_279]
+    assert len(host_unpack_data(wide)[0]) == 18_279
+
+    np = pytest.importorskip("numpy")
+    arr_wire = to_wire(np.zeros(over, dtype=np.int8))
+    assert is_split_grid(arr_wire)
+    assert arr_wire["shape"] == [over]

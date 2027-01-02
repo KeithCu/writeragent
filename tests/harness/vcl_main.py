@@ -7,7 +7,9 @@
 A UNO call from the runner arrives on a URP worker thread. A few methods change the document
 there without taking SolarMutex and race the main thread:
 
-- table rows and columns: ``TableModel::insertRows`` (svx/source/table/tablemodel.cxx) posts
+- table rows, columns, and merges: ``TableModel::insertColumns``, ``TableModel::insertRows``,
+  and ``TableModel::merge`` (svx/source/table/tablemodel.cxx:587,777,1043) and
+  ``CellCursor::merge`` (svx/source/table/cellcursor.cxx:238) post
   ``ViewOverlayManager::UpdateTags`` (sd/source/ui/view/ViewShellBase.cxx). When the main thread
   runs the event before the post returns its id, the view keeps the id of a freed event, and
   closing the document cancels that one: soffice aborts, or fails later on a corrupted heap. The

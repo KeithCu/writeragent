@@ -1190,14 +1190,14 @@ class _DocumentProxy:
         """
         return _result(call_host_tool("document_set_properties", title=title, subject=subject, author=author, description=description, keywords=keywords, user_defined=user_defined, remove_user_defined=remove_user_defined))
 
-    def undo(self, *, steps: int | None = None, user_asked: bool | None = None) -> _Item:
+    def undo(self, *, steps: int | None = None, include_user_edits: bool | None = None) -> _Item:
         """Undo the last change(s) you made in the document (all document types). By default only your own edits are undone; if the user changed the document afterwards, nothing is undone. Result reports undone plus can_undo/can_redo.
 
         Args:
             steps (optional): Number of steps to undo (default: 1).
-            user_asked (optional): Set to true only when the user asks to undo their own manual edits. 'Undo your last edit' means your edit; leave this false.
+            include_user_edits (optional): Set to true only when the user asks to undo their own manual edits. 'Undo your last edit' means your edit; leave this false.
         """
-        return _result(call_host_tool("document_undo", steps=steps, user_asked=user_asked))
+        return _result(call_host_tool("document_undo", steps=steps, include_user_edits=include_user_edits))
 
 document = _DocumentProxy()
 
@@ -2478,7 +2478,7 @@ class _ShapeProxy:
         return _result(call_host_tool("shape_get_summary", page=page, match=match, fields=fields, top_level_only=top_level_only))
 
     def get_tree(self, *, page: int | None = None) -> _Item:
-        """Read the page as a shape tree so you can fill blanks and see widgets without a screenshot. Empty or near-empty text boxes are fill targets (fillable=true) with name, geometry, and a label_hint (nearest text to the left or above). ControlShapes include type, name, and current value/state. CustomShapes with custom_geometry_empty=true have no Path/ViewBox and will not paint (recreate them; edit does not re-apply geometry). Address shapes by name from this tree — draw-page index shifts when other shapes sit between fields.
+        """Read the page as a shape tree so you can fill blanks and see widgets without a screenshot. Empty or near-empty text boxes are fill targets (fillable=true) with name, geometry, and a label_hint (nearest text to the left or above). ControlShapes include type, name, and current value/state. Connectors include connected_start/connected_end and start_side/end_side when explicitly attached. CustomShapes with custom_geometry_empty=true have no Path/ViewBox and will not paint (recreate them; edit does not re-apply geometry). Address shapes by name from this tree — draw-page index shifts when other shapes sit between fields.
 
         Args:
             page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.

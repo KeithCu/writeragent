@@ -33,16 +33,11 @@ _SKIP_NODE = pytest.mark.skipif(shutil.which("node") is None, reason="node not i
 #   (D: the open's question was asked while the page's select_script after a Save-then-switch was still on its way)
 #   busy 12
 #   (F: a refused Save of a built-in helper puts the earlier script's name back)
-# Window text replaced while unsaved and not stored:
-#   busy_kill 29, 140
-#   (Save's reply clears the host's dirty flag. The page reports later typing
-#    only when it polls that reply, and flush does not wait for the page, so
-#    the next open loads without asking.)
 _SKIP_SEEDS = {
     "idle": frozenset(),
     "busy": frozenset({12, 106, 112}),
     "busy_any": frozenset({106, 112}),
-    "busy_kill": frozenset({29, 58, 140}),
+    "busy_kill": frozenset({58}),
 }
 
 
@@ -201,3 +196,47 @@ def test_shown_text_is_not_recorded_under_the_next_document() -> None:
         assert not world.shown_pairs
         world._absorb_page({"session": "b", "script": "[Doc] one", "text": "doc b one\n"})
         assert world.shown_pairs == {("uid-b", "[Doc] one", "doc b one\n")}
+
+
+@_SKIP_NODE
+def test_check_replace_allows_load_replaced_in_same_poll_only() -> None:
+    with world_cm(0, OrderRun(seed=0), scenario="idle") as world:
+        world.typed_since_load = True
+        world.loaded_text = "old loaded\n"
+        world._absorb_page(
+            {
+                "session": "s2",
+                "script": "",
+                "text": "final\n",
+                "replaced": [
+                    {"old": "", "new": "first load\n", "unsaved": True},
+                    {"old": "first load\n", "new": "final\n", "unsaved": True},
+                ],
+            }
+        )
+        world.typed_since_load = True
+        with pytest.raises(AssertionError, match="window text replaced while unsaved"):
+            world._absorb_page(
+                {
+                    "session": "s3",
+                    "script": "",
+                    "text": "final\n",
+                    "replaced": [
+                        {"old": "unsaved typing\n", "new": "first load\n", "unsaved": True},
+                        {"old": "first load\n", "new": "final\n", "unsaved": True},
+                    ],
+                }
+            )
+        world.typed_since_load = True
+        with pytest.raises(AssertionError, match="window text replaced while unsaved"):
+            world._absorb_page(
+                {
+                    "session": "s4",
+                    "script": "",
+                    "text": "final\n",
+                    "replaced": [
+                        {"old": "", "new": "first load\n", "unsaved": True},
+                        {"old": "unsaved typing\n", "new": "final\n", "unsaved": True},
+                    ],
+                }
+            )

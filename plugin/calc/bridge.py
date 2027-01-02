@@ -188,12 +188,12 @@ class CalcBridge:
         is the only place they resolve.
         """
         clean_name = name.strip()
-        if not clean_name:
+        if not clean_name or ":" in clean_name:
+            # Neither Calc sheet names (ScDocument::ValidTabName,
+            # sc/source/core/data/document.cxx) nor defined names can contain ":".
             return None
 
-        prefix, bare_name = split_sheet_prefix(clean_name)
-        if ":" in bare_name:
-            return None
+        prefix, bare_name = self.split_prefix(clean_name)
 
         sheets = self.doc.getSheets()
 

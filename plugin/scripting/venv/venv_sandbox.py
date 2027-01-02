@@ -63,9 +63,14 @@ from plugin.scripting.payload_codec import (
 from plugin.scripting.calc_range import materialize_inputs
 from plugin.scripting.excel_xl import make_xl
 from plugin.scripting.named_scripts import named_scripts_for
-from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image_payload, to_wire
+from plugin.scripting.venv.to_wire import (
+    UnsupportedResultTypeError,
+    WireConversionError,
+    plot_image_payload,
+    to_wire,
+)
 from plugin.scripting.venv import optional_import
-from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
+from plugin.contrib.compiled_python_executor.executor import SandboxExecutor, format_user_traceback
 from plugin.contrib.compiled_python_executor._validate import refused_import
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 from plugin.framework.ipc import UserStopped
@@ -737,17 +742,7 @@ def serialize_result(
     binary grid fast path instead of a list of row dicts.
     *image_formats* ``None`` leaves a nested matplotlib figure as SVG.
     """
-    try:
-        return to_wire(obj, force=force, image_formats=image_formats)
-    except UnsupportedResultTypeError:
-        # The caller shows an open figure instead, or the cell error names the type; neither is a host fault to log.
-        raise
-    except Exception:
-        log.exception(
-            "venv_sandbox serialize_result failed for value %s",
-            describe_wire_value(obj),
-        )
-        raise
+    return to_wire(obj, force=force, image_formats=image_formats)
 
 
 def _figure_is_blank(fig: Any) -> bool:
@@ -911,6 +906,14 @@ def _arm_alarm(executor: SandboxExecutor, deadline: float, timeout_sec: int) -> 
     return None
 
 
+def _format_conversion_error(exc: Exception, message: str) -> str:
+    """Include the exception type unless *exc* already carries a plain wire message."""
+    if isinstance(exc, (UnsupportedResultTypeError, WireConversionError)):
+        return message
+    exc_type = type(exc).__name__
+    return f"{exc_type}: {message}" if message and message != exc_type else exc_type
+
+
 def _format_base_exception(executor: SandboxExecutor, exc: BaseException, deadline: float, timeout_sec: int) -> tuple[str | None, str]:
     """Format an escaped exception safely, bounding script ``__str__`` to the remaining request time."""
     if isinstance(exc, ExecutionTimeoutError):
@@ -1050,16 +1053,24 @@ _NUMPY_DEFAULT_PRINTOPTIONS: dict[str, Any] = {
     "legacy": False,
     "override_repr": None,
 }
+_NUMPY_DEFAULT_BUFSIZE = 8192
+
+
 @dataclass(frozen=True)
 class _IsolatedLibrarySnapshot:
     pandas_options: dict[str, Any] | None
     mpl_params: dict[str, Any] | None
     numpy_err: dict[str, str] | None
     numpy_printoptions: dict[str, Any] | None
+    numpy_bufsize: int | None
+    numpy_errcall: Any
+    scipy_special_err: dict[str, str] | None
     sklearn_config: dict[str, Any] | None
     decimal_live_context: decimal.Context
     decimal_context: decimal.Context
     decimal_default_context: decimal.Context
+    decimal_basic_context: decimal.Context
+    decimal_extended_context: decimal.Context
     warning_filters: list[Any]
     calendar_firstweekday: int
 
@@ -1142,6 +1153,8 @@ def _begin_isolated_library_guard() -> None:
         mpl_params = {k: list(v) if isinstance(v, list) else v for k, v in mpl_mod.rcParams.copy().items()}
     numpy_err = None
     numpy_printoptions = None
+    numpy_bufsize = None
+    numpy_errcall = None
     np_mod = sys.modules.get("numpy")
     if np_mod is not None:
         numpy_err = dict(np_mod.geterr())
@@ -1149,6 +1162,12 @@ def _begin_isolated_library_guard() -> None:
             k: dict(v) if isinstance(v, dict) else v
             for k, v in np_mod.get_printoptions().items()
         }
+        numpy_bufsize = np_mod.getbufsize()
+        numpy_errcall = np_mod.geterrcall()
+    scipy_special_err = None
+    scipy_special_mod = sys.modules.get("scipy.special")
+    if scipy_special_mod is not None:
+        scipy_special_err = dict(scipy_special_mod.geterr())
     sklearn_config = None
     sklearn_mod = sys.modules.get("sklearn")
     if sklearn_mod is not None:
@@ -1159,10 +1178,15 @@ def _begin_isolated_library_guard() -> None:
         mpl_params=mpl_params,
         numpy_err=numpy_err,
         numpy_printoptions=numpy_printoptions,
+        numpy_bufsize=numpy_bufsize,
+        numpy_errcall=numpy_errcall,
+        scipy_special_err=scipy_special_err,
         sklearn_config=sklearn_config,
         decimal_live_context=live_decimal_ctx,
         decimal_context=live_decimal_ctx.copy(),
         decimal_default_context=decimal.DefaultContext.copy(),
+        decimal_basic_context=decimal.BasicContext.copy(),
+        decimal_extended_context=decimal.ExtendedContext.copy(),
         warning_filters=list(warnings.filters),
         calendar_firstweekday=calendar.firstweekday(),
     )
@@ -1172,9 +1196,10 @@ def _restore_isolated_library_settings() -> None:
     """Put process-global library settings back after an isolated cell.
 
     A third-party library that was not imported when the cell started is reset
-    if the cell imported it: pandas options, numpy error/print settings, and
-    scikit-learn config to their defaults, matplotlib rcParams to the settings
-    loaded at import. Nothing is imported just to reset.
+    if the cell imported it: pandas options, numpy error/print/buffer/errcall
+    settings, scipy.special error settings, and scikit-learn config to their
+    defaults, matplotlib rcParams to the settings loaded at import. Nothing is
+    imported just to reset.
     """
     snapshot = _ISOLATED_LIBRARY_SNAPSHOT
     if snapshot is None or RUNNER.still_running():
@@ -1216,6 +1241,23 @@ def _restore_isolated_library_settings() -> None:
             target_opts = snapshot.numpy_printoptions
         if _dict_differs_by_id(current_opts, target_opts):
             np_mod.set_printoptions(**target_opts)
+        target_bufsize = _NUMPY_DEFAULT_BUFSIZE if snapshot.numpy_bufsize is None else snapshot.numpy_bufsize
+        np_mod.setbufsize(target_bufsize)
+        # Compare by identity so a custom error handler with a raising __ne__ cannot fail restore.
+        if np_mod.geterrcall() is not snapshot.numpy_errcall:
+            np_mod.seterrcall(snapshot.numpy_errcall)
+    scipy_special_mod = sys.modules.get("scipy.special")
+    if scipy_special_mod is not None:
+        current_sc_err = scipy_special_mod.geterr()
+        if snapshot.scipy_special_err is None:
+            # Defaults are "ignore" for every category except "memory"; a fresh thread cannot
+            # supply them because the settings are per thread only from scipy 1.16.
+            target_sc_err = {k: "raise" if k == "memory" else "ignore" for k in current_sc_err}
+        else:
+            target_sc_err = snapshot.scipy_special_err
+        sc_changes = {k: v for k, v in target_sc_err.items() if current_sc_err.get(k) != v}
+        if sc_changes:
+            scipy_special_mod.seterr(**sc_changes)
     sklearn_mod = sys.modules.get("sklearn")
     if sklearn_mod is not None:
         current_config = sklearn_mod.get_config()
@@ -1233,6 +1275,8 @@ def _restore_isolated_library_settings() -> None:
     decimal.setcontext(snapshot.decimal_live_context)
     _restore_decimal_context(snapshot.decimal_live_context, snapshot.decimal_context)
     _restore_decimal_context(decimal.DefaultContext, snapshot.decimal_default_context)
+    _restore_decimal_context(decimal.BasicContext, snapshot.decimal_basic_context)
+    _restore_decimal_context(decimal.ExtendedContext, snapshot.decimal_extended_context)
     saved_filters = snapshot.warning_filters
     import_added = import_warning_filters()
     target_filters = [*import_added, *saved_filters] if import_added else saved_filters
@@ -1642,12 +1686,39 @@ def _run_on_executor(
             serialized, extra_stdout = None, ""
         else:
             # A value of a script's own class runs its methods here.
-            with executor.time_limited(_time_left(deadline)):
-                serialized, extra_stdout = _serialize_cell_result(
-                    result,
-                    force=force,
-                    one_figure=one_figure,
-                    image_formats=image_formats,
+            # Return conversion errors without an internal traceback, matching InterpreterError.
+            try:
+                with executor.time_limited(_time_left(deadline)):
+                    serialized, extra_stdout = _serialize_cell_result(
+                        result,
+                        force=force,
+                        one_figure=one_figure,
+                        image_formats=image_formats,
+                    )
+            except Exception as e:
+                if not isinstance(e, UnsupportedResultTypeError):
+                    log.exception(
+                        "venv_sandbox result conversion failed for value %s",
+                        type(result).__name__,
+                    )
+                err_code, message = _format_base_exception(executor, e, deadline, timeout_sec)
+                user_tb = ""
+                if err_code is None:
+                    message = _format_conversion_error(e, message)
+                    message, hint = _with_fix_hint(message)
+                    user_tb = format_user_traceback(e, code)
+                    if not user_tb and e.__cause__ is not None:
+                        user_tb = format_user_traceback(e.__cause__, code)
+                    if user_tb and hint:
+                        user_tb = f"{user_tb}\nHint: {hint}"
+                return _fail_cell(
+                    executor,
+                    prior_result,
+                    message,
+                    code=err_code,
+                    stdout=print_outputs_from_state(executor.state),
+                    user_traceback=user_tb,
+                    deadline=deadline,
                 )
 
         if is_split_grid(serialized):
@@ -1689,9 +1760,10 @@ def _run_on_executor(
             deadline=deadline,
         )
     except BaseException as e:
-        # An Exception here is a pickle-boundary failure, raised after the executor
-        # returns. The others are SystemExit, KeyboardInterrupt, GeneratorExit and a
-        # script's own BaseException subclass, which the executor does not catch.
+        # Conversion errors are handled around _serialize_cell_result above. What
+        # reaches here is an unexpected host exception or SystemExit,
+        # KeyboardInterrupt, GeneratorExit, or a script's own BaseException subclass,
+        # which the executor does not catch.
         # They must not leave run_sandboxed_code: after EXEC_STARTED a process
         # death is not replayed, and every shared session on that worker is
         # dropped. compute_service calls run_sandboxed_code directly, so this

@@ -1436,6 +1436,8 @@ def test_apply_para_props_skips_highlight_when_run_has_background():
         ("<dl><dt>x</dt></dl>", True),
         ("<figure></figure>", True),
         ("<header>h</header>", True),
+        ("Hello <!-- <p>x</p> --> world", False),
+        ("<script><p>x</p></script>Hello", False),
     ],
 )
 def test_content_has_block_markup(html, expected):
@@ -1452,6 +1454,9 @@ def test_content_has_block_markup(html, expected):
         (r"a" + "\n" + r"\(x\)", True),
         (r"a\n\nb \(x\)", True),
         (r"\(\nabla\)", False),
+        ("Hello <!-- \n<br>\n --> world", False),
+        ("Hello <!-- <p>x</p> --> world", False),
+        ("<script>\nconst x = 1;\n</script>Hello", False),
     ],
 )
 def test_content_is_block_math_cases(content, expected):

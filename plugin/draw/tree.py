@@ -59,6 +59,10 @@ _NEAR_EMPTY_RE = re.compile(r"[\s._\-–—•·□■☐☑☒╳]*")
 # are not fill targets even when getString exists.
 _NON_FILLABLE_TYPE_MARKERS = ("LineShape", "ConnectorShape", "GroupShape", "GraphicObjectShape", "OLE2Shape", "TableShape", "PluginShape", "MediaShape", "ControlShape", "PageShape", "MeasureShape")
 
+# SdrObject::GetVertexGluePoint (svx/source/svdraw/svdobj.cxx) numbers the default glue points.
+GLUE_SIDES: dict[str, int] = {"top": 0, "right": 1, "bottom": 2, "left": 3}
+_GLUE_SIDE_NAMES: dict[int, str] = {index: side for side, index in GLUE_SIDES.items()}
+
 # 2 mm of import slop when deciding left/above alignment.
 _LABEL_ALIGN_SLACK = 200
 
@@ -684,10 +688,17 @@ def build_shape_tree(xshapes: Any, base_index: str | None = None) -> list[dict[s
             node["geometry"] = geom
 
         if "ConnectorShape" in shape_type:
-            for prop, key in (("StartShape", "connected_start"), ("EndShape", "connected_end")):
+            for prop, key, glue_prop, side_key in (
+                ("StartShape", "connected_start", "StartGluePointIndex", "start_side"),
+                ("EndShape", "connected_end", "EndGluePointIndex", "end_side"),
+            ):
                 linked: Any = uno_read(lambda: shape.getPropertyValue(prop), None)
                 if linked:
                     node[key] = {"name": _safe_attr(linked, "Name"), "text": (shape_text(linked) or "").strip()}
+                    # SdrEdgeObj::getGluePointIndex (svx/source/svdraw/svdoedge.cxx:2662-2673) returns -1 for auto-routed ends.
+                    side = _GLUE_SIDE_NAMES.get(uno_read(lambda: int(shape.getPropertyValue(glue_prop)), -1))
+                    if side is not None:
+                        node[side_key] = side
 
         style: dict[str, Any] = {}
         for prop in [
@@ -742,7 +753,8 @@ class GetDrawTree(ToolBase):
         "Read the page as a shape tree so you can fill blanks and see widgets without a screenshot. "
         "Empty or near-empty text boxes are fill targets (fillable=true) with name, geometry, and a "
         "label_hint (nearest text to the left or above). ControlShapes include type, name, and current "
-        "value/state. CustomShapes with custom_geometry_empty=true have no Path/ViewBox and will not "
+        "value/state. Connectors include connected_start/connected_end and start_side/end_side when "
+        "explicitly attached. CustomShapes with custom_geometry_empty=true have no Path/ViewBox and will not "
         "paint (recreate them; edit does not re-apply geometry). Address shapes by name from this tree "
         "— draw-page index shifts when other shapes sit between fields."
     )

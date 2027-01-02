@@ -29,6 +29,7 @@ from plugin.doc.compound_undo import add_undo_action
 from plugin.doc.text_helpers import (
     KeepViewSelection,
     TrackedDeletions,
+    anchored_shapes,
     enumerable_range,
     is_writer_layout_copy,
     iter_elements,
@@ -398,6 +399,39 @@ def carried_frame_ids(content: str) -> frozenset[str]:
 def carries_frame_object(carried_ids: frozenset[str], name: str) -> bool:
     """True when *carried_ids* contains any XHTML id form of *name*."""
     return bool(name) and any(key in carried_ids for key in _xhtml_id_keys(name))
+
+
+def dispose_rebuilt_frames(
+    text_range: Any,
+    prepared: str,
+    *,
+    keep: Sequence[Any] = (),
+) -> None:
+    """Dispose frames in *text_range* whose wrappers remain in *prepared* so HTML import replaces them.
+
+    ``keep_placeholder_images`` has already swapped uniquely matched unchanged frame wrappers
+    for markers in *prepared*, so any wrapper still present in *prepared* was either edited
+    or has an id shared by several objects in the range and will be rebuilt by the HTML
+    import. Objects in *keep* (live originals already swapped for markers by
+    ``keep_placeholder_images``) are skipped even when another wrapper in *prepared* shares
+    their id, so a kept shape is not disposed and renamed on paste. Disposing the matching
+    live object first keeps an edited text box or floating formula from landing beside the
+    original on ranges where LibreOffice's delete leaves the anchor intact
+    (``IsSelectFrameAnchoredAtPara`` and ``IsDestroyFrameAnchoredAtChar``,
+    ``sw/source/core/undo/undobj.cxx``). Call only when Track Changes is off: ``dispose()`` is
+    not a tracked deletion, so Reject All would drop the rebuilt frame with the inserted text
+    and leave no original behind.
+    """
+    rebuilt = carried_frame_ids(prepared)
+    if not rebuilt:
+        return
+    for obj in [
+        obj
+        for obj in anchored_shapes(enumerable_range(text_range))
+        if carries_frame_object(rebuilt, uno_read(obj.getName, "").strip())
+        and not any(uno_same(obj, orig) is True for orig in keep)
+    ]:
+        obj.dispose()
 
 
 def carried_image_names(content: str, model: Any = None) -> frozenset[str]:
@@ -1898,6 +1932,11 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
         self._unshown_frames_range = unshown_frames_range
         self._kept = []
         self._unshown = None
+
+    @property
+    def kept_originals(self) -> tuple[Any, ...]:
+        """Live UNO objects already swapped for markers so callers do not dispose them as rebuilt."""
+        return tuple(item.original for item in self._kept)
 
     def __enter__(self) -> str:
         swapped, self._kept = (

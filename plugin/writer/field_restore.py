@@ -50,7 +50,7 @@ from plugin.framework.uno_context import parse_uno_locale, supports_service, uno
 from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE, header_field_title, read_field_span
 from .range_copy import copy_field_into, field_presentation, portion_field
 from .word_diff_split import common_word_affix, split_change, tokenize
-from .xhtml_style_postprocess import TAG_BODY, matching_tag_end, visible_html_text
+from .xhtml_style_postprocess import EXPORTED_FIELD_TITLES, TAG_BODY, matching_tag_end, visible_html_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -65,26 +65,13 @@ log = logging.getLogger("writeragent.writer")
 #
 # LO's XHTML filter (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
 # ODF text fields template) sets ``title`` to ``local-name()`` of the ODF
-# field element. Restore only the letterhead-useful subset in
-# ``HEADER_FIELD_SPECS``; extend it when a real document needs another
-# field, which turns that refusal into a restore. Any other title in this
-# set is refused with ``FIELD_NOT_RESTORED`` so StarWriter import does not
-# silently flatten it to plain text. GetReference / cross-ref is a separate
-# loss class (different markup, not this XSLT ``title=`` path).
-_EXPORTED_FIELD_TITLES: frozenset[str] = frozenset(
-    (
-        "author-initials author-name chapter character-count creation-date "
-        "creation-time creator date description editing-cycles editing-duration "
-        "file-name image-count initial-creator keywords modification-date "
-        "modification-time object-count page-continuation page-count "
-        "page-number paragraph-count print-date print-time printed-by "
-        "sender-city sender-company sender-country sender-email sender-fax "
-        "sender-firstname sender-initials sender-lastname sender-phone-private "
-        "sender-phone-work sender-position sender-postal-code "
-        "sender-state-or-province sender-street sender-title sheet-name "
-        "subject table-count time title user-defined word-count"
-    ).split()
-)
+# field element, listed in ``EXPORTED_FIELD_TITLES``. Restore only the
+# letterhead-useful subset in ``HEADER_FIELD_SPECS``; extend it when a real
+# document needs another field, which turns that refusal into a restore. Any
+# other title in ``EXPORTED_FIELD_TITLES`` is refused with ``FIELD_NOT_RESTORED``
+# so StarWriter import does not silently flatten it to plain text.
+# GetReference / cross-ref is a separate loss class (different markup, not this
+# XSLT ``title=`` path).
 _FIELD_SPAN_OPEN_RE = re.compile(r'<span\b' + TAG_BODY + r'>', re.IGNORECASE)
 _ATTR_RE = re.compile(r'([\w:.-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
 _FIELD_TOKEN_RE = re.compile(
@@ -222,7 +209,7 @@ def _iter_rewritable_field_spans(
 
         title = attrs.get("title", "").strip().lower()
         restorable = title in _FIELD_TITLE_TO_SERVICE
-        if not restorable and title not in _EXPORTED_FIELD_TITLES:
+        if not restorable and title not in EXPORTED_FIELD_TITLES:
             continue
 
         is_self_closing = tag_str[:-1].rstrip().endswith("/")
@@ -1058,7 +1045,6 @@ def _keep_if_shows(
 
 
 def _restore_flat_fields_in_elems(
-    model: Any,
     text_obj: Any,
     old_text: str,
     items: Sequence[tuple[int, str, Any]],
@@ -1162,7 +1148,6 @@ def restore_flattened_fields(
         return _keep_if_shows(model, text_obj, created[0], expected)
 
     _restore_flat_fields_in_elems(
-        model,
         text_obj,
         old.text,
         [(off, shown, field) for off, field, shown in old.fields],
@@ -1308,7 +1293,6 @@ def restore_snapshot_flattened_fields(
         return [
             (field.shown, field.content)
             for field in _restore_flat_fields_in_elems(
-                model,
                 dest,
                 snap.text,
                 [(field.offset, field.shown, field) for field in snap.fields],

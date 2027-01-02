@@ -2842,13 +2842,17 @@ def press_record(*, listener: Any = None) -> None:
 
     Dispatching ``RECORD_CLICKED`` when the label is Send does not match the
     URP click, which already requires the Record label. A real short click is
-    mouse press then release (``actionPerformed`` is swallowed when that release
-    already dispatched).
+    mouse press, ActionEvent, then release (the in-press ActionEvent is
+    swallowed and release dispatches ``RECORD_CLICKED``).
     """
     _require_debug()
     sl = _sl(listener)
     if sl is not None:
         notify_record_mouse_pressed(sl)
+        if sl._record_gesture.holding:
+            action = getattr(sl, "on_action_performed", None)
+            if callable(action):
+                action(None)
         notify_record_mouse_released(sl)
         return
     _send_event_or_urp(SendEventKind.RECORD_CLICKED, listener=None)
@@ -3185,7 +3189,6 @@ def next_hello_ok(*, listener: Any = None, timeout: float = 60.0) -> bool:
 
 _FAKE_VISION_NAME = "writeragent_fake_vision.json"
 _FAKE_VISION_LOCK = threading.Lock()
-_FAKE_VISION_MODE = "off"
 _FAKE_VISION_ORIG: dict[tuple[Any, str], Any] = {}
 _FAKE_VISION_STATE: dict[str, Any] = {}
 FAKE_VISION_MODES = ("ok", "fail_second", "timeout", "slow", "export_fail", "unavailable", "off")
@@ -3209,8 +3212,6 @@ def _apply_fake_vision(mode: str) -> None:
     _require_debug()
     if mode not in FAKE_VISION_MODES:
         raise ValueError(f"unknown fake vision mode {mode!r}")
-    global _FAKE_VISION_MODE
-    _FAKE_VISION_MODE = mode
     import plugin.vision.vision_availability as availability
     import plugin.vision.vision_runner as runner
     import plugin.writer.images.image_tools as image_tools
