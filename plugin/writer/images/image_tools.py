@@ -32,7 +32,7 @@ from plugin.calc.calc_utils import anchor_shape_at_cell, selection_top_left_cell
 from plugin.doc import visual_helpers
 from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_shape_insert_undo, edit_with_property_undo
 from plugin.doc.text_helpers import KeepViewSelection, clone_text_range
-from plugin.framework.errors import ToolExecutionError, best_effort, uno_read
+from plugin.framework.errors import ToolExecutionError, best_effort, is_disposal, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import execute_dispatch, get_ctx, uno_any, uno_same
 from plugin.writer.images import image_mark
@@ -103,6 +103,22 @@ def _graphic_from_provider(ctx: Any, file_url: str) -> Any | None:
     except Exception as ex:
         log.debug("_graphic_from_provider failed: %s", ex)
         return None
+
+
+def _require_decodable_image(ctx: Any | None, img_path: str) -> None:
+    """Raise when GraphicProvider cannot decode *img_path*.
+
+    Setting GraphicURL on a Writer picture accepts a missing or undecodable
+    file and still inserts an empty graphic (``SwXFrame`` GraphicURL,
+    ``sw/source/core/unocore/unoframe.cxx:2822-2827``).
+    ``GraphicProvider.queryGraphic`` returns no graphic then
+    (``vcl/source/graphic/UnoGraphicProvider.cxx:306``). Checking first keeps
+    a header/footer insert from turning the region on, which empties undo.
+    """
+    load_ctx = ctx if ctx is not None else get_ctx()
+    xgraphic = _graphic_from_provider(load_ctx, _file_url_for_path(img_path))
+    if xgraphic is None or xgraphic.GraphicType == GRAPHIC_EMPTY:
+        raise RuntimeError("Could not load image: %s" % img_path)
 
 
 def graphic_from_bytes(ctx: Any, data: bytes) -> Any:
@@ -387,41 +403,57 @@ def insert_image_into_header_footer(
     if write_lands_in_shared(style, region):
         raise ToolExecutionError(mirrored_region_message(region), code="INVALID_PARAM")
 
+    # Decode before any page-style write: GraphicURL accepts a missing file, and
+    # turning the region on empties undo (set_header_footer_auto_height).
+    _require_decodable_image(ctx, img_path)
+
     # Enable region + auto-height + embed are separate UNO steps; group them.
     with WriterCompoundUndo(model, _("WriterAgent: Insert image in header/footer")):
         before = header_footer_layout(style, region)
         is_on_prop, text_prop = REGION_PROPS[region]
-        # Every page-style write empties the undo stack (set_header_footer_auto_height), so the
-        # writes happen only when needed and the result says when one did.
-        undo_cleared = not style.getPropertyValue(is_on_prop)
-        if undo_cleared:
-            style.setPropertyValue(is_on_prop, True)
-        if auto_height and set_header_footer_auto_height(style, region, True):
-            undo_cleared = True
-        after = header_footer_layout(style, region)
+        was_on = style.getPropertyValue(is_on_prop)
+        try:
+            # Every page-style write empties the undo stack (set_header_footer_auto_height), so the
+            # writes happen only when needed and the result says when one did.
+            undo_cleared = not was_on
+            if undo_cleared:
+                style.setPropertyValue(is_on_prop, True)
+            if auto_height and set_header_footer_auto_height(style, region, True):
+                undo_cleared = True
+            after = header_footer_layout(style, region)
 
-        region_text = style.getPropertyValue(text_prop)
-        cursor = region_text.createTextCursorByRange(region_text.getEnd())
-        width_units, height_units = visual_helpers.mm_to_units(width_mm, height_mm)
-        graphic = _insert_embedded_at_writer_cursor(
-            model,
-            img_path,
-            width_units,
-            height_units,
-            title,
-            description,
-            text_cursor=cursor,
-            text_container=region_text,
-            ctx=ctx,
-        )
-        return {
-            "graphic": graphic,
-            "style_name": _page_style_name(style, style_name),
-            "region": region,
-            "auto_height": bool(auto_height),
-            "layout_changed": before != after,
-            "undo_cleared": undo_cleared,
-        }
+            region_text = style.getPropertyValue(text_prop)
+            cursor = region_text.createTextCursorByRange(region_text.getEnd())
+            width_units, height_units = visual_helpers.mm_to_units(width_mm, height_mm)
+            graphic = _insert_embedded_at_writer_cursor(
+                model,
+                img_path,
+                width_units,
+                height_units,
+                title,
+                description,
+                text_cursor=cursor,
+                text_container=region_text,
+                ctx=ctx,
+            )
+            return {
+                "graphic": graphic,
+                "style_name": _page_style_name(style, style_name),
+                "region": region,
+                "auto_height": bool(auto_height),
+                "layout_changed": before != after,
+                "undo_cleared": undo_cleared,
+            }
+        except Exception as e:
+            if is_disposal(e):
+                raise
+            # A failed insert turns a region that was off back off.
+            if not was_on:
+                best_effort(
+                    lambda: style.setPropertyValue(is_on_prop, False),
+                    "insert_image_into_header_footer: rollback %s failed" % is_on_prop,
+                )
+            raise
 
 
 def _page_style_name(style: Any, requested: str) -> str:
