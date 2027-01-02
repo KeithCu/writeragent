@@ -1778,6 +1778,31 @@ def test_inline_html_replace_undo_keeps_paragraph_font_and_size_uno(ctx: Any, do
 
 @native_test
 @with_native_doc("writer")
+def test_inline_html_replace_keeps_char_style_look_beside_direct_neighbour_uno(ctx: Any, doc: Any) -> None:
+    """A replaced Emphasis word stays italic when the text after it has the same direct colour and is italic."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    reset_body(doc, ctx, "two three")
+    whole = find_first(doc, "two three")
+    whole.setPropertyValue("CharFontName", "DejaVu Sans")
+    whole.setPropertyValue("CharHeight", 11.0)
+    three = find_first(doc, " three")
+    three.setPropertyValue("CharColor", 0xFF0000)
+    three.setPropertyValue("CharPosture", ITALIC)
+    two = find_first(doc, "two")
+    two.setPropertyValue("CharStyleName", "Emphasis")
+    two.setPropertyValue("CharColor", 0xFF0000)
+
+    res = tool.execute(tctx, target="search", old_content="two", content="<b>two</b>")
+    assert res.get("status") == "ok", res
+    after_two = find_first(doc, "two")
+    assert after_two.getPropertyValue("CharStyleName") == "Emphasis"
+    assert int(after_two.getPropertyValue("CharColor")) == 0xFF0000
+    assert after_two.getPropertyValue("CharPosture") == ITALIC
+
+
+@native_test
+@with_native_doc("writer")
 def test_inline_html_replace_keeps_char_style_and_superscript_uno(ctx: Any, doc: Any) -> None:
     """Partial inline HTML replace keeps Emphasis character style or superscript for search and selection."""
     tool = ApplyDocumentContent()

@@ -1606,13 +1606,12 @@ def _isolate_marker_char_formatting(model: Any, span: Any, keep: Mapping[str, An
         reset_direct_char_formatting(span, keep)
         return
 
+    # Applying a character style removes the direct attributes that style also sets
+    # (SwpHints::BuildPortions, sw/source/core/txtnode/thints.cxx:817-853), so a kept style is
+    # set even when the markers already have it. Otherwise a direct value from the neighbouring
+    # text would stay on top of the style.
     want_style = keep.get("CharStyleName") or "Standard"
-    cur_style = span.getPropertyValue("CharStyleName") or ""
-    cur_styles = span.getPropertyValue("CharStyleNames") or ()
-    if want_style == "Standard":
-        if cur_style or cur_styles:
-            span.setPropertyValue("CharStyleName", "Standard")
-    elif cur_style != want_style or len(cur_styles) > 1:
+    if want_style != "Standard" or span.getPropertyValue("CharStyleName") or span.getPropertyValue("CharStyleNames"):
         span.setPropertyValue("CharStyleName", want_style)
 
     p_style = model.getStyleFamilies().getByName("ParagraphStyles").getByName(
