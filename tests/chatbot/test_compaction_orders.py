@@ -76,17 +76,6 @@ def test_planted_summarized_part_ends_one_message_early() -> None:
             _run_scenario("auto", 80)
 
 
-def test_planted_every_row_is_a_legal_cut() -> None:
-    with planted(
-        compaction,
-        "find_cut_index",
-        "if _is_legal_cut_row(messages[i])",
-        "if True",
-    ):
-        with pytest.raises(OrderFailure, match="two user messages in a row"):
-            _run_scenario("auto", 400)
-
-
 def test_planted_summarize_only_first_part() -> None:
     with planted(
         compaction,

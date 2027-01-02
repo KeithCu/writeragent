@@ -282,6 +282,13 @@ def estimate_message_tokens(msg: dict[str, Any]) -> int:
         fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
         tokens += estimate_tokens_rough(fn.get("name"))
         tokens += estimate_tokens_rough(fn.get("arguments"))
+    for key in ("reasoning", "reasoning_content"):
+        val = msg.get(key)
+        if isinstance(val, str) and val:
+            tokens += estimate_tokens_rough(val)
+    details = msg.get("reasoning_details")
+    if details:
+        tokens += estimate_tokens_rough(json.dumps(details, ensure_ascii=False, separators=(",", ":")))
     tokens += (n_img + n_aud) * IMAGE_BLOCK_TOKENS
     return max(1, tokens)
 
@@ -694,11 +701,11 @@ def messages_for_llm(session: ChatSession) -> list[dict[str, Any]]:
     state = _drop_stale_compaction(session, messages)
     if state is None:
         return sanitize_tool_pairs(list(messages))
-    tail = _apply_tail_stubs(messages, state.first_kept_index, state.stubbed_tool_call_ids)
-    # When the cut starts on an assistant row, omit_ack avoids adjacent assistant messages.
+    tail = sanitize_tool_pairs(_apply_tail_stubs(messages, state.first_kept_index, state.stubbed_tool_call_ids))
+    # Sanitize before checking role: a dropped empty assistant row (dangling or
+    # phantom tool_calls) would otherwise set omit_ack and leave two user rows adjacent.
     omit_ack = bool(tail) and tail[0].get("role") == "assistant"
-    view = [messages[0]] + summary_pair(state.summary, omit_ack=omit_ack) + tail
-    return sanitize_tool_pairs(view)
+    return [messages[0]] + summary_pair(state.summary, omit_ack=omit_ack) + tail
 
 
 def is_context_overflow_error(text: str | None) -> bool:

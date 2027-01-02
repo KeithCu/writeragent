@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import types
@@ -1361,6 +1362,96 @@ def test_resolve_context_window_provider_exceptions():
             raise RuntimeError("endpoint failed")
 
     assert MF.resolve_context_window(BadEndpointClient()) is None
+
+
+def test_estimate_message_tokens_counts_reasoning_replay():
+    reasoning = "r" * 4000
+    reasoning_content = "c" * 8000
+    details = [{"type": "reasoning.encrypted", "data": "d" * 12000, "index": 0}]
+    blob = json.dumps(details, ensure_ascii=False, separators=(",", ":"))
+
+    assert C.estimate_message_tokens({"role": "assistant", "content": "", "reasoning": reasoning}) == C.estimate_tokens_rough(reasoning)
+    assert C.estimate_message_tokens({"role": "assistant", "content": "", "reasoning_content": reasoning_content}) == C.estimate_tokens_rough(reasoning_content)
+    assert C.estimate_message_tokens({"role": "assistant", "content": "", "reasoning_details": details}) == C.estimate_tokens_rough(blob)
+
+    combined = {
+        "role": "assistant",
+        "content": "done",
+        "reasoning": reasoning,
+        "reasoning_content": reasoning_content,
+        "reasoning_details": details,
+    }
+    expected = (
+        C.estimate_tokens_rough("done")
+        + C.estimate_tokens_rough(reasoning)
+        + C.estimate_tokens_rough(reasoning_content)
+        + C.estimate_tokens_rough(blob)
+    )
+    assert C.estimate_message_tokens(combined) == expected
+    assert C.estimate_message_tokens({"role": "assistant", "content": "", "reasoning": "", "reasoning_content": None, "reasoning_details": []}) == 1
+
+
+def test_compaction_cut_on_dropped_assistant_keeps_ack():
+    dangling = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [{"id": "tc1", "function": {"name": "get_content", "arguments": "{}"}}],
+    }
+    phantom = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [{"id": "", "function": {"name": "get_content", "arguments": "{}"}}],
+    }
+    phantom_tool = {"role": "tool", "tool_call_id": "", "content": "ignored"}
+
+    for extra_tail in (
+        [dangling, _msg("user", 20)],
+        [phantom, phantom_tool, _msg("user", 20)],
+    ):
+        messages = [_system_doc(50), _msg("user", 20), _msg("assistant", 30), *extra_tail]
+        cut = 3
+        session = DummySession(messages)
+        session.compaction = C.CompactionState(
+            summary="Test Summary",
+            first_kept_index=cut,
+            kept_message_id=id(messages[cut]),
+        )
+        view = C.messages_for_llm(session)
+        assert [m.get("role") for m in view] == ["system", "user", "assistant", "user"]
+        assert "Acknowledged. I will continue from the summary above." in view[2]["content"]
+
+    messages_empty_end = [_system_doc(50), _msg("user", 20), _msg("assistant", 30), dangling]
+    session_end = DummySession(messages_empty_end)
+    session_end.compaction = C.CompactionState(
+        summary="Test Summary",
+        first_kept_index=3,
+        kept_message_id=id(messages_empty_end[3]),
+    )
+    assert [m.get("role") for m in C.messages_for_llm(session_end)] == ["system", "user", "assistant"]
+
+
+def test_compaction_cut_on_assistant_with_text_and_dangling_tools_omits_ack():
+    messages = [
+        _system_doc(50),
+        _msg("user", 20),
+        _msg("assistant", 30),
+        {
+            "role": "assistant",
+            "content": "Checking now.",
+            "tool_calls": [{"id": "tc1", "function": {"name": "get_content", "arguments": "{}"}}],
+        },
+        _msg("user", 20),
+    ]
+    session = DummySession(messages)
+    session.compaction = C.CompactionState(
+        summary="Test Summary",
+        first_kept_index=3,
+        kept_message_id=id(messages[3]),
+    )
+    view = C.messages_for_llm(session)
+    assert [m.get("role") for m in view] == ["system", "user", "assistant", "user"]
+    assert view[2]["content"] == "Checking now."
+    assert "tool_calls" not in view[2]
 
 
 def test_compaction_cut_on_assistant_omits_ack():
