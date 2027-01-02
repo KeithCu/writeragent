@@ -467,8 +467,14 @@
           pendingNew = null;
         }
         if (pendingDelete !== null && msg.reply_to === pendingDelete.request) {
-          currentSelectedName = pendingDelete.name;
-          currentOrigin = originFromName(pendingDelete.name);
+          // A script picked while Delete was in flight stays shown; a Save As made then falls back to this script if it fails.
+          if (currentSelectedName === "") {
+            currentSelectedName = pendingDelete.name;
+            currentOrigin = originFromName(pendingDelete.name);
+          } else if (saveAsFrom !== null && saveAsFrom.name === "") {
+            saveAsFrom.name = pendingDelete.name;
+            saveAsFrom.origin = originFromName(pendingDelete.name);
+          }
           pendingDelete = null;
         }
       }
