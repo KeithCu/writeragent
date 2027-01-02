@@ -24,13 +24,14 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from html import unescape
 import logging
 import re
 from typing import TYPE_CHECKING, Any
 
 import uno
 
-from plugin.calc.address_utils import split_sheet_prefix
+from plugin.calc.address_utils import split_sheet_prefix_with_names
 from plugin.calc.navigation import WRITERAGENT_CELL_URL_PREFIX, normalize_cell_address
 from plugin.chatbot.dialogs import set_prop
 from plugin.doc.text_helpers import imported_span, insert_start_anchor
@@ -41,7 +42,7 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, uno_any
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -158,16 +159,20 @@ def strip_legacy_ai_label(text: str) -> str:
 _CELL_LINK_HTML_RE = re.compile(r'(href\s*=\s*)(["\'])cell://((?:(?!\2).)+)\2', re.IGNORECASE)
 
 
-def render_calc_cell_refs(text: str) -> str:
+def render_calc_cell_refs(text: str, sheet_names: Sequence[str] | None = None) -> str:
     """Rewrite ``cell://`` in HTML ``<a href>`` to the internal sidebar link scheme."""
     if not text or "cell://" not in text.lower():
         return text
 
     def _rewrite_href(match: re.Match[str]) -> str:
         prefix, quote, raw_addr = match.group(1), match.group(2), match.group(3)
-        addr = normalize_cell_address(raw_addr)
+        addr = normalize_cell_address(unescape(raw_addr), sheet_names)
         if not addr:
             return match.group(0)
+        # Switch a single-quoted attribute to double quotes when the quoted
+        # sheet name contains an apostrophe, so the emitted HTML stays valid.
+        if quote == "'" and "'" in addr:
+            quote = '"'
         return f"{prefix}{quote}{WRITERAGENT_CELL_URL_PREFIX}{addr}{quote}"
 
     return _CELL_LINK_HTML_RE.sub(_rewrite_href, text)
@@ -180,22 +185,39 @@ _AUTOLINK_SKIP_TAGS = frozenset({"a", "code", "pre", "script", "style"})
 _AUTOLINK_TAG_RE = re.compile(r"""<!--.*?-->|<(/?)([A-Za-z][\w:-]*)(?:[^>"']|"[^"]*"|'[^']*')*>""", re.DOTALL)
 _A1_PART = r"\$?[A-Z]{1,3}\$?[0-9]{1,7}"
 _SHEET_PART = r"\$?'(?:[^'\n]|'')+'|\$?[^\W\d]\w*"
-# Lookbehind excludes: & and ; (HTML entities like R&amp;D.A1), / and @ (URLs
-# and emails), : and - (chained ranges like A1:B2:C3 and identifiers), and
-# word/dot/quote/bang/$/# characters attached to a prefix.
-# Lookahead excludes: ( (function calls like LOG10(A1)), [.:!]\w (dotted
-# versions and chained ranges like Sheet1.A1.foo or A1:B2:C3), and trailing
-# word/$ characters.
-# Standalone abs requires a leading $ so mixed A$1 does not match currency
-# like US$100 or A$50.
-_PLAIN_CELL_REF_RE = re.compile(
-    rf"""(?<![\w.$'!/\\@#&;:-])
-    (?:(?P<sheet>{_SHEET_PART})[.!](?P<qcell>{_A1_PART})(?::(?:(?:{_SHEET_PART})[.!])?(?P<qend>{_A1_PART}))?
-      |(?P<start>{_A1_PART}):(?P<end>{_A1_PART})
-      |(?P<abs>\$[A-Z]{{1,3}}\$?[0-9]{{1,7}}))
-    (?![\w$(]|[.:!]\w)""",
-    re.VERBOSE,
-)
+
+
+def _compile_plain_cell_ref_re(sheet_part: str) -> re.Pattern[str]:
+    # Lookbehind excludes: & and ; (HTML entities like R&amp;D.A1), / and @ (URLs
+    # and emails), : and - (chained ranges like A1:B2:C3 and identifiers), and
+    # word/dot/quote/bang/$/# characters attached to a prefix.
+    # Lookahead excludes: ( (function calls like LOG10(A1)), [.:!]\w (dotted
+    # versions and chained ranges like Sheet1.A1.foo or A1:B2:C3), and trailing
+    # word/$ characters.
+    # Standalone abs requires a leading $ so mixed A$1 does not match currency
+    # like US$100 or A$50.
+    return re.compile(
+        rf"""(?<![\w.$'!/\\@#&;:-])
+        (?:(?P<sheet>{sheet_part})[.!](?P<qcell>{_A1_PART})(?::(?:(?:{sheet_part})[.!])?(?P<qend>{_A1_PART}))?
+          |(?P<start>{_A1_PART}):(?P<end>{_A1_PART})
+          |(?P<abs>\$[A-Z]{{1,3}}\$?[0-9]{{1,7}}))
+        (?![\w$(]|[.:!]\w)""",
+        re.VERBOSE,
+    )
+
+
+_PLAIN_CELL_REF_RE = _compile_plain_cell_ref_re(_SHEET_PART)
+
+
+def _plain_cell_ref_regex(sheet_names: Sequence[str]) -> re.Pattern[str]:
+    special = [name for name in sheet_names if any(ch in name for ch in ".!'")]
+    if not special:
+        return _PLAIN_CELL_REF_RE
+    # Match unquoted sheet names with dots, bangs, or apostrophes longest-first,
+    # case-insensitively only on the sheet name so A1 parts stay uppercase.
+    alts = [re.escape(name) for name in sorted(special, key=len, reverse=True)]
+    quoted_or_bare = f"(?i:{'|'.join(alts)})"
+    return _compile_plain_cell_ref_re(rf"(?:\$?'{quoted_or_bare}'|\$?{quoted_or_bare}|{_SHEET_PART})")
 
 
 def link_plain_cell_refs(html: str, sheet_names: Collection[str]) -> str:
@@ -210,12 +232,14 @@ def link_plain_cell_refs(html: str, sheet_names: Collection[str]) -> str:
     """
     if not html or not text_has_real_html_tag(html):
         return html
-    known = {name.casefold() for name in sheet_names}
+    names = tuple(sheet_names)
+    known = {name.casefold() for name in names}
+    pattern = _plain_cell_ref_regex(names)
 
     def _link(match: re.Match[str]) -> str:
         sheet = match.group("sheet")
         if sheet is not None:
-            sheet_name = split_sheet_prefix(match.group(0))[0]
+            sheet_name = split_sheet_prefix_with_names(match.group(0), names)[0]
             if sheet_name is None or sheet_name.casefold() not in known:
                 return match.group(0)
             first = match.group("qcell")
@@ -227,10 +251,8 @@ def link_plain_cell_refs(html: str, sheet_names: Collection[str]) -> str:
             first = match.group("abs")
             end = None
         span = f"{first}:{end}" if end is not None else first
-        target = normalize_cell_address(f"{sheet}.{span}" if sheet is not None else span)
-        # Skip quote-bearing targets: _CELL_LINK_ANCHOR_RE (rich_text_paste.py)
-        # and _CELL_HREF_RE (navigation.py) both stop at ' or ".
-        if not target or "'" in target or '"' in target:
+        target = normalize_cell_address(f"{sheet}.{span}" if sheet is not None else span, names)
+        if not target or '"' in target:
             return match.group(0)
         return f'<a href="cell://{target}">{match.group(0)}</a>'
 
@@ -240,7 +262,7 @@ def link_plain_cell_refs(html: str, sheet_names: Collection[str]) -> str:
     for tag_match in _AUTOLINK_TAG_RE.finditer(html):
         segment = html[pos:tag_match.start()]
         if segment:
-            out.append(segment if skip_depth else _PLAIN_CELL_REF_RE.sub(_link, segment))
+            out.append(segment if skip_depth else pattern.sub(_link, segment))
         tag = tag_match.group(0)
         out.append(tag)
         pos = tag_match.end()
@@ -252,7 +274,7 @@ def link_plain_cell_refs(html: str, sheet_names: Collection[str]) -> str:
                 skip_depth += 1
     tail = html[pos:]
     if tail:
-        out.append(tail if skip_depth else _PLAIN_CELL_REF_RE.sub(_link, tail))
+        out.append(tail if skip_depth else pattern.sub(_link, tail))
     return "".join(out)
 
 
@@ -398,6 +420,8 @@ def append_rich_text_with_span(
     text: str,
     role: str = "assistant",
     style_window: Any = None,
+    *,
+    sheet_names: Sequence[str] | None = None,
 ) -> tuple[bool, str]:
     """Append one message returning ``(ok, added)``."""
     added = ""
@@ -410,7 +434,7 @@ def append_rich_text_with_span(
         theme = ChatTheme.resolve(doc, style_window=style_window)
 
         text = strip_legacy_ai_label(text) if role == "assistant" else text
-        text = render_calc_cell_refs(text)
+        text = render_calc_cell_refs(text, sheet_names)
         has_body = bool(text.strip())
 
         # Anchor taken before the separator, so `added` is separator + label + body,

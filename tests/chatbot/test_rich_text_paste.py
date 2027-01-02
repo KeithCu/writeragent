@@ -1646,5 +1646,29 @@ def test_portion_looks_like_cell_link():
     p = SimpleNamespace(CharUnderline=1)
     assert portion_looks_like_cell_link(p, "A1") is True
     assert portion_looks_like_cell_link(p, "not_cell") is False
+    assert portion_looks_like_cell_link(p, "Bob's list.B1", ("Bob's list", "v1.2")) is True
+    assert portion_looks_like_cell_link(p, "v1.2.B1", ("Bob's list", "v1.2")) is True
+    assert portion_looks_like_cell_link(p, "Unknown's.B1", ("Bob's list", "v1.2")) is False
     p_no_ul = SimpleNamespace(CharUnderline=0)
     assert portion_looks_like_cell_link(p_no_ul, "A1") is False
+
+
+def test_extract_and_cell_links_for_rows_with_special_sheet_names():
+    sheets = ("Sheet1", "Bob's list", "v1.2")
+    html = (
+        '<p><a href="cell://Bob\'s list.B1">Bob\'s list.B1</a> '
+        '<a href="cell://Bob&#x27;s list.B1">entity</a> '
+        '<a href="writeragent-cell://\'Bob\'\'s list\'.B1">quoted</a> '
+        '<a href="cell://v1.2.B1">v1.2.B1</a> '
+        '<a href="writeragent-cell://\'v1.2\'.B1">dot</a> '
+        '<a href="cell://Unknown\'s.B1">unknown</a></p>'
+    )
+    expected = [
+        ("Bob's list.B1", "'Bob''s list'.B1"),
+        ("entity", "'Bob''s list'.B1"),
+        ("quoted", "'Bob''s list'.B1"),
+        ("v1.2.B1", "'v1.2'.B1"),
+        ("dot", "'v1.2'.B1"),
+    ]
+    assert extract_cell_links_from_html(html, sheets) == expected
+    assert cell_links_for_rows([("assistant", html)], sheets) == expected
