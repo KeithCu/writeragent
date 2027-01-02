@@ -309,6 +309,8 @@ def test_find_named_range_range_with_colon_skips_uno():
     bridge = CalcBridge(doc)
     assert bridge.find_named_range("A1:B2") is None
     assert bridge.find_named_range("Sheet1.A1:B2") is None
+    assert bridge.find_named_range("Bob's list.A1:B2") is None
+    assert bridge.find_named_range("v1.2.A1:B2") is None
 
 
 def test_find_named_range_beyond_xfd_name_still_found():
@@ -640,6 +642,50 @@ def test_resolve_sheet_local_name_with_undoubled_apostrophe_prefix():
     cells_obj.getSpreadsheet.return_value = bobs
     named.getReferredCells.return_value = cells_obj
     assert bridge.resolve_cell("Bob's list.MyName") == (bobs, 1, 0)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_sheet"),
+    [
+        ("Bob's list.MyName", "Bob's list"),
+        ("'Bob's list'.MyName", "Bob's list"),
+        ("Bob's list!MyName", "Bob's list"),
+        ("'Bob''s list'.MyName", "Bob's list"),
+        ("bob's list.MyName", "Bob's list"),
+        ("v1.2.MyName", "v1.2"),
+        ("'v1.2'.MyName", "v1.2"),
+    ],
+)
+def test_find_named_range_apostrophe_and_dotted_sheet_prefixes(query: str, expected_sheet: str):
+    doc, by_name = _named_sheets_doc("Sheet1", "Bob's list", "v1", "v1.2", active="Sheet1")
+    bobs_nr = MagicMock()
+    dotted_nr = MagicMock()
+    v1_nr = MagicMock()
+    global_nr = MagicMock()
+    doc.NamedRanges.hasByName.side_effect = lambda n: n == "MyName"
+    doc.NamedRanges.getByName.return_value = global_nr
+    by_name["Bob's list"].NamedRanges.hasByName.side_effect = lambda n: n == "MyName"
+    by_name["Bob's list"].NamedRanges.getByName.return_value = bobs_nr
+    by_name["v1"].NamedRanges.hasByName.side_effect = lambda n: n == "MyName"
+    by_name["v1"].NamedRanges.getByName.return_value = v1_nr
+    by_name["v1.2"].NamedRanges.hasByName.side_effect = lambda n: n == "MyName"
+    by_name["v1.2"].NamedRanges.getByName.return_value = dotted_nr
+
+    hit = CalcBridge(doc).find_named_range(query)
+    assert hit is not None
+    assert hit.scope == expected_sheet
+    assert hit.named_range is (bobs_nr if expected_sheet == "Bob's list" else dotted_nr)
+
+
+def test_find_named_range_missing_on_dotted_sheet_does_not_fall_back():
+    doc, by_name = _named_sheets_doc("Sheet1", "v1", "v1.2", active="Sheet1")
+    doc.NamedRanges.hasByName.side_effect = lambda n: n == "MyName"
+    doc.NamedRanges.getByName.return_value = MagicMock()
+    by_name["v1"].NamedRanges.hasByName.side_effect = lambda n: n == "MyName"
+    by_name["v1"].NamedRanges.getByName.return_value = MagicMock()
+    by_name["v1.2"].NamedRanges.hasByName.return_value = False
+
+    assert CalcBridge(doc).find_named_range("v1.2.MyName") is None
 
 
 def test_unreadable_range_keeps_parser_reason_and_fixed_example():

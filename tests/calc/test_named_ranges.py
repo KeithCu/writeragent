@@ -929,3 +929,33 @@ def test_unreadable_named_range_content_is_refused():
     assert "bugdet.b2" in edit["message"]
     nr.setContent.assert_not_called()
     assert nr.getContent() == "$Sheet1.$A$1"
+
+
+def test_get_info_without_scope_finds_apostrophe_and_dotted_sheet_local_names():
+    bobs_nr = _nr("MyName", "$'Bob''s list'.$B$1")
+    dotted_nr = _nr("MyName", "$'v1.2'.$B$1")
+    global_nr = _nr("MyName", "$Sheet1.$A$1")
+    ctx = _workbook(
+        "Sheet1",
+        [
+            _sheet("Sheet1", {}),
+            _sheet("Bob's list", {"MyName": bobs_nr}),
+            _sheet("v1.2", {"MyName": dotted_nr}),
+        ],
+        {"MyName": global_nr},
+    )
+    info = calc_tool("named_range_get_info")
+
+    bobs_res = info.execute_safe(ctx, name="Bob's list.MyName")
+    assert bobs_res["status"] == "ok"
+    assert bobs_res["result"]["scope"] == "Bob's list"
+    assert bobs_res["result"]["name"] == "MyName"
+
+    dotted_res = info.execute_safe(ctx, name="v1.2.MyName")
+    assert dotted_res["status"] == "ok"
+    assert dotted_res["result"]["scope"] == "v1.2"
+    assert dotted_res["result"]["name"] == "MyName"
+
+    unprefixed_res = info.execute_safe(ctx, name="MyName")
+    assert unprefixed_res["status"] == "ok"
+    assert unprefixed_res["result"]["scope"] == "global"
