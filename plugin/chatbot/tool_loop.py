@@ -520,7 +520,13 @@ class ToolCallingMixin:
     def _fail_before_user_row(self, message: str, text: str, *, skip_append_user: bool) -> None:
         # Mirror _abort_before_user_row: Ask was emptied before setup failed,
         # so restore it unless this is a peer send (skip_append_user=True).
+        # Peer sends already stored their user row before entering
+        # _do_send_chat_with_tools, so store the error as an assistant row
+        # (matching _handle_stream_error) so the next request does not see an
+        # unanswered peer turn.
         self._panel._fail_send(message, restore_query=None if skip_append_user else text)
+        if skip_append_user:
+            persist_assistant_on_turn(self._panel, content=message)
 
     def _do_send_chat_with_tools(
         self,
