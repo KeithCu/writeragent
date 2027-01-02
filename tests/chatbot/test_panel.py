@@ -3336,6 +3336,7 @@ class TestJ02Regression:
         listener.response_control.getText.return_value = "Hello "
         turn = begin_send_turn(listener)
         turn.fold_chunk(listener, "Hello ")
+        listener._stop_requested_fallback = True
         abort_turn(listener)
         with patch("plugin.chatbot.dialogs.get_control_text", return_value="Hello "), patch(
             "plugin.chatbot.dialogs.set_control_text"
@@ -3347,6 +3348,53 @@ class TestJ02Regression:
         with patch("plugin.chatbot.dialogs.set_control_text") as mock_late:
             listener._append_response(" late")
         mock_late.assert_not_called()
+
+    def test_append_response_paints_stop_tail_on_rich_widget_until_close(self) -> None:
+        """Stop abort still lets the rich sidebar fold the flushed batcher tail once."""
+        from plugin.chatbot.chat_session import ChatSession
+        from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
+
+        listener = _make_send_listener()
+        session = ChatSession("sys", session_id="stop-tail-rich")
+        session.add_user_message("q")
+        listener.session = session
+        widget = MagicMock()
+        listener.rich_text_widget = widget
+        turn = begin_send_turn(listener)
+        turn.fold_chunk(listener, "Hello ")
+        listener._stop_requested_fallback = True
+        abort_turn(listener)
+        with patch.object(listener, "_run_rich_ui", side_effect=lambda fn, *a, **k: fn(*a, **k)):
+            listener._append_response("world!")
+        widget.stream_session.assert_called_once_with(session)
+        assert turn.open_text() == "Hello world!"
+        turn.close_stopped(listener, None)
+        widget.stream_session.reset_mock()
+        with patch.object(listener, "_run_rich_ui", side_effect=lambda fn, *a, **k: fn(*a, **k)):
+            listener._append_response(" late")
+        widget.stream_session.assert_not_called()
+
+    def test_append_response_refuses_chunk_after_non_stop_abort(self) -> None:
+        """A handler finish that aborts without Stop must not paint or add a row."""
+        from plugin.chatbot.chat_session import ChatSession
+        from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
+
+        listener = _make_send_listener()
+        session = ChatSession("sys", session_id="non-stop-abort")
+        session.add_user_message("q")
+        listener.session = session
+        listener.rich_text_widget = None
+        listener.response_control = MagicMock()
+        listener.response_control.getModel.return_value = MagicMock()
+        listener.response_control.getText.return_value = "Pick the branch where n <m"
+        turn = begin_send_turn(listener)
+        turn.fold_chunk(listener, "Pick the branch where n <m")
+        abort_turn(listener)
+        rows_before = list(session.messages)
+        with patch("plugin.chatbot.dialogs.set_control_text") as mock_set:
+            listener._append_response("<m")
+        mock_set.assert_not_called()
+        assert session.messages == rows_before
 
     def test_do_send_early_returns_restore_ask_text(self) -> None:
         """_do_send restores Ask text if an exception occurs before committing the user message."""

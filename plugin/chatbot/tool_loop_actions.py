@@ -333,7 +333,6 @@ class TurnController:
     active_execute_tool_fn: Callable[..., Any] | None
     active_query_text: str | None
     slash_sidebar_only: bool
-    final_stream: bool
     outcome: SendOutcome | None
     external_mcp_result_seen: bool
     selection_pin: SelectionPin | None
@@ -368,7 +367,6 @@ class TurnController:
         self.active_execute_tool_fn = None
         self.active_query_text = None
         self.slash_sidebar_only = False
-        self.final_stream = False
         self.outcome = None
         self.external_mcp_result_seen = False
 
@@ -411,15 +409,27 @@ class TurnController:
         if self.batcher is not None:
             self.batcher.seal()
 
+    def end(self) -> None:
+        """Refuse later callbacks and drop any pending batcher tail.
+
+        ``discard()`` sets the dropped flag, clears the buffer, and stops the
+        timer in one lock hold. Stop uses ``abort`` instead so ``flush_pending``
+        can still emit the sealed buffer.
+        """
+        self.alive = False
+        if self.batcher is not None:
+            self.batcher.discard()
+
     def can_paint_stream(self, host: Any) -> bool:
         """True when the drain may still fold a chunk onto this turn.
 
-        Stop aborts before ``flush_pending`` runs, so the drain still has to
-        paint that tail. After ``close_stopped`` a later chunk must not land.
+        Stop latches, then aborts, then ``flush_pending`` runs, so that tail
+        still paints until ``close_stopped``. A non-Stop abort refuses further
+        chunks.
         """
         if not self.can_write(host):
             return False
-        return self.alive or not self._stop_committed
+        return self.alive or (host.stop_requested and not self._stop_committed)
 
     def open_text(self) -> str:
         """Assistant bytes already folded into this turn's message list."""
@@ -665,9 +675,7 @@ def drop_turn(host: Any) -> None:
         return
     if turn.outcome is not None:
         host._orphan_send_outcome = turn.outcome
-    turn.abort()
-    if turn.batcher is not None:
-        turn.batcher.discard()
+    turn.end()
     host._turn = None
 
 
@@ -679,9 +687,7 @@ def begin_send_turn(host: Any) -> TurnController:
     """
     previous = current_turn(host)
     if previous is not None:
-        previous.abort()
-        if previous.batcher is not None:
-            previous.batcher.discard()
+        previous.end()
     turn = TurnController(host.session)
     orphan = host._orphan_send_outcome
     if orphan is not None:

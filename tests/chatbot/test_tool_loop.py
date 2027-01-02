@@ -850,6 +850,45 @@ def test_spawn_final_stream_passes_active_tools_and_tool_choice_none():
     client.stream_request_with_tools.assert_not_called()
 
 
+def test_spawn_final_stream_force_compact_skips_prefix_and_forces_compact():
+    """Overflow retry of the wrap-up stream must not add a second AI: or flash Finishing."""
+    import queue
+    from plugin.chatbot.compaction import CompactResult
+
+    panel, _session = setup_mock_panel()
+    q = queue.Queue()
+    batched = BatchingStreamQueue(q, batch_interval=10)
+    client = MagicMock()
+    client.stopped.return_value = False
+    client.config = {"api_key": "test-key"}
+
+    started = []
+    mock_compact = MagicMock(return_value=CompactResult(False, "below_threshold", 4, 4))
+
+    class _Lane:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    with (
+        patch("plugin.chatbot.tool_loop.run_in_background", side_effect=lambda fn, **kw: started.append(fn)),
+        patch("plugin.chatbot.tool_loop.get_config", side_effect=_compaction_on_config),
+        patch("plugin.chatbot.tool_loop.compact_session", mock_compact),
+        patch("plugin.chatbot.tool_loop.resolve_context_window", return_value=8192),
+        patch("plugin.chatbot.tool_loop.llm_request_lane", return_value=_Lane()),
+    ):
+        ToolCallingMixin.spawn_final_stream(panel, batched, client, 100, force_compact=True)
+        panel._append_response.assert_not_called()
+        assert not any(call.args and call.args[0] == "Finishing..." for call in panel._set_status.call_args_list)
+        started[0]()
+    batched.discard()
+
+    mock_compact.assert_called_once()
+    assert mock_compact.call_args.kwargs["force"] is True
+
+
 
 def test_bind_spawn_without_live_turn_has_no_session():
     # current_turn can be None; _bind_spawn must still return usable callbacks.

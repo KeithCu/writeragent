@@ -732,7 +732,6 @@ def test_overflow_respawns_worker_with_force_compact(test_instance):
     mock_bg.assert_called_once()
     mock_compact.assert_not_called()
     assert current_turn(test_instance).overflow_compact_attempts == 1
-    assert current_turn(test_instance).final_stream is False
     assert "Compacting conversation..." in test_instance.statuses
     assert not any(str(s).startswith("Thinking") for s in test_instance.statuses)
     assert send_outcome_terminal_display(test_instance) == ""
@@ -747,7 +746,6 @@ def test_final_stream_overflow_respawns_final_stream_with_force_compact(test_ins
     """Overflow on the wrap-up stream must retry spawn_final_stream, not re-enable tools."""
     _prime_active_tool_loop(test_instance)
     live = current_turn(test_instance)
-    live.final_stream = True
     live.active_tools = [{"type": "function", "function": {"name": "lookup"}}]
     test_instance.sidebar_state = dataclasses.replace(
         test_instance.sidebar_state,

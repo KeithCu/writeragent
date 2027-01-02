@@ -845,8 +845,6 @@ class ToolCallingMixin:
         """Spawn a background thread that streams the LLM response into the batcher."""
         update_activity_state("tool_loop", round_num=round_num)
         bound_spawn = self._bind_spawn(client)
-        if bound_spawn.turn is not None:
-            bound_spawn.turn.final_stream = False
         if bound_spawn.session is not None:
             log.debug("Tool loop round %d: sending %d messages to API...", round_num, len(bound_spawn.session.messages))
         else:
@@ -906,8 +904,6 @@ class ToolCallingMixin:
             self._panel._append_response("\nAI: ")
 
         bound_spawn = self._bind_spawn(client)
-        if bound_spawn.turn is not None:
-            bound_spawn.turn.final_stream = True
 
         def stream_call(sess: ChatSession, content_cb: Any, thinking_cb: Any, status_cb: Any, scope: Any) -> Any:
             last_streamed: list[str] = []
@@ -1122,7 +1118,7 @@ class ToolCallingMixin:
                 live_turn.overflow_compact_attempts += 1
                 self._panel._set_status(_("Compacting conversation..."))
                 retry_tools = live_turn.active_tools or []
-                if live_turn.final_stream:
+                if self._sm_state.round_num >= self._sm_state.max_rounds:
                     # The wrap-up stream already ran with tool_choice="none".
                     # Respawning spawn_llm_worker would re-enable tools past
                     # max_tool_rounds.

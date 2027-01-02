@@ -1812,6 +1812,58 @@ def test_stop_flush_keeps_sealed_batcher_tail():
     batcher.discard()
 
 
+def test_drop_turn_discards_pending_batcher_tail():
+    """drop_turn must drop a sealed tail so a later flush cannot emit it."""
+    from plugin.chatbot.tool_loop_actions import begin_send_turn, drop_turn
+    from plugin.framework.stream_batch import BatchingStreamQueue
+
+    class Session:
+        def __init__(self) -> None:
+            self.messages: list[dict[str, str]] = [{"role": "user", "content": "q"}]
+
+    class Host:
+        def __init__(self) -> None:
+            self.session = Session()
+            self._orphan_send_outcome = None
+
+    host = Host()
+    turn = begin_send_turn(host)
+    raw_q: queue.Queue = queue.Queue()
+    batcher = BatchingStreamQueue(raw_q, batch_interval=10.0)
+    turn.queue = raw_q
+    turn.batcher = batcher
+    batcher.put((StreamQueueKind.CHUNK, "old tail"))
+    drop_turn(host)
+    batcher.flush()
+    assert raw_q.empty()
+
+
+def test_begin_send_turn_discards_previous_pending_batcher_tail():
+    """A new send must drop the previous turn's sealed tail."""
+    from plugin.chatbot.tool_loop_actions import begin_send_turn
+    from plugin.framework.stream_batch import BatchingStreamQueue
+
+    class Session:
+        def __init__(self) -> None:
+            self.messages: list[dict[str, str]] = [{"role": "user", "content": "q"}]
+
+    class Host:
+        def __init__(self) -> None:
+            self.session = Session()
+            self._orphan_send_outcome = None
+
+    host = Host()
+    first = begin_send_turn(host)
+    raw_q: queue.Queue = queue.Queue()
+    batcher = BatchingStreamQueue(raw_q, batch_interval=10.0)
+    first.queue = raw_q
+    first.batcher = batcher
+    batcher.put((StreamQueueKind.CHUNK, "old tail"))
+    begin_send_turn(host)
+    batcher.flush()
+    assert raw_q.empty()
+
+
 # Discussion #2268: image_get's _mcp_image reached the model as ~300k chars of base64 tool text.
 _IMAGE_B64 = "iVBORw0KGgo" + "A" * 4085
 

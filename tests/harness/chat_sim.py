@@ -1994,7 +1994,7 @@ def check_world(world: ChatWorld) -> None:
                         fail(f"unstopped send {send.send_id} stored piece {piece!r} {_count_piece(stored, piece)} times")
                     pos = found + len(_piece_token(piece))
             else:
-                # Stop drops text still in the batcher, so stored text is a start of what was sent.
+                # Stop flushes the batcher; only text put after the seal is dropped, so stored text is a start of what was sent.
                 # Search the whole stored text, so a swapped piece is reported as out of order.
                 missing = False
                 pos = 0
