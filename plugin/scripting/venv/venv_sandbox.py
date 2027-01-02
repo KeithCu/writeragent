@@ -22,6 +22,7 @@ import copy
 from collections import OrderedDict
 from dataclasses import dataclass
 import decimal
+import functools
 import hashlib
 import logging
 import math
@@ -572,7 +573,7 @@ def inject_auto_imports(executor: SandboxExecutor, code: str) -> None:
         # the code names it or pyplot is already loaded.
         if module_name == "matplotlib.pyplot" and alias not in code and module_name not in sys.modules:
             continue
-        mod = record_import_warning_filters(lambda name=module_name: optional_import.optional_module(name))
+        mod = record_import_warning_filters(functools.partial(optional_import.optional_module, module_name))
         if mod is not None:
             bindings[alias] = mod
     if bindings:
