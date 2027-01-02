@@ -700,6 +700,7 @@ def _after_build(chat_world: ChatWorld, _ctx: FakeContext) -> None:
         assert chat.listener is not None
         assert chat.stop_listener is not None
         assert chat.clear_listener is not None
+        chat.client_cls = VoiceLlmClient
         chat.listener.client = VoiceLlmClient(chat_world, chat)
         orig_stop = chat.stop_listener.on_action_performed
         orig_clear = chat.clear_listener.on_action_performed

@@ -71,7 +71,7 @@ class MockDummyToolCallingClass(ToolCallingMixin):
         )
         self.model_selector = None
         self.image_model_selector = None
-        self.client = MagicMock()
+        self.client = None
         self.audio_wav_path = None
         self.stop_requested = False
         self._send_cancellation = None
@@ -203,6 +203,7 @@ def test_document_context_error_handling(test_instance, mock_get_tools):
 
 def test_audio_handling_error(test_instance, mock_get_tools):
     mock_get_tools.get_schemas.return_value = [{"name": "test_tool"}]
+    test_instance._start_tool_calling_async = MagicMock()
 
     with patch("plugin.chatbot.tool_loop.agent_log"):
 
@@ -217,8 +218,8 @@ def test_audio_handling_error(test_instance, mock_get_tools):
             assert test_instance.audio_wav_path is None
             assert any("test" in r for r in test_instance.responses)
             assert not send_outcome_is_error(test_instance) # Should not terminate on audio error
+            assert test_instance._start_tool_calling_async.call_count == 1
 
-        # The first send's drain aborted its turn. This call is a new send.
         begin_send_turn(test_instance)
         test_instance.audio_wav_path = "/fake/path/audio.wav"
         with patch("builtins.open", side_effect=TypeError("Bad arguments")):
@@ -228,6 +229,7 @@ def test_audio_handling_error(test_instance, mock_get_tools):
             assert test_instance.audio_wav_path is None
             assert any("test" in r for r in test_instance.responses)
             assert not send_outcome_is_error(test_instance)
+            assert test_instance._start_tool_calling_async.call_count == 2
 
 
 def test_stream_error_stt_fallback_does_not_reenter_send(test_instance):
@@ -580,29 +582,37 @@ def test_event_drain_stt_fallback_stop_ends_drain_before_delivery(test_instance)
         _clear_event_drain()
 
 
-def test_reused_llm_client_registers_on_current_send_scope(test_instance, mock_get_tools):
-    """Packet B2: Stop on send 2+ must close HTTP on the reused LlmClient."""
+def test_each_send_creates_fresh_llm_client_registered_on_its_scope(test_instance, mock_get_tools):
+    """Stop on send 2+ cancels send 2's fresh LlmClient without reusing send 1's."""
     from plugin.framework.send_cancellation import SendCancellation, agent_session
 
     mock_get_tools.get_schemas.return_value = []
-    existing = test_instance.client
-    existing.stop = MagicMock()
-    scope = SendCancellation()
+    scope1 = SendCancellation()
+    scope2 = SendCancellation()
     test_instance._start_tool_calling_async = MagicMock()
 
     with (
         patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
         patch("plugin.chatbot.tool_loop.get_config", return_value=128),
-        patch("plugin.chatbot.tool_loop.LlmClient") as mock_llm_cls,
         patch("plugin.framework.client.model_fetcher.has_native_vision", return_value=False),
-        agent_session(scope),
     ):
-        test_instance._do_send_chat_with_tools("hello", MagicMock(), "writer")
+        with agent_session(scope1):
+            test_instance._do_send_chat_with_tools("first", MagicMock(), "writer")
+        client1 = test_instance.client
+        assert client1 is not None
+        scope1.cancel()
+        assert client1.stopped() is True
 
-    mock_llm_cls.assert_not_called()
-    assert test_instance.client is existing
-    scope.cancel()
-    existing.stop.assert_called()
+        begin_send_turn(test_instance)
+        with agent_session(scope2):
+            test_instance._do_send_chat_with_tools("second", MagicMock(), "writer")
+        client2 = test_instance.client
+
+    assert client2 is not None
+    assert client2 is not client1
+    assert client2.stopped() is False
+    scope2.cancel()
+    assert client2.stopped() is True
 
 
 def test_send_setup_does_not_pump_vcl_or_run_queued_work(test_instance, mock_get_tools):
@@ -1156,7 +1166,6 @@ def test_text_send_without_wav_stamps_turn_model(test_instance, mock_get_tools):
     assert test_instance.audio_wav_path is None
     mock_get_tools.get_schemas.return_value = []
     test_instance._start_tool_calling_async = MagicMock()
-    test_instance.client.endpoint.return_value = "https://openrouter.ai/api"
     api_config = {
         "endpoint": "https://openrouter.ai/api",
         "model": "google/gemini-3.8-flash",
@@ -1888,7 +1897,6 @@ def _send_with_keystore(test_instance, mock_get_tools, fake_keystore, *, locked:
     fake_keystore.on_get = record_get
     mock_get_tools.get_schemas.return_value = []
     test_instance._start_tool_calling_async = MagicMock()
-    test_instance.client.endpoint.return_value = url
 
     real_get_config = fw_config.get_config
 
@@ -1971,7 +1979,6 @@ def test_stop_during_unlock_prompt_ends_turn_stopped(test_instance, mock_get_too
     fake_keystore.on_get = stop_during_prompt
     mock_get_tools.get_schemas.return_value = []
     test_instance._start_tool_calling_async = MagicMock()
-    test_instance.client.endpoint.return_value = url
 
     real_get_config = fw_config.get_config
 

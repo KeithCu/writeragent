@@ -304,6 +304,7 @@ class Chat:
         self.compact_ok = False
         self.cleared_words: set[str] = set()
         self.prior_tool_call_ids: list[str] = []
+        self.client_cls: type[FakeLlmClient] = FakeLlmClient
 
     def idle(self) -> bool:
         listener = self.listener
@@ -348,8 +349,8 @@ class FakeLlmClient:
     def stop(self) -> None:
         self._owned.cancel()
 
-    def clear_stop(self) -> None:
-        self._owned = SendCancellation()
+    def close_connection(self) -> None:
+        pass
 
     def stream_chat_response(self, messages: list[Any], max_tokens: int, append_callback: Any, append_thinking: Any = None, **kwargs: Any) -> str:
         del max_tokens
@@ -1201,7 +1202,18 @@ def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = F
 
     def fake_prepare_compact(host: Any, ctx: Any) -> tuple[Any, list[Any]]:
         del ctx
-        return (host.client, [])
+        chat = next(c for c in chat_world.chats.values() if c.listener is host)
+        return (chat.client_cls(chat_world, chat), [])
+
+    def fake_ensure_llm_client(panel: Any, api_config: dict[str, Any]) -> FakeLlmClient:
+        chat = next(c for c in chat_world.chats.values() if c.listener is panel)
+        client = chat.client_cls(chat_world, chat)
+        client.config = api_config
+        scope = get_current_send_cancellation()
+        if scope is not None:
+            scope.register_client(client)
+        panel.client = client
+        return client
 
     def fake_compact_session(
         session: Any,
@@ -1273,6 +1285,7 @@ def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = F
         patch.object(config_mod, "fill_api_key", fake_fill),
         patch.object(tool_loop, "get_config", fake_get_config),
         patch.object(tool_loop, "get_api_config", fake_get_api_config),
+        patch.object(tool_loop, "_ensure_llm_client", fake_ensure_llm_client),
         patch.object(tool_loop, "get_current_endpoint", lambda: "http://sim.invalid"),
         patch.object(tool_loop, "validate_api_config", fake_validate),
         patch.object(tool_loop, "fill_api_key", fake_fill),

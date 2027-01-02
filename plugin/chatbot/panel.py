@@ -576,7 +576,7 @@ class SendButtonListener(BaseActionListener):
         """
         abort_turn(self)
         self.session = session
-        self.client = None  # Force client recreation if needed, though they usually share same config
+        self.client = None  # Drop the prior session's client reference.
 
     def hide_popup(self) -> None:
         popup = self.slash_popup
