@@ -19,7 +19,7 @@ from plugin.embeddings.config import folder_search_enabled
 from plugin.framework.constants import HTML_WRITER_FILTER, READ_DELEGATE_TOOL_NAME
 from plugin.framework.doc_type import doc_type_family_label, get_document_type
 from plugin.doc.text_helpers import get_document_directory, get_document_path
-from plugin.embeddings.embeddings_fs import ALL_INDEXABLE_EXTENSIONS
+from plugin.embeddings.embeddings_fs import ALL_INDEXABLE_EXTENSIONS, should_skip_filename
 from plugin.framework.errors import best_effort, make_tool_error, uno_read, user_stopped_payload
 from plugin.framework.queue_executor import main
 from plugin.framework.scratch_writer import (
@@ -161,13 +161,6 @@ def resolve_file_target(raw: str) -> tuple[str, str] | None:
         return None
     path = _normalize_path(expanded)
     return path, path_to_file_url(path)
-
-
-def should_skip_filename(name: str) -> bool:
-    if name.startswith("~$"):
-        return True
-    lower = name.lower()
-    return lower.endswith(".tmp") or lower.endswith(".bak")
 
 
 def path_settings_from_ctx(ctx: Any) -> Any | None:

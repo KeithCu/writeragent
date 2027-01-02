@@ -305,3 +305,37 @@ def test_extract_docx_paragraph_runs_returns_none_on_failure(tmp_path: Path) -> 
     with zipfile.ZipFile(bad_xml, "w") as zf:
         zf.writestr("word/document.xml", b"<w:document><unclosed>")
     assert loc_mod.extract_docx_paragraph_runs(str(bad_xml)) is None
+
+
+def test_extract_odf_line_break_and_nested_text_box(tmp_path: Path) -> None:
+    content = b"""<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0">
+  <office:body><office:text>
+    <text:p>Hello<text:line-break/>World</text:p>
+    <text:p>Outer<draw:frame><draw:text-box><text:p>PlainBox <text:span>SpanBox</text:span></text:p></draw:text-box></draw:frame>Tail</text:p>
+  </office:text></office:body>
+</office:document-content>"""
+    odt = tmp_path / "breaks_and_box.odt"
+    _write_odt_with_content(odt, content=content, styles=ODF_STYLES_EN)
+    passages = [passage for passage, _runs in loc_mod.extract_odf_paragraph_runs(str(odt))]
+    assert passages == ["Hello\nWorld", "OuterTail", "PlainBox SpanBox"]
+
+
+@pytest.mark.parametrize(
+    "run_xml, expected",
+    [
+        pytest.param("<w:t>Hello</w:t><w:br/><w:t>World</w:t>", "Hello\nWorld", id="line-break"),
+        pytest.param("<w:t>Line1</w:t><w:cr/><w:t>Line2</w:t>", "Line1\nLine2", id="carriage-return"),
+        pytest.param("<w:t>Col1</w:t><w:tab/><w:t>Col2</w:t><w:tab/><w:t>Col3</w:t>", "Col1\tCol2\tCol3", id="interleaved-tabs"),
+    ],
+)
+def test_extract_docx_line_breaks_and_interleaved_tabs(tmp_path: Path, run_xml: str, expected: str) -> None:
+    docx = tmp_path / "breaks.docx"
+    with zipfile.ZipFile(docx, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            f'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r>{run_xml}</w:r></w:p></w:body></w:document>',
+        )
+    assert [passage for passage, _runs in loc_mod.extract_docx_paragraph_runs(str(docx))] == [expected]
