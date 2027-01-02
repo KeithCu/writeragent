@@ -1060,15 +1060,26 @@ class ManageTableStructure(ToolWriterTableBase):
                 # with a U+200D dummy character in its cells. Both tracked and untracked inserts call
                 # SetFieldsDirty(true) (SwDoc::InsertRow / InsertCol, ndtbl.cxx).
                 zero_guard = WordTotalsZeroGuard.capture(ctx.doc)
+                rewrote = False
 
                 def _insert() -> None:
+                    nonlocal rewrote
                     # InsertRow/InsertCol convert only this table's formulas
                     # (SwDoc::InsertRow / InsertCol, sw/source/core/docnode/ndtbl.cxx),
                     # including a tracked insert, which still inserts the row.
                     # Validate first: a bind then rollback would drop pending Redo.
                     check_table_band(band, action, idx, axis_arg)
-                    bind_other_table_formulas(ctx.doc, name)
+                    rewrote = bind_other_table_formulas(ctx.doc, name)
                     edit_table_band(band, action, idx, axis_arg)
+                    # SwXTableRows/SwXTableColumns::insertByIndex ignore SwDoc::InsertRow/InsertCol's
+                    # return value (sw/source/core/unocore/unotbl.cxx), so a DDE table
+                    # (sw/source/core/docnode/ndtbl.cxx) silently leaves the band count unchanged.
+                    if band.getCount() == count:
+                        raise ToolExecutionError(
+                            "LibreOffice did not insert the %s into table '%s'; the table may be a DDE link. "
+                            "Leave it and tell the user." % (axis_arg, name),
+                            code="TABLE_BAND_NOT_INSERTED",
+                        )
                     # Insert, merge, and split delete and remake the frames of the
                     # rows they touch (SwTable::InsertRow / NewInsertCol / NewSplitRow,
                     # sw/source/core/table/swnewtable.cxx; SwTable::NewMerge via
@@ -1078,7 +1089,12 @@ class ManageTableStructure(ToolWriterTableBase):
                     # sw/source/core/fields/cellfml.cxx) until CalcLayout has run.
                     flush_writer_layout(ctx.doc)
 
-                _unused, tracked = record_write(ctx.doc, uno_ctx, _insert)
+                try:
+                    _unused, tracked = record_write(ctx.doc, uno_ctx, _insert)
+                except (RollbackFailedError, UndoContextLeakError):
+                    raise
+                except ToolExecutionError as exc:
+                    raise _with_zeroed_totals(exc, zero_guard.warnings() if rewrote else [])
                 formula_warnings.extend(zero_guard.warnings())
             else:
                 band_cells = [table.getCellByName(n) for n in band_names]
