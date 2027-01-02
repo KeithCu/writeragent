@@ -350,7 +350,7 @@ def test_shape_group_uses_service_manager_not_document_factory() -> None:
 
 
 def test_shape_upsert_line_allows_zero_width_or_height():
-    """Axis-aligned LineShape has one zero side. Rectangles still do not."""
+    """Axis-aligned LineShape and ConnectorShape allow one zero side. Rectangles do not."""
     from plugin.draw.shapes import create_shape
 
     class _Size:
