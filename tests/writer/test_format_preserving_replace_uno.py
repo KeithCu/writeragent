@@ -1790,3 +1790,43 @@ def test_replace_in_paragraph_with_emoji_uno(ctx: Any, doc: Any) -> None:
     assert _apply({"target": "search", "old_content": "brave", "content": "kind"}).get("status") == "ok"
     assert doc.getFootnotes().getCount() == 1
     assert body_texts(text) == ["\U0001f680 1 kind people"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_plain_replace_one_char_last_run_keeps_body_look_uno(ctx: Any, doc: Any) -> None:
+    """Replacing a one-character body paragraph keeps that character's look when the paragraph mark is bold."""
+    text = doc.getText()
+    text.setString("Q")
+    body = text.createTextCursor()
+    body.gotoStart(False)
+    body.gotoEnd(True)
+    body.setPropertyValue("CharWeight", 100.0)
+    mark = text.createTextCursor()
+    mark.gotoEnd(False)
+    mark.setPropertyValue("CharWeight", 150.0)
+    para = body_paragraphs(text)[0]
+    runs = []
+    portions = para.createEnumeration()
+    while enum_has_more(portions):
+        portion = portions.nextElement()
+        if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
+            runs.append((portion.getString(), float(portion.getPropertyValue("CharWeight"))))
+    assert runs == [("Q", 100.0)], runs
+    doc.setPropertyValue("RecordChanges", False)
+    res = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "search", "old_content": "Q", "content": "Qx"}, doc_type="writer"
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == ["Qx"]
+    para = body_paragraphs(text)[0]
+    runs = []
+    portions = para.createEnumeration()
+    while enum_has_more(portions):
+        portion = portions.nextElement()
+        if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
+            runs.append((portion.getString(), float(portion.getPropertyValue("CharWeight"))))
+    assert runs and all(weight != 150.0 for _text, weight in runs), runs
+    end = text.createTextCursor()
+    end.gotoEnd(False)
+    assert float(end.getPropertyValue("CharWeight")) == 150.0, end.getPropertyValue("CharWeight")

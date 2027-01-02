@@ -1363,3 +1363,113 @@ def test_raise_if_struck_note_kept_ignores_form_field_glyphs(monkeypatch):
             with pytest.raises(ToolExecutionError) as exc_info:
                 fmt.raise_if_struck_note_kept(object(), text, target, f"Revised clause{note_num[0]}")
             assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE", (glyph, note_num)
+
+
+class _LookPara:
+    """One paragraph of plain text, with cursors that report start and end."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.inserts: list[tuple[int, str]] = []
+
+
+class _LookCursor:
+    def __init__(self, para: _LookPara, start: int, end: int | None = None) -> None:
+        self.para = para
+        self.start = start
+        self.end = start if end is None else end
+
+    def isStartOfParagraph(self) -> bool:
+        return self.start == 0 and self.end == 0
+
+    def isEndOfParagraph(self) -> bool:
+        n = len(self.para.text)
+        return self.start == n and self.end == n
+
+    def getStart(self) -> "_LookCursor":
+        return _LookCursor(self.para, self.start)
+
+    def getEnd(self) -> "_LookCursor":
+        return _LookCursor(self.para, self.end)
+
+    def gotoRange(self, other: "_LookCursor", expand: bool) -> None:
+        if expand:
+            self.end = other.start
+        else:
+            self.start = other.start
+            self.end = other.start
+
+    def goRight(self, n: int, expand: bool) -> bool:
+        dest = (self.end if expand else self.start) + n
+        if dest > len(self.para.text):
+            return False
+        if expand:
+            self.end = dest
+        else:
+            self.start = dest
+            self.end = dest
+        return True
+
+    def setString(self, value: str) -> None:
+        left, right = sorted((self.start, self.end))
+        self.para.text = self.para.text[:left] + value + self.para.text[right:]
+        self.start = left
+        self.end = left + len(value)
+
+    def getPropertyValue(self, name: str) -> str:
+        return "" if name == "HyperLinkURL" else ""
+
+
+class _LookText:
+    def __init__(self, para: _LookPara) -> None:
+        self.para = para
+
+    def createTextCursorByRange(self, rng: _LookCursor) -> _LookCursor:
+        return _LookCursor(self.para, rng.start, rng.end)
+
+    def insertString(self, cursor: _LookCursor, new: str, absorb: bool) -> None:
+        pos = cursor.start
+        self.para.inserts.append((pos, new))
+        self.para.text = self.para.text[:pos] + new + self.para.text[pos:]
+        if absorb:
+            cursor.start = pos
+            cursor.end = pos + len(new)
+        else:
+            cursor.start = pos + len(new)
+            cursor.end = cursor.start
+
+
+def test_insert_keeping_look_uses_a_temp_char_only_at_paragraph_end() -> None:
+    """At the paragraph end a temporary character takes the empty hint, then the new text is inserted before it."""
+    from plugin.writer.format_preserving_replace import _insert_keeping_look
+
+    mid = _LookPara("AB")
+    mid_added = _LookCursor(mid, 1)
+    _insert_keeping_look(_LookText(mid), mid_added, "X")
+    assert mid.text == "AXB"
+    assert mid.inserts == [(1, "X")]
+    assert (mid_added.start, mid_added.end) == (1, 2)
+
+    start = _LookPara("")
+    start_added = _LookCursor(start, 0)
+    _insert_keeping_look(_LookText(start), start_added, "Z")
+    assert start.text == "Z"
+    assert start.inserts == [(0, "Z")]
+
+    end = _LookPara("A")
+    end_added = _LookCursor(end, 1)
+    _insert_keeping_look(_LookText(end), end_added, "Ax")
+    assert end.text == "AAx"
+    assert end.inserts == [(1, "x"), (1, "Ax")]
+    assert (end_added.start, end_added.end) == (1, 3)
+
+
+def test_replace_run_text_one_char_last_run_inserts_before_a_temp_char() -> None:
+    """Replacing a one-character last run inserts the new text before a temporary end character."""
+    from plugin.writer.format_preserving_replace import _replace_run_text
+
+    para = _LookPara("A")
+    main = _LookCursor(para, 0)
+    _replace_run_text(_LookText(para), main, "A", "Ax", inside_run=False)
+    assert para.text == "Ax"
+    assert para.inserts == [(1, "x"), (1, "Ax")]
