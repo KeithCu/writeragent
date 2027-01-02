@@ -130,72 +130,6 @@ def embed_texts(model_name: str, texts: list[str], *, normalize: bool = True, en
     return {"model": model, "dim": dim, "vectors": vectors, "indices": indices}
 
 
-def index_paragraphs(db_path: str, meta_path: str, model_name: str, rows: list[dict[str, Any]], *, build_fts: bool = False, build_vectors: bool = True, search_mode: str = "hybrid", heartbeat_fn: Any | None = None) -> dict[str, Any]:
-    """Batch-embed *rows* and persist into the configured backend (sqlite-vec, LlamaIndex, zvec, or LanceDB)."""
-    if search_mode == "llama_index":
-        from plugin.embeddings.venv.embeddings_llama_index import llama_index_ingest
-
-        return llama_index_ingest(db_path, meta_path, model_name, rows, delete_keys=[], build_fts=build_fts, build_vectors=build_vectors, heartbeat_fn=heartbeat_fn)
-
-    if search_mode == "zvec":
-        from plugin.embeddings.venv.embeddings_zvec import zvec_ingest_rows
-
-        # For zvec the 'db_path' param from caller is actually the collection path when mode=zvec
-        return zvec_ingest_rows(db_path, meta_path, model_name, rows, build_fts=build_fts, build_vectors=build_vectors, heartbeat_fn=heartbeat_fn)
-
-    if search_mode == "lancedb":
-        from plugin.embeddings.venv.embeddings_lancedb import lancedb_ingest_rows
-
-        return lancedb_ingest_rows(db_path, meta_path, model_name, rows, build_fts=build_fts, build_vectors=build_vectors, heartbeat_fn=heartbeat_fn)
-
-    from plugin.embeddings.venv.embeddings_ingest_graph import ingest_paragraphs
-
-    return ingest_paragraphs(db_path, meta_path, model_name, rows, delete_keys=[], build_fts=build_fts, build_vectors=build_vectors, heartbeat_fn=heartbeat_fn)
-
-
-def delete_paragraphs(db_path: str, meta_path: str, keys: list[dict[str, Any]], *, model_name: str = "", build_fts: bool = False, build_vectors: bool = True, search_mode: str = "hybrid") -> dict[str, Any]:
-    """Remove paragraph rows from corpus.db."""
-    if search_mode == "llama_index":
-        from plugin.embeddings.venv.embeddings_llama_index import llama_index_ingest
-
-        # In llama_index_ingest, we pass keys to delete_keys
-        llama_index_ingest(db_path, meta_path, model_name, [], delete_keys=keys, build_fts=build_fts, build_vectors=build_vectors)
-        return {"deleted": len(keys)}
-
-    if search_mode == "zvec":
-        from plugin.embeddings.venv.embeddings_zvec import zvec_delete_keys
-
-        # db_path here is the zvec collection path in zvec mode
-        n = zvec_delete_keys(db_path, keys)
-        return {"deleted": n}
-
-    if search_mode == "lancedb":
-        from plugin.embeddings.venv.embeddings_lancedb import lancedb_delete_keys
-
-        n = lancedb_delete_keys(db_path, keys)
-        return {"deleted": n}
-
-    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, corpus_chunk_count, delete_paragraph_keys, ensure_schema
-
-    if not keys:
-        return {"deleted": 0}
-
-    conn = connect_corpus_db(str(db_path))
-    try:
-        ensure_schema(conn, with_fts=build_fts, with_vec=build_vectors)
-        deleted = delete_paragraph_keys(conn, keys, with_fts=build_fts, with_vec=build_vectors)
-        conn.commit()
-        count = corpus_chunk_count(conn)
-    finally:
-        conn.close()
-
-    meta_file = Path(str(meta_path))
-    from plugin.embeddings.embeddings_cache import CorpusMeta
-
-    CorpusMeta.load(meta_file).update(chunk_count=count).save(meta_file)
-    return {"deleted": deleted}
-
-
 def _is_garbage_hit(hit: dict[str, Any]) -> bool:
     """Check if a search hit's snippet is empty, only whitespace, or has no alphanumeric characters."""
     if "snippet" not in hit:
@@ -289,4 +223,4 @@ def collection_stats(db_path: str, meta_path: str, *, model_name: str = "") -> d
     return {"chunk_count": count, "schema_version": meta.get("schema_version", ""), "embedding_model": meta.get("embedding_model", ""), "storage_backend": storage, "dim": int(meta.get("dim", "0") or 0)}
 
 
-__all__ = ["collection_stats", "delete_paragraphs", "embed_texts", "hybrid_search", "index_paragraphs", "knn_search"]
+__all__ = ["collection_stats", "embed_texts", "hybrid_search", "knn_search"]

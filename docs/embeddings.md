@@ -289,7 +289,7 @@ Indexing runs on a **background maintenance worker** — not inside the agent to
 | **document_research start** | [`specialized_base.py`](../plugin/doc/specialized_base.py) |
 | **Empty or wrong-model cache on search** | [`document_research_fts_tool.py`](../plugin/embeddings/document_research_fts_tool.py) |
 
-One job per folder key (`_inflight` guard in [`embeddings_indexer.py`](../plugin/embeddings/embeddings_indexer.py)).
+One job per folder key (`_inflight` guard in [`embeddings_indexer.py`](../plugin/embeddings/embeddings_indexer.py)). The search dialog's Rebuild button takes the same per-folder claim (`try_claim_folder_index` / `release_folder_index`) and reports indexing already in progress instead of racing the background worker.
 
 | Mode | When | Work |
 |------|------|------|
@@ -955,9 +955,9 @@ zvec stores data in `writeragent_embeddings/zvec/` — a first-class zvec collec
 | **ANN / FTS** | Native C++ search and matching |
 | **Lifecycle** | `stats`, `flush`, `upsert`, `delete`, `delete_by_filter`, `destroy`, future `create_index` / `optimize` (HNSW, DiskANN, Vamana, IVF, Flat, Invert) |
 
-**Maintain (v1):** `maintain_folder_zvec` does per-file `delete_by_filter('doc_url == "..."')`, re-extracts paragraphs, embeds, builds `Doc` objects with stable ids (`{doc_url}#{para_index}#{content_hash_prefix}`), `upsert`s, heartbeat progress. Updates `corpus_meta.json` with `storage_backend: "zvec"`. Does **not** use sqlite `indexed_files` / `indexed_paragraphs` — a folder can have a good zvec index without ever building `corpus.db`.
+**Maintain (v1):** `maintain_folder_zvec` does per-file `delete_by_filter('doc_url = "..."')`, re-extracts paragraphs, embeds, builds `Doc` objects with stable ids (`{doc_url}#{para_index}#{content_hash_prefix}`), `upsert`s, and emits heartbeat progress. Updates `corpus_meta.json` with `storage_backend: "zvec"`. Both zvec and LanceDB record each indexed file in `corpus.db` `indexed_files` so deleted and renamed files are purged on subsequent maintain runs.
 
-Auto maintenance must not treat that missing `corpus.db` as an empty index. For `zvec` and `lancedb`, the dialog, the research tool, and maintain ask `folder_store` whether the store is built. `zvec` and `lancedb` still use chunk count plus collection presence, and a missing `corpus.db` is still not an empty collection. A false empty resolves cold, and `clear_folder_cache` deletes the collection on every tick.
+Auto maintenance must not treat a missing `corpus.db` as an empty index. For `zvec` and `lancedb`, the dialog, the research tool, and maintain ask `folder_store` whether the store is built. `zvec` and `lancedb` still use chunk count plus collection presence, and a missing `corpus.db` is still not an empty collection. A false empty resolves cold, and `clear_folder_cache` deletes the collection on every tick.
 
 **Search:** `zvec_knn_search` (semantic only) and `zvec_hybrid_search` (normal tool path) embed the query, build `Query` objects, apply reranker when configured, map through `_shape_hit` to standard hits. `doc_url_filter` becomes a query filter; `near_slop` accepted for future FTS parity.
 

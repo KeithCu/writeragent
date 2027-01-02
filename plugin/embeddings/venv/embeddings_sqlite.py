@@ -431,20 +431,31 @@ def _fts_index_row(conn: sqlite3.Connection, chunk_id: int) -> None:
 
 
 def delete_chunk_ids(conn: sqlite3.Connection, chunk_ids: list[int], *, with_fts: bool, with_vec: bool) -> None:
+    """Delete *chunk_ids* from chunks, FTS (when *with_fts*), and any existing vec_chunks_* tables.
+
+    When *with_vec* is true, a failure to load sqlite-vec propagates. When *with_vec*
+    is false, vector cleanup is best-effort: existing vec tables are cleaned when
+    sqlite-vec can load, and an ImportError logs a warning without blocking deletion.
+    """
     if not chunk_ids:
         return
     chunk_id_params = [(int(cid),) for cid in chunk_ids]
     if with_fts:
         conn.executemany("INSERT INTO passages(passages, rowid) VALUES ('delete', ?)", chunk_id_params)
-    if with_vec:
-        _load_vec_extension(conn)
-        # Find all vec_chunks_* virtual tables (excluding shadow tables)
-        tables = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%vec0%' AND name LIKE 'vec_chunks_%'"
-        ).fetchall()
-        for row in tables:
-            tbl = row["name"]
-            conn.executemany(f"DELETE FROM {tbl} WHERE chunk_id = ?", chunk_id_params)
+    tables = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%vec0%' AND name LIKE 'vec_chunks_%'"
+    ).fetchall()
+    if tables:
+        try:
+            _load_vec_extension(conn)
+        except ImportError:
+            if with_vec:
+                raise
+            log.warning("Skipping vector cleanup for deleted chunks: sqlite-vec cannot load")
+        else:
+            for row in tables:
+                tbl = row["name"]
+                conn.executemany(f"DELETE FROM {tbl} WHERE chunk_id = ?", chunk_id_params)
     conn.executemany("DELETE FROM chunks WHERE chunk_id = ?", chunk_id_params)
 
 
@@ -918,8 +929,10 @@ def mark_file_indexed_in_db(
 
 
 def get_all_indexed_urls_in_db(conn: sqlite3.Connection) -> list[str]:
-    """Return a list of all doc_url entries in indexed_files."""
-    rows = conn.execute("SELECT doc_url FROM indexed_files").fetchall()
+    """Return all doc_url entries present in indexed_files or chunks."""
+    rows = conn.execute(
+        "SELECT doc_url FROM indexed_files UNION SELECT DISTINCT doc_url FROM chunks"
+    ).fetchall()
     return [str(row["doc_url"] or "") for row in rows]
 
 

@@ -297,7 +297,8 @@ def maintain_folder_corpus(listing_root: str, *, embedding_model: str = "", sear
         # Its vector dimension is fixed at create time. A cold resolution
         # (model change, empty collection, schema) must delete that store
         # first or the next query hits the previous dimension. Missing
-        # corpus.db is not a cold signal: zvec and lancedb never create it.
+        # corpus.db is not a cold signal: these backends keep vectors in their
+        # own directories and use corpus.db only for indexed_files tracking.
         if resolved_mode == "cold":
             if guess_indexable_paths(root):
                 # Verify the embedder works before wiping the existing store.
