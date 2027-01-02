@@ -1491,6 +1491,58 @@ def test_shape_connect_arrowhead_uno(ctx, doc):
 
 @native_test
 @with_native_doc("draw")
+def test_shape_create_diagram_glue_sides_uno(ctx, doc):
+    from plugin.draw.tree import build_shape_tree
+    from plugin.framework.tool import prepare_tool_call
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    tool = CreateDiagram()
+
+    bad = prepare_tool_call(
+        tool,
+        tctx,
+        "shape_create_diagram",
+        {
+            "layout": "horizontal_flow",
+            "nodes": [{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
+            "connections": [{"from": "a", "to": "b", "start_side": "bogus"}],
+        },
+    )
+    assert bad.error is None
+    res_bad = tool.execute(tctx, **bad.kwargs)
+    assert res_bad.get("status") == "error" and res_bad.get("code") == "INVALID_PARAM", res_bad
+    assert page.getCount() == 0
+
+    prep = prepare_tool_call(
+        tool,
+        tctx,
+        "shape_create_diagram",
+        {
+            "layout": "horizontal_flow",
+            "nodes": [{"id": "a", "text": "A"}, {"id": "b", "text": "B"}, {"id": "c", "text": "C"}],
+            "connections": [
+                {"from": "a", "to": "b", "start_side": "bottom", "end_side": "top"},
+                {"from": "b", "to": "c"},
+            ],
+        },
+    )
+    assert prep.error is None, prep.error
+    out = tool.execute(tctx, **prep.kwargs)
+    assert out.get("status") == "ok", out
+
+    explicit_idx = out["connections"][0]["index"]
+    auto_idx = out["connections"][1]["index"]
+    settled_shape(page, explicit_idx)
+    tree = build_shape_tree(page)
+    assert tree[explicit_idx]["start_side"] == "bottom"
+    assert tree[explicit_idx]["end_side"] == "top"
+    assert "start_side" not in tree[auto_idx]
+    assert "end_side" not in tree[auto_idx]
+
+
+@native_test
+@with_native_doc("draw")
 def test_shape_create_diagram_arrowheads_uno(ctx, doc):
     from plugin.draw.shapes import CreateDiagram
     from plugin.framework.tool import prepare_tool_call
