@@ -137,6 +137,27 @@ def test_load_failure_does_not_seed_system_row(exc):
     mock_db.add_message.assert_not_called()
 
 
+def test_corrupt_json_history_warns_on_first_write(tmp_path):
+    """A corrupt JSONHistory file stays untouched and the first write shows the save warning."""
+    from plugin.chatbot.history_db import JSONHistory
+
+    db_path = str(tmp_path / "writeragent_history.db")
+    history = JSONHistory("sid-corrupt-json", db_path)
+    with open(history.file_path, "w", encoding="utf-8") as handle:
+        handle.write("{corrupt")
+
+    with patch("plugin.chatbot.chat_session.get_chat_history", return_value=history):
+        session = ChatSession(system_prompt="Sys", session_id="sid-corrupt-json")
+
+    assert session.history_notice == ""
+    session.add_user_message("hello")
+
+    assert open(history.file_path, encoding="utf-8").read() == "{corrupt"
+    assert session.db is None
+    assert session.history_notice == history_save_failed_text()
+    assert session.messages[-1] == {"role": "user", "content": "hello"}
+
+
 def test_clear_resets_messages_and_document_context():
     mock_db = MagicMock()
     mock_db.get_messages.return_value = []

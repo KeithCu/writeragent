@@ -162,7 +162,7 @@ if TYPE_CHECKING:
 from com.sun.star.ui import XUIElementFactory, XUIElement, XToolPanel, XSidebarPanel
 from com.sun.star.ui.UIElementType import TOOLPANEL  # ty: ignore[unresolved-import]
 
-from plugin.framework.uno_listeners import BaseFocusListener, BaseItemListener
+from plugin.framework.uno_listeners import BaseDocumentEventListener, BaseFocusListener, BaseItemListener
 from plugin.framework.config import get_config, get_current_endpoint, save
 from plugin.framework.client.model_fetcher import (
     get_image_model,
@@ -354,6 +354,167 @@ def plan_session_id(
     return SessionIdPlan(url_id, stored_id_str, True) if fork else SessionIdPlan(stored_id_str, None, True)
 
 
+def _model_url(model: Any) -> str:
+    if model is None:
+        return ""
+    raw_url = model.getURL()
+    return raw_url if isinstance(raw_url, str) else ""
+
+
+def apply_session_id_plan(model: Any, stored_id: Any, stored_url: Any, url: str, plan: SessionIdPlan) -> str:
+    """Write ``WriterAgentSessionID`` / ``WriterAgentSessionURL`` for *plan* and return the session id.
+
+    Fork copies chat and web history onto the new id before the document is
+    restamped. A failed fork keeps the old id so the next open retries.
+    """
+    if plan.fork_from is not None:
+        old_session_id = plan.fork_from
+        fork_to = plan.session_id
+        session_id = old_session_id
+        log.info("Document URL changed from %s to %s. Regenerating session ID for copy isolation.", stored_url, url)
+        try:
+            from plugin.chatbot.history_db import fork_doc_chat_history
+
+            fork_doc_chat_history(old_session_id, fork_to)
+            fork_doc_chat_history(old_session_id + "_web", fork_to + "_web")
+            if model:
+                set_document_property(model, "WriterAgentSessionID", fork_to)
+            # Id write succeeded, or there is no model to stamp.
+            # Memory matches the document from here on. A URL write
+            # failure is an exception inside this try: the new id is
+            # already assigned and URL write does not finish. If the
+            # document was saved, the next open hits fork_to ==
+            # session_id and writes WriterAgentSessionURL. A failure
+            # before this line keeps the old id and retries the fork.
+            session_id = fork_to
+            if model and url:
+                set_document_property(model, "WriterAgentSessionURL", url)
+        except Exception:
+            log.exception("Failed to copy chat history from %s to %s", old_session_id, fork_to)
+        return session_id
+
+    session_id = plan.session_id
+    if model:
+        if not stored_id:
+            set_document_property(model, "WriterAgentSessionID", session_id)
+        if plan.stamp_url and url:
+            set_document_property(model, "WriterAgentSessionURL", url)
+    return session_id
+
+
+def _session_listener_key(model: Any) -> str:
+    uid = get_runtime_uid(model)
+    return uid if uid else f"model:{id(model)}"
+
+
+# One listener per open document so Save / Save As still stamps the session
+# URL after the sidebar deck is hidden. Panels register while they are wired.
+_SESSION_SAVE_LISTENERS: dict[str, Any] = {}
+
+
+class _ChatSessionSaveListener(BaseDocumentEventListener):
+    """Keep chat history bound to the saved document URL.
+
+    ``OnSave`` can stamp ``WriterAgentSessionURL`` before the file is written
+    because ``getURL()`` is already the destination. ``OnSaveAs`` still reports
+    the previous URL, so Save As stamps on ``OnSaveAsDone`` and writes the file
+    again with ``storeSelf`` (sfx2/source/doc/sfxbasemodel.cxx: ``storeAsURL``
+    notifies Save As before ``attachResource`` updates the location).
+    """
+
+    _model: Any
+    _panels: WeakSet[Any]
+    _persisting: bool
+
+    def __init__(self, model: Any) -> None:
+        super().__init__()
+        self._model = model
+        self._panels = WeakSet()
+        self._persisting = False
+
+    def add_panel(self, panel: Any) -> None:
+        self._panels.add(panel)
+
+    def discard_panel(self, panel: Any) -> None:
+        self._panels.discard(panel)
+
+    def on_document_event(self, Event: Any) -> None:
+        name = Event.EventName
+        if name == "OnUnload":
+            _teardown_session_save_listener(self._model, Event.Source)
+            return
+        if self._persisting:
+            return
+        if name == "OnSave":
+            self._sync_after_url(persist=False)
+        elif name in ("OnSaveDone", "OnSaveAsDone"):
+            self._sync_after_url(persist=True)
+
+    def on_disposing(self, Source: Any) -> None:
+        _teardown_session_save_listener(self._model, Source)
+
+    def _sync_after_url(self, *, persist: bool) -> None:
+        model = self._model
+        url = _model_url(model)
+        if not url:
+            return
+        stored_id = get_document_property(model, "WriterAgentSessionID")
+        stored_url = get_document_property(model, "WriterAgentSessionURL")
+        plan = plan_session_id(stored_id, stored_url, url, str(uuid.uuid4()))
+        before_id = str(stored_id) if stored_id else ""
+        before_url = str(stored_url) if stored_url else ""
+        session_id = apply_session_id_plan(model, stored_id, stored_url, url, plan)
+        after_id = str(get_document_property(model, "WriterAgentSessionID") or "")
+        after_url = str(get_document_property(model, "WriterAgentSessionURL") or "")
+        changed = after_id != before_id or after_url != before_url or session_id != before_id
+        for panel in list(self._panels):
+            panel._rebind_sessions_if_needed(model, session_id)
+        if persist and changed:
+            self._persist_session_props(model)
+
+    def _persist_session_props(self, model: Any) -> None:
+        # *Done runs after the package is written, so a stamp made here is
+        # only in memory until storeSelf. Guard re-entry: storeSelf fires
+        # OnSave / OnSaveDone on this same listener.
+        self._persisting = True
+        try:
+            model.storeSelf(())
+        except Exception:
+            log.exception("Failed to persist chat session URL after save")
+        finally:
+            self._persisting = False
+
+
+def _attach_session_save_listener(model: Any, panel: Any) -> None:
+    if model is None:
+        return
+    key = _session_listener_key(model)
+    listener = _SESSION_SAVE_LISTENERS.get(key)
+    if listener is None:
+        listener = _ChatSessionSaveListener(model)
+        try:
+            model.addDocumentEventListener(listener)
+        except Exception:
+            log.exception("Failed to attach chat session save listener")
+            return
+        _SESSION_SAVE_LISTENERS[key] = listener
+    listener.add_panel(panel)
+
+
+def _teardown_session_save_listener(model: Any, source: Any = None) -> None:
+    if model is None:
+        return
+    key = _session_listener_key(model)
+    listener = _SESSION_SAVE_LISTENERS.pop(key, None)
+    if listener is None:
+        return
+    target = source if source is not None else model
+    try:
+        target.removeDocumentEventListener(listener)
+    except Exception:
+        log.debug("chat session save listener remove failed", exc_info=True)
+
+
 def header_third_button_kind(model: Any) -> str:
     """Shared btn_latex slot: ``python_cell``, ``latex``, or ``""`` (hide).
 
@@ -458,6 +619,7 @@ class ChatPanelElement(unohelper.Base, XUIElement):
     _doc_type_title: str
     _doc_uno_services: frozenset[str]
     _painted_models: dict[str, tuple[str, str]]
+    _session_model: Any
 
     def __init__(self, ctx: Any, frame: Any, parent_window: Any, resource_url: str, frame_session: Any = None) -> None:
         self.ctx = ctx
@@ -483,6 +645,7 @@ class ChatPanelElement(unohelper.Base, XUIElement):
         self._doc_type_title = "Unknown"
         self._doc_uno_services = frozenset()
         self._painted_models = {}
+        self._session_model = None
         # Document id from the frame session, not from whichever component is current.
         self.frame_session = frame_session
         self._live_panel_uid = ""
@@ -612,6 +775,13 @@ class ChatPanelElement(unohelper.Base, XUIElement):
         listener = self.send_listener
         query = getattr(listener, "query_control", None) if listener is not None else None
         release_live_sidebar(self, query)
+        model = self._session_model
+        if model is not None:
+            key = _session_listener_key(model)
+            save_listener = _SESSION_SAVE_LISTENERS.get(key)
+            if save_listener is not None:
+                save_listener.discard_panel(self)
+            self._session_model = None
 
         from plugin.framework.event_bus import get_event_bus
 
@@ -1066,6 +1236,53 @@ class ChatPanelElement(unohelper.Base, XUIElement):
 
         chat_mode_selector.addItemListener(ChatModeListener())
 
+    def _rebind_sessions_if_needed(self, model: Any, session_id: str) -> None:
+        """Point this panel's document chats at *session_id* after Save As.
+
+        Librarian stays on its global id. The visible transcript is reloaded
+        from the rebound session so later writes do not land in the previous
+        file's history.
+        """
+        doc_session = self.doc_session
+        if doc_session is None or doc_session.session_id == session_id:
+            return
+        from plugin.chatbot.chat_session import ChatSession
+        from plugin.chatbot.chat_sidebar_mode import (
+            CHAT_MODE_WEB_RESEARCH,
+            CHAT_MODE_DEEP_RESEARCH,
+        )
+        from plugin.chatbot.tool_loop_actions import abort_turn
+
+        send_listener = self.send_listener
+        if send_listener is not None:
+            abort_turn(send_listener)
+        was_web = self.session is self.web_session
+        was_librarian = self.session is self.librarian_session
+        doc_prompt = doc_session.base_system_prompt
+        web_session = self.web_session
+        web_prompt = (
+            web_session.base_system_prompt
+            if web_session is not None
+            else "Observe: Always use the web_search tool to answer questions."
+        )
+        self.doc_session = ChatSession(doc_prompt, session_id=session_id)
+        self.web_session = ChatSession(web_prompt, session_id=session_id + "_web")
+        if was_librarian:
+            active = self.librarian_session
+        elif was_web or self._current_mode in (CHAT_MODE_WEB_RESEARCH, CHAT_MODE_DEEP_RESEARCH):
+            active = self.web_session
+        else:
+            active = self.doc_session
+        self.session = active
+        if send_listener is not None:
+            send_listener.set_session(active)
+            clear_listener = send_listener.clear_listener
+            if clear_listener is not None:
+                from plugin.chatbot.chat_sidebar_mode import greeting_for_sidebar_mode
+
+                clear_listener.set_session(active, greeting=greeting_for_sidebar_mode(self._current_mode or "chat", model))
+            send_listener.render_session_messages(active)
+
     def _setup_sessions(self, model: Any, extra_instructions: Any) -> None:
         """Creates the document and web research chat sessions."""
         # Deferred: importing chat_session.py at module load breaks unopkg (writeRegistryInfo) — heavy stack.
@@ -1078,50 +1295,17 @@ class ChatPanelElement(unohelper.Base, XUIElement):
 
         stored_id = get_document_property(model, "WriterAgentSessionID")
         stored_url = get_document_property(model, "WriterAgentSessionURL")
-        url = ""
-        if model is not None:
-            raw_url = model.getURL()
-            url = raw_url if isinstance(raw_url, str) else ""
+        url = _model_url(model)
 
         plan = plan_session_id(stored_id, stored_url, url, str(uuid.uuid4()))
 
         # Session-id and URL writes mark a clean document modified. Restore
-        # isModified when the file started clean, matching Calc open. The
-        # stamps reach disk only when the user saves. A saved file with no
-        # stored id gets the same id on the next open because the id is the
-        # hash of its URL.
+        # isModified when the file started clean, matching Calc open. Opening
+        # does not persist the stamps; OnSave / OnSaveAsDone writes them with
+        # the file. A saved file with no stored id gets the same id on the
+        # next open because the id is the hash of its URL.
         with keep_unmodified(model):
-            if plan.fork_from is not None:
-                old_session_id = plan.fork_from
-                fork_to = plan.session_id
-                session_id = old_session_id
-                log.info("Document URL changed from %s to %s. Regenerating session ID for copy isolation.", stored_url, url)
-                try:
-                    from plugin.chatbot.history_db import fork_doc_chat_history
-
-                    fork_doc_chat_history(old_session_id, fork_to)
-                    fork_doc_chat_history(old_session_id + "_web", fork_to + "_web")
-                    if model:
-                        set_document_property(model, "WriterAgentSessionID", fork_to)
-                    # Id write succeeded, or there is no model to stamp.
-                    # Memory matches the document from here on. A URL write
-                    # failure is an exception inside this try: the new id is
-                    # already assigned and URL write does not finish. If the
-                    # document was saved, the next open hits fork_to ==
-                    # session_id and writes WriterAgentSessionURL. A failure
-                    # before this line keeps the old id and retries the fork.
-                    session_id = fork_to
-                    if model and url:
-                        set_document_property(model, "WriterAgentSessionURL", url)
-                except Exception:
-                    log.exception("Failed to copy chat history from %s to %s", old_session_id, fork_to)
-            else:
-                session_id = plan.session_id
-                if model:
-                    if not stored_id:
-                        set_document_property(model, "WriterAgentSessionID", session_id)
-                    if plan.stamp_url and url:
-                        set_document_property(model, "WriterAgentSessionURL", url)
+            session_id = apply_session_id_plan(model, stored_id, stored_url, url, plan)
 
         self.doc_session = ChatSession(system_prompt, session_id=session_id)
         self.web_session = ChatSession("Observe: Always use the web_search tool to answer questions.", session_id=session_id + "_web")
@@ -1136,6 +1320,8 @@ class ChatPanelElement(unohelper.Base, XUIElement):
             session_id=LIBRARIAN_HISTORY_SESSION_ID,
         )
         self.session = self.doc_session
+        self._session_model = model
+        _attach_session_save_listener(model, self)
 
     def _wire_buttons(self, controls: dict[str, Any], model: Any, initial_mode: str, mode_flags: SidebarModeFlags) -> Any:
         """Wires up the Send, Stop, Clear, Settings, Python, LaTeX, Search, and chat mode selector."""

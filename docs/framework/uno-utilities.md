@@ -163,7 +163,7 @@ Module: [`plugin/doc/udprops.py`](../../plugin/doc/udprops.py)
 |--------|---------|
 | `get_document_property` | Read `UserDefinedProperties` by name (PropertyBag, not `XNameAccess`). Returns the default, without logging, when there is no model. |
 | `set_document_property` | Add or set a removable string UD prop. Returns `False` when there is no model or the document has no usable `UserDefinedProperties` bag. |
-| `keep_unmodified` | Context manager: snapshot `isModified()`, then restore `setModified(False)` after the body only when the document started clean. Used around session-property writes (Calc Python session id, chat sidebar session id/URL). |
+| `keep_unmodified` | Context manager: snapshot `isModified()`, then restore `setModified(False)` after the body only when the document started clean. Used around session-property writes on open (Calc Python session id, chat sidebar session id/URL). Chat Save / Save As stamps the session URL outside this helper so the value reaches disk. |
 | `remove_document_property` | Remove a UD prop. Returns `True` when it is absent afterwards (idempotent). |
 | `_user_defined_property_exists` | `PropertySetInfo.hasPropertyByName` (and `hasByName` fallback). |
 

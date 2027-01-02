@@ -121,6 +121,7 @@ def _thin_panel_element():
     el._doc_type_label = "unknown"
     el._doc_type_title = "Unknown"
     el._doc_uno_services = frozenset()
+    el._session_model = None
     return el
 
 
@@ -1501,6 +1502,12 @@ class _DirtyingChatDoc:
     def setModified(self, modified: bool) -> None:
         self._modified = bool(modified)
 
+    def addDocumentEventListener(self, listener: object) -> None:
+        return None
+
+    def removeDocumentEventListener(self, listener: object) -> None:
+        return None
+
 
 def _setup_sessions_on_dirtying_doc(doc: _DirtyingChatDoc) -> None:
     from unittest.mock import MagicMock, patch
@@ -1703,6 +1710,143 @@ def test_plan_session_id_all_eight_cases() -> None:
     # 8. stored id set, url empty -> no fork, stamp_url=False
     p8 = plan_session_id("any_id", url1, "", fixed_uuid)
     assert p8 == SessionIdPlan(session_id="any_id", fork_from=None, stamp_url=False)
+
+
+class _SaveEvent:
+    def __init__(self, name: str, source: object) -> None:
+        self.EventName = name
+        self.Source = source
+        self.ViewController = None
+        self.Supplement = None
+
+
+class _SessionChatDoc:
+    """Minimal document for Save / Save As session tests."""
+
+    def __init__(self, url: str = "") -> None:
+        self.url = url
+        self.props: dict[str, str] = {}
+        self._modified = False
+        self.listeners: list[object] = []
+        self.store_self_calls = 0
+
+    def getURL(self) -> str:
+        return self.url
+
+    def isModified(self) -> bool:
+        return self._modified
+
+    def setModified(self, modified: bool) -> None:
+        self._modified = bool(modified)
+
+    def addDocumentEventListener(self, listener: object) -> None:
+        self.listeners.append(listener)
+
+    def removeDocumentEventListener(self, listener: object) -> None:
+        self.listeners.remove(listener)
+
+    def storeSelf(self, args: object) -> None:
+        self.store_self_calls += 1
+        self._modified = False
+        for listener in list(self.listeners):
+            listener.documentEventOccured(_SaveEvent("OnSave", self))
+            listener.documentEventOccured(_SaveEvent("OnSaveDone", self))
+
+
+def _history_patches(tmp_path, props: dict):
+    from plugin.chatbot.history_db import get_chat_history
+
+    db_path = str(tmp_path / "writeragent_history.db")
+
+    def _get(_model, name, default=None):
+        return props.get(name, default)
+
+    def _set(_model, name, value):
+        props[name] = value
+        return True
+
+    def _history(session_id, path=None):
+        return get_chat_history(session_id, db_path)
+
+    return db_path, _get, _set, _history
+
+
+def test_save_as_done_stamps_url_after_untitled_save(tmp_path) -> None:
+    """Untitled Save As writes WriterAgentSessionURL so a later copy can fork."""
+    from unittest.mock import patch
+
+    from plugin.chatbot.panel_factory import _SESSION_SAVE_LISTENERS
+
+    doc = _SessionChatDoc()
+    props = doc.props
+    el = _thin_panel_element()
+    el.ctx = object()
+    _db_path, _get, _set, _history = _history_patches(tmp_path, props)
+    with (
+        patch("plugin.chatbot.panel_factory.get_chat_system_prompt_for_document", return_value="SEEDED"),
+        patch("plugin.chatbot.panel_factory.get_document_property", side_effect=_get),
+        patch("plugin.chatbot.panel_factory.set_document_property", side_effect=_set),
+        patch("plugin.chatbot.history_db.get_chat_history", side_effect=_history),
+        patch("plugin.chatbot.chat_session.get_chat_history", side_effect=_history),
+    ):
+        el._setup_sessions(doc, "")
+        session_id = props["WriterAgentSessionID"]
+        assert "WriterAgentSessionURL" not in props
+        new_url = "file:///tmp/first-save.odt"
+        doc.url = new_url
+        listener = doc.listeners[0]
+        listener.documentEventOccured(_SaveEvent("OnSaveAsDone", doc))
+        assert props["WriterAgentSessionID"] == session_id
+        assert props["WriterAgentSessionURL"] == new_url
+        assert doc.store_self_calls == 1
+        listener.documentEventOccured(_SaveEvent("OnUnload", doc))
+    assert _SESSION_SAVE_LISTENERS == {} or all(
+        getattr(item, "_model", None) is not doc for item in _SESSION_SAVE_LISTENERS.values()
+    )
+
+
+def test_save_as_done_rebinds_open_panel_history(tmp_path) -> None:
+    """Save As while the sidebar is open writes later messages to the new file's session."""
+    import hashlib
+    from unittest.mock import patch
+
+    old_url = "file:///tmp/contract_a.odt"
+    new_url = "file:///tmp/contract_b.odt"
+    old_id = hashlib.sha256(old_url.encode("utf-8")).hexdigest()
+    new_id = hashlib.sha256(new_url.encode("utf-8")).hexdigest()
+    doc = _SessionChatDoc(url=old_url)
+    props = doc.props
+    props["WriterAgentSessionID"] = old_id
+    props["WriterAgentSessionURL"] = old_url
+    el = _thin_panel_element()
+    el.ctx = object()
+    db_path, _get, _set, _history = _history_patches(tmp_path, props)
+    from plugin.chatbot.history_db import get_chat_history
+
+    with (
+        patch("plugin.chatbot.panel_factory.get_chat_system_prompt_for_document", return_value="SEEDED"),
+        patch("plugin.chatbot.panel_factory.get_document_property", side_effect=_get),
+        patch("plugin.chatbot.panel_factory.set_document_property", side_effect=_set),
+        patch("plugin.chatbot.history_db.get_chat_history", side_effect=_history),
+        patch("plugin.chatbot.chat_session.get_chat_history", side_effect=_history),
+    ):
+        el._setup_sessions(doc, "")
+        el.doc_session.add_user_message("before save as")
+        doc.url = new_url
+        listener = doc.listeners[0]
+        listener.documentEventOccured(_SaveEvent("OnSaveAsDone", doc))
+        assert props["WriterAgentSessionID"] == new_id
+        assert props["WriterAgentSessionURL"] == new_url
+        assert el.doc_session.session_id == new_id
+        el.doc_session.add_user_message("after save as")
+        listener.documentEventOccured(_SaveEvent("OnUnload", doc))
+
+    old_msgs = [msg.get("content") for msg in get_chat_history(old_id, db_path).get_messages()]
+    new_msgs = [msg.get("content") for msg in get_chat_history(new_id, db_path).get_messages()]
+    assert "before save as" in old_msgs
+    assert "after save as" not in old_msgs
+    assert "before save as" in new_msgs
+    assert "after save as" in new_msgs
 
 
 def test_debug_live_panels_registry_and_iter() -> None:
@@ -2050,6 +2194,21 @@ def test_session_id_stability():
 
         def supportsService(self, service_name):
             return service_name == "com.sun.star.text.TextDocument"
+
+        def isModified(self):
+            return False
+
+        def setModified(self, modified):
+            return None
+
+        def addDocumentEventListener(self, listener):
+            self._session_listener = listener
+
+        def removeDocumentEventListener(self, listener):
+            self._session_listener = None
+
+        def storeSelf(self, args):
+            return None
 
     class _MockCtx:
         def getValueByName(self, name):
