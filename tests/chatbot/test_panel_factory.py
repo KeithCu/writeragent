@@ -236,7 +236,7 @@ def test_setup_sessions_fork_failure_keeps_old_id(tmp_path, monkeypatch):
     old_id = hashlib.sha256(old_url.encode("utf-8")).hexdigest()
     props = {"WriterAgentSessionID": old_id}
 
-    def failing_fork(old, new):
+    def failing_fork(old, new, *, reopening):
         raise OSError("Permission denied")
 
     monkeypatch.setattr(plugin.chatbot.history_db, "fork_doc_chat_history", failing_fork)
@@ -2033,6 +2033,230 @@ def test_save_as_over_existing_chat_waits_until_idle(tmp_path) -> None:
         busy_doc.listeners[0].documentEventOccured(_SaveEvent("OnUnload", busy_doc))
 
 
+def _non_system_contents(session: object) -> list[object]:
+    return [msg.get("content") for msg in session.messages if msg.get("role") != "system"]
+
+
+def test_clear_after_save_as_stays_cleared_on_reopen(tmp_path) -> None:
+    """Clear after Save As must stay gone when the file is reopened from its on-disk id."""
+    import hashlib
+
+    untitled = _SessionChatDoc()
+    untitled_el = _thin_panel_element()
+    untitled_el.ctx = object()
+    with _nested_patches(_session_save_patches(tmp_path, untitled)):
+        untitled_el._setup_sessions(untitled, "")
+        untitled_el.doc_session.add_user_message("secret")
+        disk = dict(untitled.props)
+        untitled.url = "file:///tmp/untitled-saved.odt"
+        untitled.listeners[0].documentEventOccured(_SaveEvent("OnSaveAsDone", untitled))
+        untitled_el.doc_session.clear()
+        untitled.listeners[0].documentEventOccured(_SaveEvent("OnUnload", untitled))
+
+    reopened_untitled = _SessionChatDoc("file:///tmp/untitled-saved.odt")
+    reopened_untitled.props.update(disk)
+    reopened_untitled_el = _thin_panel_element()
+    reopened_untitled_el.ctx = object()
+    with _nested_patches(_session_save_patches(tmp_path, reopened_untitled)):
+        reopened_untitled_el._setup_sessions(reopened_untitled, "")
+        assert "secret" not in _non_system_contents(reopened_untitled_el.doc_session)
+        reopened_untitled.listeners[0].documentEventOccured(_SaveEvent("OnUnload", reopened_untitled))
+
+    old_url = "file:///tmp/contract_a.odt"
+    new_url = "file:///tmp/contract_b.odt"
+    old_id = hashlib.sha256(old_url.encode("utf-8")).hexdigest()
+    saved = _SessionChatDoc(url=old_url)
+    saved.props["WriterAgentSessionID"] = old_id
+    saved.props["WriterAgentSessionURL"] = old_url
+    saved_el = _thin_panel_element()
+    saved_el.ctx = object()
+    with _nested_patches(_session_save_patches(tmp_path, saved)):
+        saved_el._setup_sessions(saved, "")
+        saved_el.doc_session.add_user_message("secret")
+        disk = dict(saved.props)
+        saved.url = new_url
+        saved.listeners[0].documentEventOccured(_SaveEvent("OnSaveAsDone", saved))
+        saved_el.doc_session.clear()
+        saved.listeners[0].documentEventOccured(_SaveEvent("OnUnload", saved))
+
+    reopened_saved = _SessionChatDoc(new_url)
+    reopened_saved.props.update(disk)
+    reopened_saved_el = _thin_panel_element()
+    reopened_saved_el.ctx = object()
+    with _nested_patches(_session_save_patches(tmp_path, reopened_saved)):
+        reopened_saved_el._setup_sessions(reopened_saved, "")
+        assert "secret" not in _non_system_contents(reopened_saved_el.doc_session)
+        reopened_saved.listeners[0].documentEventOccured(_SaveEvent("OnUnload", reopened_saved))
+
+
+def test_reopen_copy_does_not_take_later_source_chat(tmp_path) -> None:
+    """A copy made before any chat must not pick up messages typed later in the source."""
+    import hashlib
+
+    old_url = "file:///tmp/empty_a.odt"
+    new_url = "file:///tmp/empty_b.odt"
+    old_id = hashlib.sha256(old_url.encode("utf-8")).hexdigest()
+    source = _SessionChatDoc(url=old_url)
+    source.props["WriterAgentSessionID"] = old_id
+    source.props["WriterAgentSessionURL"] = old_url
+    source_el = _thin_panel_element()
+    source_el.ctx = object()
+    with _nested_patches(_session_save_patches(tmp_path, source)):
+        source_el._setup_sessions(source, "")
+        disk = dict(source.props)
+        source.url = new_url
+        source.listeners[0].documentEventOccured(_SaveEvent("OnSaveAsDone", source))
+        source.listeners[0].documentEventOccured(_SaveEvent("OnUnload", source))
+
+    later = _SessionChatDoc(url=old_url)
+    later.props["WriterAgentSessionID"] = old_id
+    later.props["WriterAgentSessionURL"] = old_url
+    later_el = _thin_panel_element()
+    later_el.ctx = object()
+    with _nested_patches(_session_save_patches(tmp_path, later)):
+        later_el._setup_sessions(later, "")
+        later_el.doc_session.add_user_message("typed later in A")
+        later.listeners[0].documentEventOccured(_SaveEvent("OnUnload", later))
+
+    reopened = _SessionChatDoc(new_url)
+    reopened.props.update(disk)
+    reopened_el = _thin_panel_element()
+    reopened_el.ctx = object()
+    with _nested_patches(_session_save_patches(tmp_path, reopened)):
+        reopened_el._setup_sessions(reopened, "")
+        assert "typed later in A" not in _non_system_contents(reopened_el.doc_session)
+        reopened.listeners[0].documentEventOccured(_SaveEvent("OnUnload", reopened))
+
+
+def test_save_as_over_cleared_copy_carries_source_chat(tmp_path) -> None:
+    """Save As from A over a cleared B that was already copied from A must carry A's chat."""
+    import hashlib
+
+    from plugin.chatbot.history_db import get_chat_history
+
+    old_url = "file:///tmp/source_a.odt"
+    new_url = "file:///tmp/cleared_b.odt"
+    old_id = hashlib.sha256(old_url.encode("utf-8")).hexdigest()
+    new_id = hashlib.sha256(new_url.encode("utf-8")).hexdigest()
+    first = _SessionChatDoc(url=old_url)
+    first.props["WriterAgentSessionID"] = old_id
+    first.props["WriterAgentSessionURL"] = old_url
+    first_el = _thin_panel_element()
+    first_el.ctx = object()
+    db_path, _get, _set, _history = _history_patches(tmp_path, first)
+    with _nested_patches(_session_save_patches(tmp_path, first)):
+        first_el._setup_sessions(first, "")
+        first_el.doc_session.add_user_message("A chat")
+        first.url = new_url
+        first.listeners[0].documentEventOccured(_SaveEvent("OnSaveAsDone", first))
+        first_el.doc_session.clear()
+        first.listeners[0].documentEventOccured(_SaveEvent("OnUnload", first))
+
+    again = _SessionChatDoc(url=old_url)
+    again.props["WriterAgentSessionID"] = old_id
+    again.props["WriterAgentSessionURL"] = old_url
+    again_el = _thin_panel_element()
+    again_el.ctx = object()
+    with _nested_patches(_session_save_patches(tmp_path, again)):
+        again_el._setup_sessions(again, "")
+        again.url = new_url
+        again.listeners[0].documentEventOccured(_SaveEvent("OnSaveAsDone", again))
+        assert "A chat" in _non_system_contents(again_el.doc_session)
+        again.listeners[0].documentEventOccured(_SaveEvent("OnUnload", again))
+
+    new_msgs = [msg.get("content") for msg in get_chat_history(new_id, db_path).get_messages()]
+    assert "A chat" in new_msgs
+
+
+def test_save_as_over_web_only_target_keeps_live_chat_reply(tmp_path) -> None:
+    """Save As over a web-only target keeps a live Chat reply and shows the target's web chat."""
+    import hashlib
+
+    from plugin.chatbot.history_db import get_chat_history
+    from plugin.chatbot.tool_loop_actions import begin_send_turn, persist_assistant_on_turn
+
+    old_url = "file:///tmp/web_source.odt"
+    new_url = "file:///tmp/web_target.odt"
+    old_id = hashlib.sha256(old_url.encode("utf-8")).hexdigest()
+    new_id = hashlib.sha256(new_url.encode("utf-8")).hexdigest()
+    db_path = str(tmp_path / "writeragent_history.db")
+    get_chat_history(new_id + "_web", db_path).add_message("user", "B web")
+
+    doc = _SessionChatDoc(url=old_url)
+    doc.props["WriterAgentSessionID"] = old_id
+    doc.props["WriterAgentSessionURL"] = old_url
+    el = _thin_panel_element()
+    el.ctx = object()
+    el._current_mode = "chat"
+    with _nested_patches(_session_save_patches(tmp_path, doc)):
+        el._setup_sessions(doc, "")
+        el.doc_session.add_user_message("question")
+        el.doc_session.add_assistant_message(tool_calls=[{"id": "1", "function": {"name": "get", "arguments": "{}"}}])
+        el.doc_session.add_tool_result("1", "TOOL ROW")
+        el.web_session.add_user_message("A web")
+        send = _SaveSendListener(el.doc_session, busy=True)
+        el.send_listener = send
+        el.session = el.doc_session
+        turn = begin_send_turn(send)
+        doc.url = new_url
+        doc.listeners[0].documentEventOccured(_SaveEvent("OnSaveAsDone", doc))
+        assert turn.alive is True
+        assert el.doc_session.session_id == new_id
+        assert "question" in _non_system_contents(el.doc_session)
+        assert any(msg.get("content") == "TOOL ROW" for msg in el.doc_session.messages)
+        persist_assistant_on_turn(send, content="reply")
+        assert "B web" in _non_system_contents(el.web_session)
+        assert "A web" not in _non_system_contents(el.web_session)
+        doc.listeners[0].documentEventOccured(_SaveEvent("OnUnload", doc))
+
+    chat_msgs = [msg.get("content") for msg in get_chat_history(new_id, db_path).get_messages()]
+    web_msgs = [msg.get("content") for msg in get_chat_history(new_id + "_web", db_path).get_messages()]
+    assert "question" in chat_msgs
+    assert "reply" in chat_msgs
+    assert "B web" in web_msgs
+    assert "A web" not in web_msgs
+
+
+def test_save_as_url_write_failure_keeps_in_memory_rows(tmp_path) -> None:
+    """A URL write failure after a successful copy must keep the live transcript."""
+    import hashlib
+    from unittest.mock import patch
+
+    old_url = "file:///tmp/url_fail_a.odt"
+    new_url = "file:///tmp/url_fail_b.odt"
+    old_id = hashlib.sha256(old_url.encode("utf-8")).hexdigest()
+    doc = _SessionChatDoc(url=old_url)
+    doc.props["WriterAgentSessionID"] = old_id
+    doc.props["WriterAgentSessionURL"] = old_url
+    el = _thin_panel_element()
+    el.ctx = object()
+    _db_path, _get, _set, _history = _history_patches(tmp_path, doc)
+
+    def _failing_url_set(_model, name, value):
+        if name == "WriterAgentSessionURL":
+            raise RuntimeError("url write failed")
+        return _set(_model, name, value)
+
+    patches = (
+        patch("plugin.chatbot.panel_factory.get_chat_system_prompt_for_document", return_value="SEEDED"),
+        patch("plugin.chatbot.panel_factory.get_document_property", side_effect=_get),
+        patch("plugin.chatbot.panel_factory.set_document_property", side_effect=_failing_url_set),
+        patch("plugin.chatbot.history_db.get_chat_history", side_effect=_history),
+        patch("plugin.chatbot.chat_session.get_chat_history", side_effect=_history),
+        patch("plugin.chatbot.chat_session.ChatSession.refresh_document_context"),
+    )
+    with _nested_patches(patches):
+        el._setup_sessions(doc, "")
+        el.doc_session.add_user_message("q")
+        el.doc_session.add_assistant_message(tool_calls=[{"id": "1", "function": {"name": "get", "arguments": "{}"}}])
+        el.doc_session.add_tool_result("1", "TOOL ROW")
+        doc.url = new_url
+        doc.listeners[0].documentEventOccured(_SaveEvent("OnSaveAsDone", doc))
+        assert "q" in _non_system_contents(el.doc_session)
+        assert any(msg.get("content") == "TOOL ROW" for msg in el.doc_session.messages)
+        doc.listeners[0].documentEventOccured(_SaveEvent("OnUnload", doc))
+
+
 def _nested_patches(patches):
     from contextlib import ExitStack
 
@@ -2399,9 +2623,6 @@ def test_session_id_stability():
 
         def removeDocumentEventListener(self, listener):
             self._session_listener = None
-
-        def storeSelf(self, args):
-            return None
 
     class _MockCtx:
         def getValueByName(self, name):

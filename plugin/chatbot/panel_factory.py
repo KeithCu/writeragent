@@ -361,24 +361,35 @@ def _model_url(model: Any) -> str:
     return raw_url if isinstance(raw_url, str) else ""
 
 
-def apply_session_id_plan(model: Any, stored_id: Any, stored_url: Any, url: str, plan: SessionIdPlan) -> tuple[str, bool]:
+def apply_session_id_plan(
+    model: Any,
+    stored_id: Any,
+    stored_url: Any,
+    url: str,
+    plan: SessionIdPlan,
+    *,
+    reopening: bool,
+) -> tuple[str, bool, bool]:
     """Write ``WriterAgentSessionID`` / ``WriterAgentSessionURL`` for *plan*.
 
-    Returns the session id and whether the document chat was copied onto it.
-    Fork copies chat and web history onto the new id before the document is
-    restamped. A failed fork keeps the old id so the next open retries.
+    Returns the session id and whether Chat and Web Research history were
+    copied onto it. Fork copies both histories onto the new id before the
+    document is restamped. *reopening* is True when the file is being opened,
+    so a destination already copied from this source is left as it is. A
+    failed fork or id write keeps the old id so the next open retries.
     """
     if plan.fork_from is not None:
         old_session_id = plan.fork_from
         fork_to = plan.session_id
         session_id = old_session_id
-        copied = False
+        doc_copied = False
+        web_copied = False
         log.info("Document URL changed from %s to %s. Regenerating session ID for copy isolation.", stored_url, url)
         try:
             from plugin.chatbot.history_db import fork_doc_chat_history
 
-            copied = fork_doc_chat_history(old_session_id, fork_to)
-            fork_doc_chat_history(old_session_id + "_web", fork_to + "_web")
+            doc_copied = fork_doc_chat_history(old_session_id, fork_to, reopening=reopening)
+            web_copied = fork_doc_chat_history(old_session_id + "_web", fork_to + "_web", reopening=reopening)
             if model:
                 set_document_property(model, "WriterAgentSessionID", fork_to)
             # Id write succeeded, or there is no model to stamp.
@@ -393,8 +404,7 @@ def apply_session_id_plan(model: Any, stored_id: Any, stored_url: Any, url: str,
                 set_document_property(model, "WriterAgentSessionURL", url)
         except Exception:
             log.exception("Failed to copy chat history from %s to %s", old_session_id, fork_to)
-            copied = False
-        return session_id, copied
+        return session_id, doc_copied, web_copied
 
     session_id = plan.session_id
     if model:
@@ -402,7 +412,7 @@ def apply_session_id_plan(model: Any, stored_id: Any, stored_url: Any, url: str,
             set_document_property(model, "WriterAgentSessionID", session_id)
         if plan.stamp_url and url:
             set_document_property(model, "WriterAgentSessionURL", url)
-    return session_id, False
+    return session_id, False, False
 
 
 def _session_listener_key(model: Any) -> str:
@@ -467,9 +477,11 @@ class _ChatSessionSaveListener(BaseDocumentEventListener):
         stored_id = get_document_property(model, "WriterAgentSessionID")
         stored_url = get_document_property(model, "WriterAgentSessionURL")
         plan = plan_session_id(stored_id, stored_url, url, hashlib.sha256(uuid.uuid4().bytes).hexdigest())
-        session_id, copied = apply_session_id_plan(model, stored_id, stored_url, url, plan)
+        session_id, doc_copied, web_copied = apply_session_id_plan(
+            model, stored_id, stored_url, url, plan, reopening=False
+        )
         for panel in list(self._panels):
-            panel._rebind_sessions_if_needed(model, session_id, copied)
+            panel._rebind_sessions_if_needed(model, session_id, doc_copied, web_copied)
 
 
 def _attach_session_save_listener(model: Any, panel: Any) -> None:
@@ -1222,32 +1234,41 @@ class ChatPanelElement(unohelper.Base, XUIElement):
 
         chat_mode_selector.addItemListener(ChatModeListener())
 
-    def _rebind_sessions_if_needed(self, model: Any, session_id: str, copied: bool) -> None:
-        """Point this panel's document chats at *session_id* after Save As.
+    def _rebind_sessions_if_needed(
+        self, model: Any, session_id: str, doc_copied: bool, web_copied: bool
+    ) -> None:
+        """Point Chat and Web Research at *session_id* after Save As.
 
-        Librarian stays on its global id. When history was copied, the live
-        sessions keep their in-memory rows so a streaming reply can finish
-        into the new file. When the target already had its own chat, a busy
-        send leaves the panel alone until the next save.
+        Librarian stays on its global id. Each chat is decided on its own: a
+        copied history keeps the live session so a streaming reply can finish
+        into the new file. A destination that already had its own chat is
+        loaded, unless that session is the one currently sending.
         """
-        doc_session = self.doc_session
-        if doc_session is None or doc_session.session_id == session_id:
-            return
-        if copied:
-            doc_session.retarget_session(session_id)
-            self.web_session.retarget_session(session_id + "_web")
-            return
         send_listener = self.send_listener
-        if send_listener is not None and send_listener.sidebar_state.send.is_busy:
-            return
+        busy = send_listener is not None and send_listener.sidebar_state.send.is_busy
+        refresh_mode = False
+        # Deferred: importing chat_session.py at module load breaks unopkg (writeRegistryInfo) — heavy stack.
         from plugin.chatbot.chat_session import ChatSession
 
-        self.doc_session = ChatSession(doc_session.base_system_prompt, session_id=session_id)
-        self.web_session = ChatSession(self.web_session.base_system_prompt, session_id=session_id + "_web")
-        if send_listener is None:
-            self.session = self.doc_session
-            return
-        self._apply_sidebar_mode(self._current_mode, model, send_listener, send_listener.clear_listener)
+        def _rebind_one(session: Any, target_id: str, copied: bool) -> Any:
+            nonlocal refresh_mode
+            if session is None or session.session_id == target_id:
+                return session
+            if copied:
+                session.retarget_session(target_id)
+                return session
+            if session is self.session and busy:
+                return session
+            replacement = ChatSession(session.base_system_prompt, session_id=target_id)
+            if session is self.session:
+                self.session = replacement
+                refresh_mode = True
+            return replacement
+
+        self.doc_session = _rebind_one(self.doc_session, session_id, doc_copied)
+        self.web_session = _rebind_one(self.web_session, session_id + "_web", web_copied)
+        if refresh_mode and send_listener is not None:
+            self._apply_sidebar_mode(self._current_mode, model, send_listener, send_listener.clear_listener)
 
     def _setup_sessions(self, model: Any, extra_instructions: Any) -> None:
         """Creates the document and web research chat sessions."""
@@ -1272,7 +1293,9 @@ class ChatPanelElement(unohelper.Base, XUIElement):
         # save writes that stamp. A saved file with no stored id gets the
         # same id on the next open because the id is the hash of its URL.
         with keep_unmodified(model):
-            session_id, _copied = apply_session_id_plan(model, stored_id, stored_url, url, plan)
+            session_id, _doc_copied, _web_copied = apply_session_id_plan(
+                model, stored_id, stored_url, url, plan, reopening=True
+            )
 
         self.doc_session = ChatSession(system_prompt, session_id=session_id)
         self.web_session = ChatSession("Observe: Always use the web_search tool to answer questions.", session_id=session_id + "_web")
