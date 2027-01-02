@@ -133,7 +133,7 @@ Workflow hints ([`get_document_research_workflow_hint`](../plugin/framework/prom
 {"doc_url": "file:///…/notes.odt", "score": 0.85, "snippet": "…passage…", "para_index": 12}
 ```
 
-When **`file_subset`** is set, retrieval passes **`doc_url_filter`** for a single matching URL, or runs one hybrid query per URL and merges hits by score (not a post-filter of the global top-k); candidates outside `ALL_INDEXABLE_EXTENSIONS` are skipped, and if every candidate is unsupported or outside the indexed folder it returns an error. A bad `file_subset` is reported even while the index is empty, before the `indexing` answer, and the build is still started.
+When **`file_subset`** is set, retrieval passes **`doc_url_filter`** for a single matching URL, or runs one hybrid query per URL and merges hits by score (not a post-filter of the global top-k); candidates outside `ALL_INDEXABLE_EXTENSIONS` are skipped, and if every candidate is unsupported or outside the indexed folder it returns an error. The filter URL is computed with `path_to_file_url(path)`, the form the index stores, including for open files (whose `model.getURL()` leaves RFC 3986 sub-delimiters unencoded). A bad `file_subset` is reported even while the index is empty, before the `indexing` answer, and the build is still started.
 
 - **`snippet`** — for multi-chunk paragraphs, the **full ODF paragraph** (sibling sub-chunks merged by `para_index`); otherwise the embedded chunk from `chunks.body` (up to 512 characters).
 - **`para_index`** — weak hint (ODF extract ordinal). **Do not** treat as an exact LibreOffice jump target.
@@ -373,7 +373,7 @@ Host opens `corpus.db` with stdlib `sqlite3` for locator/metadata; venv loads `s
 
 ### Folder FTS (unified) {#folder-fts}
 
-Lexical leg: BM25 + FTS5 **`NEAR`** on `passages` — same `corpus.db`, stdlib `sqlite3` on host for orchestration, venv for search. No separate FTS database.
+Lexical leg: BM25 + FTS5 **`NEAR`** on `passages` — same `corpus.db`, stdlib `sqlite3` on host for orchestration, venv for search. No separate FTS database. Uppercase `AND`/`OR`/`NOT` and `NEAR(...)` go to FTS5 as written; other queries are quoted word by word and joined with `NEAR`, so lowercase `and`, `or`, and `not` are ordinary words.
 
 ### Chunking {#chunking}
 
@@ -501,7 +501,7 @@ Threading: `indexable_chunks_from_path` reads document default once, extracts `L
 
 ### Incremental maintenance {#incremental-updates}
 
-1. List siblings; compare file **mtime** vs stored `file_mtime` (stale when newer, or older by 1 second or more).
+1. List siblings (skipping names starting with `~$` or ending in `.tmp`/`.bak`); compare file **mtime** vs stored `file_mtime` (stale when newer, or older by 1 second or more).
 2. Skip unchanged files.
 3. Extract → split → **`content_hash` diff** against `chunks`.
 4. Embed and upsert **changed chunks only** (batch windows of 64).

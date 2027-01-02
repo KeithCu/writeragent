@@ -29,6 +29,10 @@ DC_NS = "{http://purl.org/dc/elements/1.1/}"
 TEXT_NS = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 XML_NS = "{http://www.w3.org/XML/1998/namespace}"
 _ODF_PARAGRAPH_TAGS = (f"{TEXT_NS}p", f"{TEXT_NS}h")
+_ODF_LITERAL_ELEMENTS = {
+    f"{TEXT_NS}tab": "\t",
+    f"{TEXT_NS}line-break": "\n",
+}
 W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _DOCX_REMOVED_TAGS = (f"{W_NS}del", f"{W_NS}moveFrom")
 
@@ -378,12 +382,9 @@ def _odf_collect_text_and_locale(
             count = 1
         locale = _odf_locale_from_element(el) or inherited_locale or _locale_from_style_name(paragraph_style, style_map, doc_default)
         return [(" " * count, locale)]
-    if tag == f"{TEXT_NS}tab":
+    if tag in _ODF_LITERAL_ELEMENTS:
         locale = _odf_locale_from_element(el) or inherited_locale or _locale_from_style_name(paragraph_style, style_map, doc_default)
-        return [("\t", locale)]
-    if tag == f"{TEXT_NS}line-break":
-        locale = _odf_locale_from_element(el) or inherited_locale or _locale_from_style_name(paragraph_style, style_map, doc_default)
-        return [("\n", locale)]
+        return [(_ODF_LITERAL_ELEMENTS[tag], locale)]
 
     direct_locale = _odf_locale_from_element(el)
     style_name = (el.get(f"{TEXT_NS}style-name") or "").strip() or None

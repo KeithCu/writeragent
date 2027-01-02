@@ -236,25 +236,15 @@ def _split_passage_whitespace_to_sentences(passage: str) -> list[tuple[int, int,
 
 def bcp47_to_icu_sentence_breaker_locale(bcp47: str) -> str:
     """Map a canonical BCP-47 tag to an ``icu4py`` ``SentenceBreaker`` locale (``@ss=standard``)."""
-    tag = grammar_rule_ids.normalize_detected_bcp47(bcp47) or bcp47.strip().replace("_", "-")
+    tag = grammar_rule_ids.normalize_detected_bcp47(bcp47) or bcp47.strip()
     parts = tag.split("-") if tag else []
     lang = parts[0].lower() if parts else ""
     if not lang or lang == "en":
         return DEFAULT_SENTENCE_LOCALE
-    script = ""
-    country = ""
-    for subtag in parts[1:]:
-        if len(subtag) == 1:
-            break
-        if not script and len(subtag) == 4 and subtag.isascii() and subtag.isalpha():
-            script = subtag.title()
-        elif subtag.isascii() and (
-            (len(subtag) == 2 and subtag.isalpha()) or (len(subtag) == 3 and subtag.isdigit())
-        ):
-            country = subtag.upper()
-            break
-    base = "_".join(part for part in (lang, script, country) if part)
-    return f"{base}@ss=standard"
+    country = parts[1].upper() if len(parts) > 1 else ""
+    if country:
+        return f"{lang}_{country}@ss=standard"
+    return f"{lang}@ss=standard"
 
 
 @deal.pre(

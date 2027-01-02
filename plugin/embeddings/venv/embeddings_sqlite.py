@@ -632,7 +632,7 @@ def insert_paragraph_rows(
     *,
     with_fts: bool,
 ) -> int:
-    """Insert paragraph-level rows (FTS-only path; no sub-chunk split)."""
+    """Insert sub-chunk rows with their own char_start/char_end (FTS-only path; no vectors)."""
     inserted = 0
     for row in rows:
         text = str(row.get("text") or "").strip()
@@ -722,6 +722,8 @@ def vec0_search(
 
 _NEAR_SLASH_RE = re.compile(r"(.+?)\s+NEAR\s*/\s*(\d+)\s+(.+)", re.IGNORECASE)
 _FTS5_NEAR_CALL_RE = re.compile(r"\bNEAR\s*\(", re.IGNORECASE)
+# Case-sensitive: FTS5 treats only uppercase AND, OR, and NOT as operators (sqlite.org/fts5.html, "FTS5 Strings").
+# Lowercase ones are ordinary words in a user's query and must be quoted like any other token.
 _BOOL_RE = re.compile(r"\b(AND|OR|NOT)\b")
 
 
