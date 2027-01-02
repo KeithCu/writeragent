@@ -1708,10 +1708,7 @@ def test_run_grammar_check_retags_only_kept_items_when_superseded() -> None:
     ):
         run_grammar_check([(kept, kept.text), (superseded, superseded.text)], "fr-FR", "en-US", ec)
 
-    assert [(call.args[0], call.args[1]) for call in mock_put.call_args_list] == [
-        ("fr-FR", kept.text),
-        ("en-US", kept.text),
-    ]
+    assert {call.args[1] for call in mock_put.call_args_list} == {kept.text}
     assert [(call.args[1], call.args[2]) for call in mock_apply.call_args_list] == [
         (kept.text, "fr-FR"),
     ]

@@ -461,6 +461,9 @@ def run_grammar_check(
         kept_items = process_grammar_results(chunk, results, bcp47, original_bcp47, elapsed_ms, ec)
         grammar_obs("worker_grammar_done", chunk_len=len(chunk), results_len=len(results), elapsed_ms=elapsed_ms, bcp47=bcp47)
         if original_bcp47 and not grammar_bcp47_tags_match(original_bcp47, bcp47):
+            # A dropped answer is not cached, so its sentence is checked again by the
+            # newer request or the new checker; only a stored answer writes the detected
+            # language to the document.
             for item in kept_items:
                 _apply_language_retag(item, bcp47)
 
