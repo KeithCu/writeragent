@@ -102,30 +102,55 @@ def test_calc_output_anchor_uses_named_graphic_not_selection():
     selected.assert_not_called()
 
 
+def _capture_measured_insert(html_width: int = 1):
+    """Fake insert_html_at_measured_anchor that calls its resolver with *html_width* and records (address, html)."""
+    calls: list[tuple[str, str]] = []
+
+    def _fake(_doc, _ctx, html, resolve_anchor):
+        calls.append((resolve_anchor(html_width), html))
+        return ""
+
+    return calls, _fake
+
+
 def test_insert_html_activates_anchor_sheet():
     doc = MagicMock()
     ctx = MagicMock()
     bridge = MagicMock()
     mock_sheet = MagicMock()
     bridge.get_sheet.return_value = mock_sheet
+    shape = MagicMock()
+    calls, fake_insert = _capture_measured_insert(1)
 
     with patch("plugin.calc.vision_egress.CalcBridge", return_value=bridge), patch(
-        "plugin.calc.vision_egress.insert_cell_html_rich"
-    ) as mock_rich, patch(
+        "plugin.calc.vision_egress.find_image", return_value=shape
+    ), patch(
+        "plugin.calc.vision_egress.insert_html_at_measured_anchor", side_effect=fake_insert
+    ), patch(
         "plugin.calc.vision_egress.calc_output_anchor_from_graphic", return_value=("Sheet1", 1, 3)
-    ):
+    ) as mock_anchor:
         insert_vision_html_into_calc(doc, ctx, "<p>hello</p>")
+    mock_anchor.assert_called_once_with(doc, graphic=shape, columns=1)
     bridge.get_sheet.assert_called_once_with("Sheet1")
     doc.getCurrentController.return_value.setActiveSheet.assert_called_once_with(mock_sheet)
-    mock_rich.assert_called_once_with(doc, ctx, "B4", "<p>hello</p>")
+    assert calls == [("B4", "<p>hello</p>")]
 
 
-def test_insert_html_passes_columns_to_placement():
+@pytest.mark.parametrize(
+    ("html_width", "expected"),
+    [
+        (3, "B13"),
+        (1, "B5"),
+    ],
+)
+def test_insert_html_uses_measured_html_width(html_width, expected):
     doc, shape = _doc_and_shape(1, 3, filled=[(3, 10)])
-    ctx = MagicMock()
-    with patch("plugin.calc.vision_egress.CalcBridge"), patch("plugin.calc.vision_egress.insert_cell_html_rich") as mock_rich:
-        insert_vision_html_into_calc(doc, ctx, "<p>hello</p>", graphic=shape, columns=3)
-    mock_rich.assert_called_once_with(doc, ctx, "B13", "<p>hello</p>")
+    calls, fake_insert = _capture_measured_insert(html_width)
+    with patch("plugin.calc.vision_egress.CalcBridge"), patch(
+        "plugin.calc.vision_egress.insert_html_at_measured_anchor", side_effect=fake_insert
+    ):
+        insert_vision_html_into_calc(doc, MagicMock(), "<p>hello</p>", graphic=shape)
+    assert calls == [(expected, "<p>hello</p>")]
 
 
 @pytest.mark.parametrize(
@@ -144,11 +169,16 @@ def test_insert_html_passes_columns_to_placement():
     ],
 )
 def test_insert_html_guards_leading_equals(html, expected):
-    with patch("plugin.calc.vision_egress.CalcBridge"), patch("plugin.calc.vision_egress.insert_cell_html_rich") as mock_rich, patch(
+    calls, fake_insert = _capture_measured_insert(1)
+    with patch("plugin.calc.vision_egress.CalcBridge"), patch(
+        "plugin.calc.vision_egress.find_image", return_value=MagicMock()
+    ), patch(
+        "plugin.calc.vision_egress.insert_html_at_measured_anchor", side_effect=fake_insert
+    ), patch(
         "plugin.calc.vision_egress.calc_output_anchor_from_graphic", return_value=("Sheet1", 1, 3)
     ):
         insert_vision_html_into_calc(MagicMock(), MagicMock(), html)
-    assert mock_rich.call_args.args[3] == expected
+    assert calls[0][1] == expected
 
 
 def test_calc_output_anchor_missing_name_raises_image_not_found():
