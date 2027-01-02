@@ -665,6 +665,7 @@ You have been provided with these additional arguments, that you can access dire
             error=AgentMaxStepsError("Reached max steps.", self.logger),
             timing=Timing(start_time=action_step_start_time, end_time=time.time()),
             token_usage=final_answer.token_usage,
+            model_output_message=final_answer,
         )
         final_memory_step.action_output = final_answer.content
         self._finalize_step(final_memory_step)

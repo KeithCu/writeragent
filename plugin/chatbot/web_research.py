@@ -43,11 +43,12 @@ if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 from plugin.framework.client.auth import resolve_auth_for_config
 from plugin.framework.client.model_fetcher import resolve_context_window
-from plugin.framework.client.shim_helpers import STEP_BUDGET_PREFIX
+from plugin.framework.client.shim_helpers import STEP_BUDGET_PREFIX, TRUNCATED_FINISH_REASONS
 from plugin.framework.constants import BIDI_BROWSER_TYPE, CDP_BROWSER_TYPES
 from plugin.framework.url_utils import get_url_domain, is_http_url
 from plugin.contrib.cdp import browser_cdp_tool
 from plugin.contrib.smolagents.agents import ToolCallingAgent
+from plugin.contrib.smolagents.memory import ActionStep
 from plugin.contrib.smolagents.tools import Tool
 from plugin.chatbot import web_research_firefox
 from plugin.chatbot.tool_loop_state import as_dict, format_running_tool_line
@@ -494,6 +495,24 @@ def web_search_stopped_payload() -> dict[str, Any]:
     return user_stopped_payload(WEB_SEARCH_STOPPED_MSG)
 
 
+def _cut_off_finish_reason(agent: WebResearchToolCallingAgent) -> str | None:
+    """Return the truncation finish_reason when the final step's reply was cut off without tool calls."""
+    if not agent.memory.steps:
+        return None
+    last_step = agent.memory.steps[-1]
+    if not isinstance(last_step, ActionStep):
+        return None
+    msg = last_step.model_output_message
+    if msg is None or msg.tool_calls:
+        return None
+    reason = msg.finish_reason
+    if reason not in TRUNCATED_FINISH_REASONS:
+        return None
+    if reason == "content_filter" and not (isinstance(msg.content, str) and msg.content.strip()):
+        return None
+    return reason
+
+
 def _run_web_agent(
     ctx: Any,
     query: str,
@@ -674,7 +693,17 @@ def _run_web_agent(
         return None
 
     executor = SmolAgentExecutor(ctx)
-    return executor.execute_safe(agent, task, tool_call_handler=tool_call_handler, stop_message=WEB_SEARCH_STOPPED_MSG, error_prefix="Web search failed")
+    result = executor.execute_safe(agent, task, tool_call_handler=tool_call_handler, stop_message=WEB_SEARCH_STOPPED_MSG, error_prefix="Web search failed")
+    if not (isinstance(result, dict) and "status" in result):
+        reason = _cut_off_finish_reason(agent)
+        if reason is not None:
+            return format_error_payload(
+                ToolExecutionError(
+                    f"Web research reply was cut off ({reason}) before finishing.",
+                    code="WEB_RESEARCH_TRUNCATED",
+                )
+            )
+    return result
 
 
 def _run_deep_web_research(
