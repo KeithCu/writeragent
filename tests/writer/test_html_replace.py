@@ -342,6 +342,9 @@ def test_trailing_paragraph_still_deleted_when_walk_is_empty_text():
         def getEnd(self):
             return object()
 
+        def getPropertySetInfo(self):
+            return None
+
     deleted = []
 
     class _Text:

@@ -834,6 +834,9 @@ def test_drop_leftover_paragraph_ignores_markers_but_keeps_real_objects(portion_
     leftover.getString.side_effect = ["", "\n"]
     leftover.createEnumeration.return_value = leftover_enum
     leftover.goLeft.return_value = True
+    leftover.getText.return_value.createTextCursorByRange.return_value.createEnumeration.side_effect = (
+        lambda: MagicMock(hasMoreElements=MagicMock(side_effect=[True, False]), nextElement=MagicMock(return_value=MagicMock()))
+    )
 
     drop_leftover_paragraph(leftover, merge_forward_after_table=False)
     if should_drop:
@@ -1411,6 +1414,9 @@ def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
         leftover.getString.side_effect = ["", "\n"]
         leftover.goLeft.return_value = True
         leftover.createEnumeration.side_effect = lambda: FakeUnoEnum([para])
+        leftover.getText.return_value.createTextCursorByRange.return_value.createEnumeration.side_effect = (
+            lambda: FakeUnoEnum([MagicMock()])
+        )
         drop_leftover_paragraph(leftover, merge_forward_after_table=False)
         if expect_join:
             leftover.setString.assert_called_once_with("")

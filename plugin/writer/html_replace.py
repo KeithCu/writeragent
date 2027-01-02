@@ -1790,25 +1790,11 @@ def replace_xtext_with_html(
                     ):
                         # To actually remove the trailing break, select from the end of the previous paragraph
                         # to the end of the document, and set String to empty.
-                        # Joining an empty 7pt paragraph onto a trailing empty 12pt paragraph keeps
-                        # the trailing size, so the previous paragraph's direct Char* are saved first.
-                        kept_empty_chars = (
-                            field_restore.direct_char_values(prev) if not prev.getString() else ()
-                        )
+                        html_import.preserve_prev_char_values_on_empty(last, prev)
                         c = text_obj.createTextCursorByRange(prev)
                         c.gotoEndOfParagraph(False)
                         c.gotoRange(last.getEnd(), True)
                         c.setString("")
-                        if kept_empty_chars:
-                            survivor = None
-                            for elem in iter_elements(text_obj.createEnumeration()):
-                                survivor = elem
-                            if (
-                                survivor is not None
-                                and supports_service(survivor, "com.sun.star.text.Paragraph")
-                                and not survivor.getString()
-                            ):
-                                set_para_props(survivor, dict(kept_empty_chars))
             else:
                 if old_style:
                     html_import.restore_trailing_table_para_style(text_obj, old_style)

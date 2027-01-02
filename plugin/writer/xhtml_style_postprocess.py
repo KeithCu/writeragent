@@ -2612,17 +2612,61 @@ _IMG_TITLE_TEXT_RE = re.compile(
 )
 
 
-# body.xsl (filter/source/xslt/odf2xhtml/export/xhtml) writes a newline after each field span, and
-# the export writes a space right after a field as nbsp. Left alone, an import reads them as two spaces.
-# The [^\s<&\xa0] lookahead keeps an nbsp before an entity or tag (e.g. "1 &amp; 2", "1 <b>of</b>"); it still does not grow.
-_FIELD_BREAK_RE = re.compile(
-    r'(<span title="[a-z-]+"(?:\s*/>|>[^<]*</span>))\n((?:\xa0|&nbsp;|&#160;)(?=[^\s<&\xa0]|<span title=))?'
+# LO's XHTML filter (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl, ODF text fields template)
+# sets ``title`` to ``local-name()`` of the ODF field element.
+EXPORTED_FIELD_TITLES: frozenset[str] = frozenset(
+    (
+        "author-initials author-name chapter character-count creation-date "
+        "creation-time creator date description editing-cycles editing-duration "
+        "file-name image-count initial-creator keywords modification-date "
+        "modification-time object-count page-continuation page-count "
+        "page-number paragraph-count print-date print-time printed-by "
+        "sender-city sender-company sender-country sender-email sender-fax "
+        "sender-firstname sender-initials sender-lastname sender-phone-private "
+        "sender-phone-work sender-position sender-postal-code "
+        "sender-state-or-province sender-street sender-title sheet-name "
+        "subject table-count time title user-defined word-count"
+    ).split()
+)
+_EXPORTED_FIELD_NAMES_PAT = "|".join(sorted(EXPORTED_FIELD_TITLES))
+
+# Flat-ODF writes an ordinary space after a field as <text:s/> and a real U+00A0 literally.
+# Match only titled field elements and allow zero-width markers between the field and \xa0
+# so a marker after a real U+00A0 field keeps the flag set without tripping on markers elsewhere.
+_FIELD_NBSP_RE = re.compile(
+    rf"(?:<text:(?:{_EXPORTED_FIELD_NAMES_PAT})\b[^>]*/>|</text:(?:{_EXPORTED_FIELD_NAMES_PAT})>)"
+    r"(?:</?text:span[^>]*>|<text:(?:change|bookmark|reference-mark|soft-page-break)[a-z-]*\b[^>]*/>)*\xa0"
 )
 
 
-def _drop_field_breaks(body: str) -> str:
+def has_field_nbsp(fodt: str) -> bool:
+    """Return True when flat-ODF *fodt* has a literal U+00A0 after a field."""
+    return _FIELD_NBSP_RE.search(fodt) is not None
+
+
+# body.xsl (filter/source/xslt/odf2xhtml/export/xhtml) writes a newline after each field span, and
+# the export writes a space right after a field as nbsp. Left alone, an import reads them as two spaces.
+# Styled fields and tails sit in separate wrapper spans, so allow non-field span tags between the
+# newline and the nbsp. When *keep_wrapped_nbsp* is True (the flat-ODF sidecar holds a real U+00A0
+# after a field), leave the nbsp intact across wrapper spans instead of guessing whether it was a space.
+# The [^\s<&\xa0] lookahead keeps an nbsp before an entity or tag (e.g. "1 &amp; 2", "1 <b>of</b>"); it still does not grow.
+_FIELD_BREAK_RE = re.compile(
+    r'(<span title="[a-z-]+"(?:\s*/>|>[^<]*</span>))\n'
+    r'((?:</span>|<span\b(?![^>]*\btitle=)[^>]*>)*)'
+    r'((?:\xa0|&nbsp;|&#160;)(?=[^\s<&\xa0]|<span title=))?'
+)
+
+
+def _drop_field_breaks(body: str, *, keep_wrapped_nbsp: bool = False) -> str:
     # crosshair: off
-    return _FIELD_BREAK_RE.sub(lambda m: m.group(1) + (" " if m.group(2) else ""), body)
+    def _sub(m: re.Match[str]) -> str:
+        wrapped = m.group(2)
+        nbsp = m.group(3)
+        if not nbsp:
+            return m.group(1) + wrapped
+        return m.group(1) + wrapped + (nbsp if keep_wrapped_nbsp and wrapped else " ")
+
+    return _FIELD_BREAK_RE.sub(_sub, body)
 
 
 # xmloff/source/text/txtparae.cxx exportCharacterData starts rPrevCharIsSpace = true at
@@ -2812,6 +2856,7 @@ def xhtml_to_semantic_html(
     *,
     list_restarts: dict[int, int] | None = None,
     has_tabs: bool | None = None,
+    has_field_nbsp: bool = False,
     space_runs: SpaceRuns | None = None,
     list_paragraphs: list[ListParagraphMeta] | None = None,
     bookmark_ranges: dict[str, BookmarkRangeSpec] | None = None,
@@ -2848,6 +2893,8 @@ def xhtml_to_semantic_html(
     and range bookmark ends as ``<span data-lo-bookmark-end="..."/>``.
     *has_tabs* is False when the flat-ODF sidecar contains no ``<text:tab``, skipping the
     8-char tab-run mapping so 8 leading spaces at paragraph start stay spaces.
+    *has_field_nbsp* is True when the flat-ODF sidecar contains a literal U+00A0 after a
+    field, so wrapper-separated nbsp after a field span is kept instead of normalized.
     *list_paragraphs* — ``ListParagraphMeta`` entries from the live body walk; emits
     ``data-lo-list-id`` (for non-default named lists and all automatic-style lists),
     ``data-lo-list-level`` (for nested levels > 0), and ``data-lo-list-unnumbered="true"``
@@ -2865,7 +2912,8 @@ def xhtml_to_semantic_html(
         _drop_field_breaks(
             _space_after_inline_frame(
                 _drop_image_title_text(m.group(1).strip() if m else (full_xhtml or ""))
-            )
+            ),
+            keep_wrapped_nbsp=has_field_nbsp,
         )
     )
     style_tuple = tuple(paragraph_styles) if paragraph_styles is not None else None
