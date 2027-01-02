@@ -391,8 +391,8 @@ def _kept_diagram_flags(old_diagram: Any, chart_type: str, kwargs: dict[str, Any
     }
     # Stacked and Percent share one StackMode in LibreOffice (WrappedStackingProperty,
     # chart2/source/controller/chartapiwrapper/DiagramWrapper.cxx), and _apply_chart_styling
-    # writes Percent after Stacked, so an explicit stacked=True must drop kept percent.
-    if kwargs.get("stacked") is True:
+    # writes Percent after Stacked, so any explicit stacked value must drop kept percent.
+    if kwargs.get("stacked") is not None:
         kept.pop("percent", None)
     return kept
 
@@ -597,7 +597,7 @@ def _apply_chart_styling(chart_doc: Any, **kwargs: Any) -> list[str]:
     _set_diagram_flag(diagram, "Stacked", stacked, warnings)
     # In LibreOffice Stacked and Percent share one StackMode (DiagramWrapper.cxx),
     # and setting Stacked=False does not clear Percent.
-    if stacked is False and percent is None and getattr(diagram, "Percent", False):
+    if stacked is False and percent is None and diagram.Percent:
         percent = False
     _set_diagram_flag(diagram, "Percent", percent, warnings)
 
@@ -1048,9 +1048,10 @@ class SheetCharts:
 
         has_header = bool(kwargs.get("has_header", True))
         charts = sheet.getCharts()
-        # Keep addNewByName and any rollback removal off the undo stack so a failed
-        # create does not leave orphan SdrUndoInsertObj / SdrUndoDelObj entries.
-        with UndoLock(ctx.doc):
+        # Wrap addNewByName and setup in a rollback step so a failed create leaves
+        # neither the chart nor an insert/delete undo pair, while a successful create
+        # leaves one named undo entry instead of an unnamed SdrUndoInsertObj.
+        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Insert chart")) as step:
             charts.addNewByName(name, rect, (addr,), has_header, has_header)
             try:
                 chart_obj = charts.getByName(name)
@@ -1060,8 +1061,9 @@ class SheetCharts:
                 chart_doc.setDiagram(chart_doc.createInstance(service))
                 warnings = _apply_chart_styling(chart_doc, **kwargs)
             except Exception:
-                # Insert already committed. Drop it so the error return is not an orphan chart.
-                _drop_failed_chart_insert(lambda: charts.removeByName(name), name)
+                # When undo is locked or unavailable, UndoStepOrRollback cannot roll back.
+                if not step.entered:
+                    _drop_failed_chart_insert(lambda: charts.removeByName(name), name)
                 raise
         return make_tool_ok(
             message=f"Chart '{name}' created on sheet '{sheet.getName()}'.",

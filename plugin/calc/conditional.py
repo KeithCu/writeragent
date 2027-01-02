@@ -26,13 +26,13 @@ from plugin.doc.compound_undo import UndoStepOrRollback, add_undo_action
 from plugin.framework.errors import make_tool_ok, name_miss_details
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, enum_has_more, lo_version_below
-from plugin.calc.address_utils import format_range_address, qualify_a1, quote_sheet_name
+from plugin.calc.address_utils import format_range_address
 from plugin.calc.array_formula import CellRect
 from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcConditionalBase
-from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names
+from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import range_args
 from plugin.calc.cells import opt_color
-from plugin.calc.formula_dialect import FormulaDialects, make_cell_address, make_formula_parser, to_api
+from plugin.calc.formula_dialect import FormulaDialects, make_cell_address, make_formula_parser, to_api, unreadable_content_error
 from plugin.calc.manipulator import check_editable
 from plugin.doc.visual_helpers import clear_complex_color, color_param
 
@@ -698,21 +698,27 @@ def _classic_rules_from_formats(formats: list[Any]) -> list[dict[str, Any]]:
     return rules
 
 
-def _sheet_live_formats(sheet: Any) -> list[Any]:
-    """Return live sheet-level conditional formats across *sheet*, dropping stale rows.
+def _range_rules(cell_range: Any, *, has_special: bool | None = None) -> list[dict[str, Any]]:
+    """Return classic rules on *cell_range* in API syntax.
 
-    Blank cells carrying only conditional formatting are excluded from Calc's
-    used area, so whole-sheet listings inspect ``sheet.ConditionalFormats``
-    directly and filter each format's rectangles through ``_sheet_formats_covering``.
+    When *has_special* is passed (the whole-sheet path precomputes it from one
+    read of ``sheet.ConditionalFormats``), plain ranges skip ``_live_formats`` so
+    listing a sheet with many formats stays linear.
     """
-    by_id: dict[int, Any] = {}
-    for fmt in sheet.ConditionalFormats.getConditionalFormats():
-        for addr in fmt.getPropertyValue("Range").getRangeAddresses():
-            rng = sheet.getCellRangeByPosition(addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow)
-            for group in _format_groups(rng):
-                for live_fmt in _sheet_formats_covering(group.getByIndex(0)):
-                    by_id[int(live_fmt.ID)] = live_fmt
-    return list(by_id.values())
+    if has_special is None:
+        live = _live_formats(cell_range)
+        has_special = any(_format_has_special_entry(fmt) for fmt in live)
+    elif has_special:
+        live = _live_formats(cell_range)
+    else:
+        live = []
+    if has_special:
+        # The range ConditionalFormat getter returns only the lowest live ID
+        # (cellsuno.cxx:2406-2412). A classic rule in its own format above a
+        # data bar would otherwise list as empty.
+        return _classic_rules_from_formats(live)
+    formats = _read_conditional_format(cell_range)
+    return [_entry_to_dict(formats.getByIndex(i), i) for i in range(formats.getCount())] if formats is not None else []
 
 
 class ListConditionalFormats(ToolCalcConditionalBase):
@@ -720,35 +726,53 @@ class ListConditionalFormats(ToolCalcConditionalBase):
 
     name: str | None = "conditional_formatting_list"
     description: str = "List conditional formatting rules on a Calc cell range. Returns operator, formulas, and applied cell style for each rule. Extended LibreOffice operators (e.g. DUPLICATE) use operator_code when present."
-    parameters: dict[str, Any] | None = {"type": "object", "properties": {"range": {"type": "array", "items": {"type": "string"}, "description": f"Cell range (A1:D10 or a named range); omit to scan the used area. {CALC_SHEET_PREFIX_NOTE}"}}, "required": []}
+    parameters: dict[str, Any] | None = {"type": "object", "properties": {"range": {"type": "array", "items": {"type": "string"}, "description": f"Cell range (A1:D10 or a named range); omit to list every conditional format on the active sheet, including rules on blank cells (each rule then includes its range and per-range index). {CALC_SHEET_PREFIX_NOTE}"}}, "required": []}
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         bridge = CalcBridge(ctx.doc)
         raw_range = kwargs.get("range")
-        # Omitted or empty: list the used area. Given: it must name exactly one block.
+        # Omitted or empty: list all conditional formats on the active sheet. Given: it must name exactly one block.
         range_str = range_args(raw_range, exactly_one=True)[0] if raw_range else None
 
         if range_str is not None:
             cell_range = bridge.resolve_range_or_address(range_str)
             resolved_range_name = range_str
-            live = _live_formats(cell_range)
-            if any(_format_has_special_entry(fmt) for fmt in live):
-                # The range ConditionalFormat getter returns only the lowest live ID
-                # (cellsuno.cxx:2406-2412). A classic rule in its own format above a
-                # data bar would otherwise list as empty.
-                rules = _classic_rules_from_formats(live)
-            else:
-                formats = _read_conditional_format(cell_range)
-                rules = [_entry_to_dict(formats.getByIndex(i), i) for i in range(formats.getCount())] if formats is not None else []
+            rules = _range_rules(cell_range)
         else:
             sheet = bridge.get_active_sheet()
             cursor = sheet.createCursor()
             cursor.gotoStartOfUsedArea(False)
             cursor.gotoEndOfUsedArea(True)
-            live = _sheet_live_formats(sheet)
-            box = _bounding_range_for_formats(cursor, live) if live else cursor
-            resolved_range_name = format_range_address(box.getRangeAddress())
-            rules = _classic_rules_from_formats(live)
+            fmts = sorted(sheet.ConditionalFormats.getConditionalFormats(), key=lambda item: int(item.ID))
+            cached = [(_format_has_special_entry(fmt), fmt.getPropertyValue("Range").getRangeAddresses()) for fmt in fmts]
+            special_rects = [CellRect.from_address(a) for special, addrs in cached if special for a in addrs]
+            rules: list[dict[str, Any]] = []
+            seen: set[CellRect] = set()
+            live_addrs: list[Any] = []
+            for _special, addrs in cached:
+                for addr in addrs:
+                    rect = CellRect.from_address(addr)
+                    if rect in seen:
+                        continue
+                    seen.add(rect)
+                    rng = sheet.getCellRangeByPosition(*rect)
+                    if rng.getPropertyState("ConditionalFormat").value == "DEFAULT_VALUE":
+                        continue
+                    live_addrs.append(addr)
+                    has_special = any(rect.overlaps(sr) for sr in special_rects)
+                    rng_label = format_range_address(addr)
+                    rules.extend({"range": rng_label, **rule} for rule in _range_rules(rng, has_special=has_special))
+            if live_addrs:
+                base = cursor.getRangeAddress()
+                start_col = min([int(base.StartColumn), *(int(a.StartColumn) for a in live_addrs)])
+                start_row = min([int(base.StartRow), *(int(a.StartRow) for a in live_addrs)])
+                end_col = max([int(base.EndColumn), *(int(a.EndColumn) for a in live_addrs)])
+                end_row = max([int(base.EndRow), *(int(a.EndRow) for a in live_addrs)])
+                resolved_range_name = format_range_address(
+                    sheet.getCellRangeByPosition(start_col, start_row, end_col, end_row).getRangeAddress()
+                )
+            else:
+                resolved_range_name = format_range_address(cursor.getRangeAddress())
 
         return make_tool_ok(range=resolved_range_name, rules=rules, count=len(rules))
 
@@ -906,23 +930,21 @@ class AddConditionalFormat(ToolCalcConditionalBase):
 
         formula1 = to_api(ctx.doc, formula1, addr)
         formula2 = to_api(ctx.doc, formula2, addr)
-        if operator == "FORMULA":
-            # Reject unparseable rules before creating any inline style: Calc stores
-            # them verbatim and ODS round-trip turns them into ``0``.
-            unread = FormulaDialects(ctx.doc).unreadable_parts(formula1, addr)
+        dialects = FormulaDialects(ctx.doc)
+        to_check: list[tuple[str, str]] = []
+        if operator not in ("DUPLICATE", "NOT_DUPLICATE") and formula1:
+            to_check.append((formula1, _("conditional format formula1")))
+        if operator in ("BETWEEN", "NOT_BETWEEN") and formula2:
+            to_check.append((formula2, _("conditional format formula2")))
+        for expr, where in to_check:
+            # Reject unparseable formulas before creating any inline style: Calc
+            # stores them verbatim and ODS round-trip turns them into ``0``.
+            unread = dialects.unreadable_parts(expr, addr)
             if unread:
-                available = filter_agent_sheet_names(ctx.doc.getSheets().getElementNames())
-                example_sheet = next(
-                    (n for n in available if quote_sheet_name(n) != n),
-                    available[0] if available else "Sheet1",
+                message, details = unreadable_content_error(
+                    ctx.doc, expr, unread, addr, where=where, suggest_quotes=True,
                 )
-                named = ", ".join(f'"{part}"' for part in unread)
-                return self._tool_error(
-                    f"Could not read {named} in conditional format formula1. "
-                    f"A sheet reference is written like {qualify_a1(example_sheet, 'A1')}.",
-                    code="INVALID_PARAM",
-                    available=available,
-                )
+                return self._tool_error(message, code="INVALID_PARAM", **details)
 
         created: bool | None = None
         if inline:

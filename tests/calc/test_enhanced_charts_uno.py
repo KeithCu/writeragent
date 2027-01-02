@@ -373,3 +373,32 @@ def test_calc_chart_type_change_keeps_supported_flags(ctx, doc):
     info_stock = _execute(doc, ctx, "chart_get_info", {"name": chart_name})
     assert info_stock.get("is_3d") is False
     assert info_stock.get("stacked") is False
+
+
+@native_test
+@with_native_doc("calc", hidden=not current_office().options.show_window)
+def test_calc_chart_stacked_false_clears_percent_uno(ctx, doc):
+    _execute(
+        doc,
+        ctx,
+        "write_range",
+        {"range": "A1:C3", "values": [["k", "a", "b"], [1, 10, 20], [2, 20, 30]]},
+    )
+    created = _execute(
+        doc,
+        ctx,
+        "chart_upsert",
+        {"data_range": "A1:C3", "chart_type": "column", "percent": True, "name": "Pct"},
+    )
+    assert created.get("status") == "ok", created
+
+    res_type = _execute(doc, ctx, "chart_upsert", {"name": "Pct", "chart_type": "bar", "stacked": False})
+    assert res_type.get("status") == "ok", res_type
+    info_type = _execute(doc, ctx, "chart_get_info", {"name": "Pct"})
+    assert (info_type.get("stacked"), info_type.get("percent")) == (False, False), info_type
+
+    assert _execute(doc, ctx, "chart_upsert", {"name": "Pct", "percent": True}).get("status") == "ok"
+    res_alone = _execute(doc, ctx, "chart_upsert", {"name": "Pct", "stacked": False})
+    assert res_alone.get("status") == "ok", res_alone
+    info_alone = _execute(doc, ctx, "chart_get_info", {"name": "Pct"})
+    assert (info_alone.get("stacked"), info_alone.get("percent")) == (False, False), info_alone

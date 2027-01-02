@@ -483,7 +483,7 @@ def test_conditional_formatting_inline_refused_when_another_sheet_is_protected()
     assert res["code"] == "CELLS_PROTECTED"
     assert "Locked" in res["message"]
     assert "Good" in res["message"] and "Bad" in res["message"]
-    doc.createInstance.assert_not_called()
+    assert not any(c.args == ("com.sun.star.style.CellStyle",) for c in doc.createInstance.call_args_list)
     cell_styles.insertByName.assert_not_called()
     assert _inline_style_name(0x112233, None, None) == "WA CF bg #112233"
 
@@ -529,7 +529,7 @@ def test_conditional_formatting_inline_reuses_matching_style_when_another_sheet_
     assert res["style"] == style_name
     assert res["style_created"] is False
     existing.setPropertyValue.assert_not_called()
-    doc.createInstance.assert_not_called()
+    assert not any(c.args == ("com.sun.star.style.CellStyle",) for c in doc.createInstance.call_args_list)
     sheets.getByIndex.assert_not_called()
 
 
@@ -975,14 +975,14 @@ def test_conditional_formatting_add_refuses_unreadable_formula_before_inline_sty
     bridge.resolve_range_or_address.return_value = cell_range
 
     dialects = MagicMock()
-    dialects.unreadable_parts.return_value = ["'bob's list'!a1"]
-
     tool = calc_tool("conditional_formatting_add")
     with (
         patch("plugin.calc.conditional.CalcBridge", return_value=bridge),
         patch("plugin.calc.conditional.to_api", side_effect=lambda _d, text, _p: text),
         patch("plugin.calc.conditional.FormulaDialects", return_value=dialects),
     ):
+        # Unescaped apostrophe sheet ref in FORMULA formula1
+        dialects.unreadable_parts.return_value = ["'bob's list'!a1"]
         res = tool.execute_safe(
             ctx,
             range=["A1:A5"],
@@ -991,60 +991,119 @@ def test_conditional_formatting_add_refuses_unreadable_formula_before_inline_sty
             bg_color="#FF0000",
             bold=True,
         )
+        assert res["status"] == "error"
+        assert res["code"] == "INVALID_PARAM"
+        assert "conditional format formula1" in res["message"]
+        assert res["details"]["available"] == ["Sheet1", "Bob's list"]
 
-    assert res["status"] == "error"
-    assert res["code"] == "INVALID_PARAM"
-    assert "'Bob''s list'.A1" in res["message"]
-    assert res["details"]["available"] == ["Sheet1", "Bob's list"]
+        # Unescaped apostrophe sheet ref in BETWEEN formula2
+        dialects.unreadable_parts.side_effect = lambda expr, _p: ["'bob's list'!a1"] if "Bob" in expr else []
+        res_f2 = tool.execute_safe(
+            ctx,
+            range=["A1:A5"],
+            operator="BETWEEN",
+            formula1="1",
+            formula2="='Bob's list'!A1",
+            bg_color="#FF0000",
+        )
+        assert res_f2["status"] == "error"
+        assert res_f2["code"] == "INVALID_PARAM"
+        assert "conditional format formula2" in res_f2["message"]
+
+        # Unquoted text gets the double-quote hint and no sheet list
+        dialects.unreadable_parts.side_effect = None
+        dialects.unreadable_parts.return_value = ["done"]
+        res_text = tool.execute_safe(
+            ctx,
+            range=["A1:A5"],
+            operator="EQUAL",
+            formula1="Done",
+            bg_color="#FF0000",
+        )
+        assert res_text["status"] == "error"
+        assert res_text["code"] == "INVALID_PARAM"
+        assert '"Done"' in res_text["message"]
+        assert "available" not in res_text.get("details", {})
+
+        # _xlfn prefix is not mistaken for a sheet name
+        dialects.unreadable_parts.return_value = ["_xlfn.xlookup"]
+        res_xlfn = tool.execute_safe(
+            ctx,
+            range=["A1:A5"],
+            operator="FORMULA",
+            formula1='_xlfn.XLOOKUP(A1;A:A;B:B)="x"',
+            bg_color="#FF0000",
+        )
+        assert res_xlfn["status"] == "error"
+        assert "available" not in res_xlfn.get("details", {})
+
     cell_styles.insertByName.assert_not_called()
     formats.addNew.assert_not_called()
 
 
-def test_conditional_formatting_list_omitted_range_finds_rules_on_blank_cells():
+def _mock_sheet_format(fmt_id: int, col1: int, row1: int, col2: int, row2: int, op_code: int, f1: str, style: str) -> tuple[MagicMock, MagicMock]:
+    entry = MagicMock()
+    entry.getType.return_value = 0
+    entry.getConditionOperator.return_value = op_code
+    entry.getFormula1.return_value = f1
+    entry.getFormula2.return_value = ""
+    entry.getStyleName.return_value = style
+    fmt = MagicMock()
+    fmt.ID = fmt_id
+    fmt.getCount.return_value = 1
+    fmt.getByIndex.return_value = entry
+    fmt.getPropertyValue.side_effect = lambda prop: (
+        SimpleNamespace(getRangeAddresses=lambda: [_cf_addr(col1, row1, col2, row2)]) if prop == "Range" else None
+    )
+    table_cf = MagicMock()
+    table_cf.getCount.return_value = 1
+    table_cf.getByIndex.return_value = entry
+    rng = MagicMock()
+    rng.getRangeAddress.return_value = _cf_addr(col1, row1, col2, row2)
+    rng.getPropertyState.return_value.value = "DIRECT_VALUE"
+    rng.getPropertyValue.side_effect = lambda prop: table_cf if prop == "ConditionalFormat" else None
+    return fmt, rng
+
+
+def test_conditional_formatting_list_omitted_range_reads_formats_once():
+    """Omitted range reads sheet.ConditionalFormats once (prevents the 37 s / 1000-format quadratic scan)."""
     doc = MagicMock()
     ctx = SimpleNamespace(doc=doc, ctx=MagicMock())
     sheet = MagicMock()
     cursor = MagicMock()
     cursor.getRangeAddress.return_value = _cf_addr(0, 0, 0, 0)
-    cursor.getSpreadsheet.return_value = sheet
     sheet.createCursor.return_value = cursor
 
-    entry = MagicMock()
-    entry.getType.return_value = 0
-    entry.getPropertyValue.side_effect = lambda prop: {
-        "Operator": 2,  # GREATER
-        "Formula1": "10",
-        "Formula2": "",
-        "StyleName": "Good",
-    }[prop]
-    fmt = MagicMock()
-    fmt.ID = 3
-    fmt.getCount.return_value = 1
-    fmt.getByIndex.return_value = entry
-    fmt.getPropertyValue.side_effect = lambda prop: (
-        SimpleNamespace(getRangeAddresses=lambda: [_cf_addr(2, 2, 3, 5)]) if prop == "Range" else None
-    )
-    sheet.ConditionalFormats.getConditionalFormats.return_value = [fmt]
+    specs = [
+        (1, 0, 0, 0, 0, 3, "1", "Good"),
+        (2, 2, 2, 3, 5, 3, "10", "Bad"),
+        (3, 5, 0, 5, 4, 5, "2", "Neutral"),
+    ]
+    fmts: list[MagicMock] = []
+    ranges_by_pos: dict[tuple[int, int, int, int], MagicMock] = {}
+    for fmt_id, c1, r1, c2, r2, op_code, f1, style in specs:
+        fmt, rng = _mock_sheet_format(fmt_id, c1, r1, c2, r2, op_code, f1, style)
+        fmts.append(fmt)
+        ranges_by_pos[(c1, r1, c2, r2)] = rng
 
-    cf_range = MagicMock()
-    cf_range.getRangeAddress.return_value = _cf_addr(2, 2, 3, 5)
-    sheet.getCellRangeByPosition.side_effect = lambda c1, r1, c2, r2: MagicMock(
-        getRangeAddress=MagicMock(return_value=_cf_addr(c1, r1, c2, r2))
+    sheet.ConditionalFormats.getConditionalFormats.return_value = fmts
+    sheet.getCellRangeByPosition.side_effect = lambda c1, r1, c2, r2: ranges_by_pos.get(
+        (c1, r1, c2, r2),
+        MagicMock(getRangeAddress=MagicMock(return_value=_cf_addr(c1, r1, c2, r2))),
     )
 
     bridge = MagicMock()
     bridge.get_active_sheet.return_value = sheet
 
-    tool = calc_tool("conditional_formatting_list")
-    with (
-        patch("plugin.calc.conditional.CalcBridge", return_value=bridge),
-        patch("plugin.calc.conditional._format_groups", side_effect=lambda _r: [MagicMock(getByIndex=lambda _i: cf_range)]),
-        patch("plugin.calc.conditional._sheet_formats_covering", return_value=[fmt]),
-    ):
-        res = tool.execute_safe(ctx)
+    with patch("plugin.calc.conditional.CalcBridge", return_value=bridge):
+        res = calc_tool("conditional_formatting_list").execute_safe(ctx)
 
+    assert sheet.ConditionalFormats.getConditionalFormats.call_count == 1
     assert res["status"] == "ok"
-    assert res["range"] == "A1:D6"
-    assert res["count"] == 1
-    assert res["rules"][0]["operator"] == "GREATER"
-    assert res["rules"][0]["formula1"] == "10"
+    assert res["range"] == "A1:F6"
+    assert res["count"] == 3
+    assert [(r["range"], r["index"], r["formula1"]) for r in res["rules"]] == [
+        ("A1:A1", 0, "1"),
+        ("C3:D6", 0, "10"),
+        ("F1:F5", 0, "2"),
+    ]

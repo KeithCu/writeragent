@@ -319,8 +319,12 @@ def test_legend_runtime_exception_keeps_chart_and_warns():
 
 
 def test_calc_diagram_failure_after_insert_removes_chart():
-    """A property set that fails after insert removes the new chart."""
+    """A property set that fails after insert rolls back the undo group (removing the chart)."""
+    from plugin.tests.testing_utils import FakeUndoManager
+
     tool, ctx, charts, chart_doc, bridge = _calc_chart_create_parts()
+    um = FakeUndoManager()
+    ctx.doc.getUndoManager.return_value = um
     chart_doc.setDiagram.side_effect = _UnoRuntimeException("diagram rejected")
     with (
         patch("plugin.calc.charts.CalcBridge", return_value=bridge),
@@ -330,8 +334,9 @@ def test_calc_diagram_failure_after_insert_removes_chart():
     ):
         result = tool.execute_safe(ctx, chart_type="bar", data_range="A1:B6")
     assert result["status"] == "error"
-    added = charts.addNewByName.call_args[0][0]
-    charts.removeByName.assert_called_once_with(added)
+    assert um.titles == []
+    assert um.undone == 1
+    charts.removeByName.assert_not_called()
 
 
 def test_writer_diagram_failure_after_insert_removes_chart():
@@ -381,7 +386,10 @@ def test_writer_diagram_create_instance_none_removes_chart():
 
 
 def test_missing_calc_chart_model_removes_insert():
+    from plugin.tests.testing_utils import FakeUndoManager
+
     tool, ctx, charts, _chart_doc, bridge = _calc_chart_create_parts()
+    ctx.doc.getUndoManager.return_value = FakeUndoManager(locked=True)
     with (
         patch("plugin.calc.charts.CalcBridge", return_value=bridge),
         patch("plugin.calc.charts._chart_document_from_host", return_value=None),
@@ -525,7 +533,10 @@ def test_calc_chart_create_missing_sheet_is_uno_object_error():
 
 
 def test_calc_diagram_disposal_propagates_after_removing_chart():
+    from plugin.tests.testing_utils import FakeUndoManager
+
     tool, ctx, charts, chart_doc, bridge = _calc_chart_create_parts()
+    ctx.doc.getUndoManager.return_value = FakeUndoManager(locked=True)
     chart_doc.setDiagram.side_effect = DisposedException("gone")
     with (
         patch("plugin.calc.charts.CalcBridge", return_value=bridge),
@@ -1519,6 +1530,7 @@ class _FakeDiagram:
         ({"dim_3d": True, "percent": True}, {"chart_type": "area"}, (True, False, True, False)),
         ({"dim_3d": True, "stacked": True}, {"chart_type": "line", "is_3d": False, "stacked": False}, (False, False, False, False)),
         ({"percent": True}, {"chart_type": "bar", "stacked": True}, (False, True, False, True)),
+        ({"percent": True}, {"chart_type": "bar", "stacked": False}, (False, False, False, True)),
         ({"stacked": True}, {"chart_type": "bar", "percent": True}, (False, False, True, True)),
         ({"dim_3d": True}, {"chart_type": "stock"}, (False, False, False, False)),
         ({"dim_3d": True}, {"chart_type": "bubble"}, (False, False, False, False)),
@@ -1530,6 +1542,7 @@ class _FakeDiagram:
         "keep-3d-percent",
         "explicit-false-overrides",
         "explicit-stacked-beats-percent",
+        "explicit-stacked-false-drops-percent",
         "explicit-percent-beats-stacked",
         "drop-3d-for-stock",
         "drop-3d-for-bubble",
@@ -1595,23 +1608,17 @@ def test_chart_get_info_qualifies_cross_sheet_data_ranges():
     assert res["data_ranges"] == ["'Bob''s data'.A1:B5"]
 
 
-def test_sheet_charts_create_locks_undo_on_failure():
+def test_sheet_charts_create_rolls_back_undo_on_failure():
+    from plugin.tests.testing_utils import FakeUndoManager
+
     ctx = MagicMock()
     doc = mark_calc(MagicMock())
     ctx.doc = doc
-    undo_locked_during_add: list[bool] = []
-    undo_locked_during_remove: list[bool] = []
-    um = MagicMock()
-    state = {"locked": False}
-    um.isLocked.side_effect = lambda: state["locked"]
-    um.lock.side_effect = lambda: state.__setitem__("locked", True)
-    um.unlock.side_effect = lambda: state.__setitem__("locked", False)
+    um = FakeUndoManager()
     doc.getUndoManager.return_value = um
 
     charts = MagicMock()
     charts.getElementNames.return_value = []
-    charts.addNewByName.side_effect = lambda *_args: undo_locked_during_add.append(state["locked"])
-    charts.removeByName.side_effect = lambda _name: undo_locked_during_remove.append(state["locked"])
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
     sheet.getCharts.return_value = charts
@@ -1629,9 +1636,23 @@ def test_sheet_charts_create_locks_undo_on_failure():
         with pytest.raises(RuntimeError, match="boom styling"):
             SheetCharts(doc).create(ctx, MagicMock(), "com.sun.star.chart.BarDiagram", data_range="A1:B5")
 
-    assert undo_locked_during_add == [True]
-    assert undo_locked_during_remove == [True]
-    assert state["locked"] is False
+    assert um.titles == []
+    assert um.undone == 1
+    charts.removeByName.assert_not_called()
+
+    # Successful create keeps one named undo entry.
+    um_ok = FakeUndoManager()
+    doc.getUndoManager.return_value = um_ok
+    with (
+        patch("plugin.calc.charts.CalcBridge", return_value=bridge),
+        patch("plugin.calc.charts._chart_document_from_host", return_value=MagicMock()),
+        patch("plugin.calc.charts._apply_chart_styling", return_value=[]),
+    ):
+        res = SheetCharts(doc).create(ctx, MagicMock(), "com.sun.star.chart.BarDiagram", data_range="A1:B5")
+
+    assert res["status"] == "ok"
+    assert um_ok.titles == ["WriterAgent: Insert chart"]
+    assert um_ok.undone == 0
 
 
 def test_edit_chart_with_undo_rolls_back_on_partial_failure():

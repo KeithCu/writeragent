@@ -46,8 +46,11 @@ from typing import TYPE_CHECKING, Any
 
 import uno
 
+from plugin.calc.address_utils import quote_sheet_name, split_sheet_prefix
 from plugin.calc.array_formula import CellRect
+from plugin.calc.bridge import filter_agent_sheet_names
 from plugin.calc.python.formula_edit import split_long_py_code
+from plugin.framework.i18n import _
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -274,3 +277,89 @@ class FormulaDialects:
 def to_api(doc: Any, text: str, pos: Any = None) -> str:
     """Translate *text* to Calc's API grammar when an Excel dialect parses cleanly."""
     return FormulaDialects(doc).to_api(text, pos)
+
+
+def _part_begins_like_sheet_name(part: str) -> bool:
+    """True when an unread formula part looks like it was meant as a sheet prefix."""
+    text = part.strip()
+    if _XLFN_RE.match(text):
+        return False
+    if split_sheet_prefix(text)[0] is not None:
+        return True
+    body = text[1:] if text.startswith("$") else text
+    if body.startswith("'") and not (body.endswith("'") and len(body) >= 2):
+        return True
+    # ``$bob`` is an absolute sheet marker plus a name. ``$a$3x`` is a broken cell.
+    return bool(text.startswith("$") and body[:1].isalpha() and "$" not in body and not any(ch.isdigit() for ch in body))
+
+
+def _unread_part_followed_by_bang(part: str, content: str) -> bool:
+    """True when *part* is used as an Excel-style ``Sheet!`` prefix in *content*.
+
+    The parser returns unread parts in lower case, so the search ignores case.
+    """
+    haystack = content.lower()
+    needle = part.lower()
+    start = 0
+    while needle:
+        idx = haystack.find(needle, start)
+        if idx < 0:
+            return False
+        end = idx + len(needle)
+        if end < len(haystack) and haystack[end] == "!":
+            return True
+        start = idx + 1
+    return False
+
+
+def _quoted_sheet_spelling(content: str, sheets: list[str]) -> str | None:
+    """Rewrite *content* so every sheet name that needs quotes is quoted.
+
+    Longer names run first so ``Q1 Data 2`` is not rewritten as ``Q1 Data``.
+    A sheet name is replaced only where a reference can start, so a missing
+    sheet such as ``Q9 Data 2`` is not rewritten as a join of a cell and
+    ``Data 2``, and a sheet name inside a string literal is left alone.
+    """
+    rewritten = content
+    for sheet in sorted(sheets, key=len, reverse=True):
+        quoted = quote_sheet_name(sheet)
+        if quoted == sheet:
+            continue
+        def _quote_match(match: re.Match[str], quoted: str = quoted) -> str:
+            return match.group(1) + quoted
+
+        rewritten = re.sub(
+            r"(^|[$=(;,:+\-*/^&<>~{|]\s*)" + re.escape(sheet) + r"(?=[.!])",
+            _quote_match,
+            rewritten,
+        )
+    if rewritten == content:
+        return None
+    return rewritten
+
+
+def unreadable_content_error(
+    doc: Any,
+    content: str,
+    parts: list[str],
+    pos: Any,
+    *,
+    where: str,
+    suggest_quotes: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    """INVALID_PARAM text and details for unreadable formula tokens in *where*."""
+    named = ", ".join('"%s"' % part for part in parts)
+    message = _("Could not read %s in %s.") % (named, where)
+    details: dict[str, Any] = {}
+    if any(_part_begins_like_sheet_name(part) or _unread_part_followed_by_bang(part, content) for part in parts):
+        available = filter_agent_sheet_names(doc.getSheets().getElementNames())
+        message += " " + _("Available: %s.") % ", ".join(available)
+        spelling = _quoted_sheet_spelling(content, available)
+        if spelling is not None:
+            api_spelling = to_api(doc, spelling, pos)
+            if not FormulaDialects(doc).unreadable_parts(api_spelling, pos):
+                message += " " + _("Use %s.") % spelling
+        details["available"] = available
+    elif suggest_quotes:
+        message += " " + _('Text values are written in double quotes, for example "Done".')
+    return message, details
